@@ -1,0 +1,9 @@
+{
+  "name": "personal-workbench",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build:demo": "node scripts/build-note.mjs examples/note.json dist/index.html"
+  }
+}

@@ -1,0 +1,34 @@
+{
+  "title": "把长视频变成三段可回看的笔记",
+  "summary": "先读摘要，再用时间码定位值得回看的片段。每段独立保留上下文，连播时自动跳过中间内容。",
+  "source": {
+    "platform": "demo",
+    "id": "video-note-demo"
+  },
+  "duration_seconds": 90,
+  "tags": ["示例", "视频笔记"],
+  "highlights": [
+    {
+      "start": 5,
+      "end": 14,
+      "title": "先记下问题",
+      "summary": "把观看前最想弄清楚的事写成一句话。"
+    },
+    {
+      "start": 26,
+      "end": 39,
+      "title": "跳到关键示例",
+      "summary": "标记能够独立解释观点的例子。"
+    },
+    {
+      "start": 55,
+      "end": 68,
+      "title": "留下结论",
+      "summary": "记录结论以及它成立的条件。"
+    }
+  ],
+  "transcript": [
+    { "heading": "提问", "text": "确定一个观看目标，把时间用在回答这个问题上。" },
+    { "heading": "回看", "text": "保留能支撑结论的原话和时间范围。" }
+  ]
+}
