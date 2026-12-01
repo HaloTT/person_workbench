@@ -1,0 +1,15 @@
+/视频笔记/
+/dist/
+/node_modules/
+/.edgeone/
+/.wrangler/
+.env*
+.dev.vars*
+*.cookies
+*.url
+*live.json
+*.mp4
+*.m4a
+*.mov
+*.webm
+*.zip
