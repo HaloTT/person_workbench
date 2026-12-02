@@ -26,13 +26,14 @@ export function openRemoteWorkspace({ file, account, origin, now = Date.now }) {
       scope TEXT PRIMARY KEY, salt TEXT NOT NULL, digest TEXT NOT NULL, expires INTEGER NOT NULL, attempts INTEGER NOT NULL
     );
     CREATE TABLE IF NOT EXISTS browser_sessions (
-      digest TEXT PRIMARY KEY, scope TEXT NOT NULL, expires INTEGER NOT NULL
+      digest TEXT PRIMARY KEY, scope TEXT NOT NULL, expires INTEGER NOT NULL, frame_digest TEXT NOT NULL UNIQUE
     );`);
   const pending = db.prepare("SELECT salt,digest,expires,attempts FROM sign_in_codes WHERE scope=?");
   const discard = db.prepare("DELETE FROM sign_in_codes WHERE scope=?");
   const failedAttempt = db.prepare("UPDATE sign_in_codes SET attempts=attempts+1 WHERE scope=?");
-  const grant = db.prepare("INSERT INTO browser_sessions(digest,scope,expires) VALUES(?,?,?)");
+  const grant = db.prepare("INSERT INTO browser_sessions(digest,scope,expires,frame_digest) VALUES(?,?,?,?)");
   const check = db.prepare("SELECT 1 FROM browser_sessions WHERE digest=? AND scope=? AND expires>?");
+  const checkFrame = db.prepare("SELECT 1 FROM browser_sessions WHERE frame_digest=? AND scope=? AND expires>?");
   const revoke = db.prepare("DELETE FROM browser_sessions WHERE digest=? AND scope=?");
   const prune = db.prepare("DELETE FROM browser_sessions WHERE expires<=?");
 
@@ -57,7 +58,7 @@ export function openRemoteWorkspace({ file, account, origin, now = Date.now }) {
           discard.run(scope);
           prune.run(time);
           token = randomBytes(32).toString("hex");
-          grant.run(digest(token), scope, time + sessionLifetime);
+          grant.run(digest(token), scope, time + sessionLifetime, digest(digest("plugin-frame", token)));
         } else {
           failedAttempt.run(scope);
         }
@@ -81,7 +82,11 @@ export function openRemoteWorkspace({ file, account, origin, now = Date.now }) {
     return cookie("", 0);
   }
 
-  return { origin, issueCode, redeemCode, hasSession, logout, close: () => db.close() };
+  // Sandboxed plugin forms use an opaque origin and cannot send the main session cookie.
+  function frameKey(req) { return digest("plugin-frame", sessionToken(req)); }
+  function canReadFrame(key) { return Boolean(checkFrame.get(digest(key), scope, now())); }
+
+  return { origin, issueCode, redeemCode, hasSession, logout, frameKey, canReadFrame, close: () => db.close() };
 }
 
 export async function configureRemoteWorkspace(dataDirectory, account) {

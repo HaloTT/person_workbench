@@ -27,6 +27,7 @@ const mediaPath = /^\/uploads\/([0-9a-f]{64})$/;
 const resultPath = new RegExp(`^/results/(${uuid})/(video)?$`);
 const pluginRoute = /^\/plugins\/([^/]+)(?:\/([a-z0-9-]+))?\/?$/u;
 const pluginFrameRoute = /^\/api\/plugins\/([^/]+)\/pages\/([a-z0-9-]+)$/u;
+const remoteFrameRoute = /^\/plugin-frame\/([a-f0-9]{64})\/plugins\/([^/]+)\/pages\/([a-z0-9-]+)$/u;
 const pluginShell = new URL("./web/plugin.html", import.meta.url);
 const signInPage = new URL("./web/sign-in.html", import.meta.url);
 
@@ -165,6 +166,8 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
       }
       const pathname = url.pathname;
       const mutation = !["GET", "HEAD"].includes(req.method);
+      const remoteFrame = remoteWorkspace && req.method === "GET" && remoteFrameRoute.exec(pathname);
+      const readFrame = remoteFrame && remoteWorkspace.canReadFrame(remoteFrame[1]);
       const fromWorkspace = req.headers["sec-fetch-site"] !== "cross-site" &&
         (remoteWorkspace ? req.headers.origin === remoteWorkspace.origin :
           !req.headers.origin || req.headers.origin === `http://${req.headers.host}`);
@@ -192,7 +195,7 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
           const html = (await readFile(signInPage, "utf8")).replace("<!-- SIGN_IN_ERROR -->", feedback);
           return response(res, feedback ? 401 : 200, "text/html", html);
         }
-        if (!signedIn) throw error(401, "请先登录个人工作台。");
+        if (!signedIn && !readFrame) throw error(401, "请先登录个人工作台。");
         res.setHeader("Referrer-Policy", "same-origin");
         if (pathname === "/session/logout" && req.method === "POST") {
           res.writeHead(303, { Location: "/", "Set-Cookie": remoteWorkspace.logout(req) });
@@ -209,9 +212,12 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
         throw error(403, "请在工作台页面发起此请求。");
       }
       if (req.method === "GET" && pathname === "/api/workbench/plugins") {
-        return json(res, { plugins: pluginNavigation(pluginWorkspaces), ...(remoteWorkspace && { remoteSession: true }) });
+        return json(res, { plugins: pluginNavigation(pluginWorkspaces), ...(remoteWorkspace && {
+          remoteSession: true, frameBase: "/plugin-frame/" + remoteWorkspace.frameKey(req),
+        }) });
       }
-      const frame = req.method === "GET" && pluginFrameRoute.exec(pathname);
+      const frame = readFrame ? [remoteFrame[0], remoteFrame[2], remoteFrame[3]] :
+        req.method === "GET" && pluginFrameRoute.exec(pathname);
       const plugin = req.method === "GET" && pluginRoute.exec(pathname);
       if (frame || plugin) {
         const [, encoded, pageId] = frame || plugin;
@@ -222,6 +228,7 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
         if (!frame) return response(res, 200, "text/html", await readFile(pluginShell, "utf8"));
         const html = await page.render({ searchParams: url.searchParams, workspacePath: workspace.path });
         if (typeof html !== "string") throw error(500, "插件页面无法显示。");
+        res.setHeader("Referrer-Policy", "no-referrer");
         res.setHeader("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'self'; sandbox allow-forms allow-top-navigation-by-user-activation");
         return response(res, 200, "text/html", html);
       }

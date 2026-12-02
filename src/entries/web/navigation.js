@@ -59,7 +59,7 @@ try {
   const response = await fetch("/api/workbench/plugins");
   if (response.status === 401) location.replace("/");
   if (!response.ok) throw new Error();
-  const { plugins, remoteSession } = await response.json();
+  const { plugins, remoteSession, frameBase = "/api" } = await response.json();
   logout.hidden = !remoteSession;
   menus.replaceChildren(...plugins.map(pluginMenu));
   if (frame) {
@@ -68,7 +68,7 @@ try {
     if (page) {
       document.title = page.title + " · " + plugin.title + " · 个人工作台";
       frame.title = page.title;
-      frame.src = "/api/plugins/" + currentId + "/pages/" + page.id + location.search;
+      frame.src = frameBase + "/plugins/" + currentId + "/pages/" + page.id + location.search;
       frame.hidden = false;
       pageStatus.hidden = true;
     } else {

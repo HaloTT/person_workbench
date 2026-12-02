@@ -22,7 +22,10 @@ test("complete external workspace requires a browser session and validates mutat
   const issuer = openRemoteWorkspace({ file, account, origin, now: () => time });
   const readingLinks = createReadingLinks({ secret: "7".repeat(64), baseUrl: origin, permanent: true });
   const workbench = { listReadingNotes: () => [], listTasks: () => [], saveGoal: value => value };
-  const server = createWebServer({ dataDirectory: directory, workbench, readingLinks, readingOnly: true, remoteWorkspace: remote });
+  const pluginWorkspaces = [{ id: "sample", path: "/plugins/sample", title: "测试", pages: [{
+    id: "review", title: "复盘", render: ({ searchParams }) => searchParams.has("date") ? "筛选结果" : "插件页面",
+  }] }];
+  const server = createWebServer({ dataDirectory: directory, workbench, readingLinks, readingOnly: true, remoteWorkspace: remote, pluginWorkspaces });
   try {
     server.listen(0, "127.0.0.1");
     await once(server, "listening");
@@ -51,6 +54,14 @@ test("complete external workspace requires a browser session and validates mutat
     assert.equal((await login(code)).status, 401);
     assert.match(await (await request("/", { headers: { Cookie: cookie } })).text(), /视频工作台/);
     assert.equal((await request("/api/tasks", { headers: { Cookie: cookie } })).status, 200);
+    const setup = await request("/api/workbench/plugins", { headers: { Cookie: cookie } });
+    const { frameBase } = await setup.json();
+    const frame = frameBase + "/plugins/sample/pages/review";
+    const selection = await request(frame + "?date=2026-12-02");
+    assert.equal(await selection.text(), "筛选结果");
+    assert.equal(selection.headers.get("referrer-policy"), "no-referrer");
+    assert.equal((await request(frameBase + "/api/tasks")).status, 401);
+    assert.equal((await request(frame, { method: "POST", headers: { Origin: origin } })).status, 401);
     const save = headers => request("/api/goals", { method: "POST", headers, body: '{"title":"测试"}' });
     assert.equal((await save({ Cookie: cookie, Origin: "https://evil.example" })).status, 403);
     assert.equal((await save({ Cookie: cookie, Origin: origin })).status, 201);
@@ -58,6 +69,7 @@ test("complete external workspace requires a browser session and validates mutat
     assert.equal(signedOut.status, 303);
     assert.match(signedOut.headers.get("set-cookie"), /Max-Age=0/);
     assert.equal((await request("/api/tasks", { headers: { Cookie: cookie } })).status, 401);
+    assert.equal((await request(frame)).status, 401);
 
     code = issuer.issueCode();
     time += 10 * 60_000;
