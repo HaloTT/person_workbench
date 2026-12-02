@@ -416,6 +416,7 @@ export async function runReceiver({ account, directory, dataDirectory, signal })
     const receiver = createReceiver({ db, account, workbench, transport, dataDirectory, urlFor });
     async function poll() {
       let delay = 1000;
+      let connected = false;
       while (!stop.aborted) {
         let batch;
         try { batch = await transport.updates(receiver.cursor(), stop); }
@@ -428,6 +429,10 @@ export async function runReceiver({ account, directory, dataDirectory, signal })
           continue;
         }
         receiver.accept(batch);
+        if (!connected) {
+          console.log("微信收件已连通。");
+          connected = true;
+        }
         delay = 1000;
         if (!batch.msgs?.length) await sleep(300, undefined, { signal: stop });
       }

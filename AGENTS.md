@@ -7,6 +7,10 @@
 3. **跑验收。** 改生成器、模板或播放器时，运行 `node --check scripts/build-note.mjs` 和 `node --check src/player.js`，再用 [README 的示例命令](README.md#本地使用) 生成 HTML，核对摘要、片段标题和时间码。改播放行为时，另用有声音的测试视频在浏览器验证点选跳转、跨片段连播、末段停住和切回原片。交付时记录已验证的行为和仍待验证的场景。
 4. **查差异。** 交付前用 `git diff --check` 和 `git status --short` 检查差异与新增文件。公开示例使用合成数据。私人笔记、原片、临时播放地址和凭据保存在 Git 跟踪范围外。
 
+## 本机上线
+
+收到工作台主体上线指令时，执行[本机发布流程](docs/agents/release.md)，通过运行工作树切换版本并核对网页和微信收件器。
+
 ## Agent skills
 
 ### Issue tracker
