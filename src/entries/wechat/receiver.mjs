@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as sleep } from "node:timers/promises";
 import { extractShareUrl } from "../../submissions/douyin.mjs";
-import { asksForInstructions, instructions, interpretWechatMessage } from "./conversation.mjs";
+import { asksForInstructions, disabledCapabilityMessage, instructions, interpretWechatMessage } from "./conversation.mjs";
 import { createIlink } from "./ilink.mjs";
 import { buildResultAttachment } from "./result-attachment.mjs";
 import { assistantRequest, runAssistantTask } from "./assistant.mjs";
@@ -14,7 +14,9 @@ import { searchWechatWeb } from "./web-search.mjs";
 
 const decisions = { reply: "直接回复这条消息", answer: "依据已核对的资料作答", result: "领取指定的视频笔记",
   goals: "查询当前目标", assistant_status: "查询助手任务进度", development: "将开发请求交给开发助手",
-  web_search: "查询公开网页" };
+  web_search: "查询公开网页", disabled: "所请求的能力已关闭" };
+const intakeCapability = { url: "videoSubmission", media: "videoSubmission", assistant: "development" };
+const settingsUnavailable = "暂时无法读取微信助手的能力设置。可以在工作台微信浮窗左上角查看设置。";
 
 function actions(message) {
   const result = [];
@@ -88,9 +90,15 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
     catch (error) { db.exec("ROLLBACK"); throw error; }
   }
 
+  function readCapabilities() {
+    try { return loadWechatCapabilities(dataDirectory); }
+    catch { return null; }
+  }
+
   function accept(batch) {
     if (batch.msgs !== undefined && !Array.isArray(batch.msgs)) throw new Error("微信返回的收件列表无效。");
     if (batch.get_updates_buf !== undefined && typeof batch.get_updates_buf !== "string") throw new Error("微信返回的游标无效。");
+    const capabilities = batch.msgs?.length ? readCapabilities() : null;
     transaction(() => {
       for (const message of batch.msgs || []) {
         if (!message || message.message_type !== 1 || message.group_id || message.from_user_id !== account.owner ||
@@ -99,19 +107,26 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
         if (!["string", "number"].includes(typeof id) || !String(id).length || String(id).length > 256) continue;
         for (const [index, { display, ...action }] of actions(message).entries()) {
           const key = JSON.stringify([String(id), index]);
+          const capability = intakeCapability[action.kind];
+          const blocked = capability && !capabilities?.[capability];
           const row = db.prepare("INSERT OR IGNORE INTO inbox(message_key,kind,payload) VALUES(?,?,?)")
-            .run(key, action.kind, JSON.stringify(action));
+            .run(key, blocked ? "disabled" : action.kind, blocked ? null : JSON.stringify(action));
           if (!row.changes) continue;
           const ticket = Number(row.lastInsertRowid);
           record(ticket, "incoming", "收到本人微信消息", display ?? action.text, { createdAt: message.create_time_ms });
           if (typeof message.context_token === "string" && message.context_token.length <= 8192 && message.context_token) {
             setMeta("context", message.context_token);
           }
-          if (["url", "media"].includes(action.kind)) {
-            queue("received:" + ticket, `已收到投递 #${ticket}。我会在这次会话里回复结果；也可发“查结果 ${ticket}”。`);
+          if (blocked) {
+            const body = capabilities ? disabledCapabilityMessage(capability) : settingsUnavailable;
+            record(ticket, "decision", capabilities ? decisions.disabled : "暂时无法读取能力设置", body);
+            complete(ticket, body);
+          } else if (["url", "media"].includes(action.kind)) {
+            const query = capabilities.videoLookup ? `也可发“查结果 ${ticket}”。` : "";
+            queue("received:" + ticket, `已收到投递 #${ticket}。我会在这次会话里回复结果。` + query);
           } else if (action.kind === "assistant") {
             record(ticket, "decision", "识别到明确的开发请求");
-            queueAssistantReceipt(ticket, action.text);
+            queueAssistantReceipt(ticket, capabilities.conversationHistory ? action.text : null);
           }
         }
       }
@@ -131,13 +146,15 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
       .reverse().flatMap(turn => [{ role: "user", text: turn.user_text }, { role: "assistant", text: turn.reply }]);
   }
 
+  function complete(ticket, body, noteId = null, success = true, userText) {
+    db.prepare("UPDATE inbox SET state=?,payload=NULL,result=? WHERE ticket=?").run(success ? "done" : "failed", body, ticket);
+    if (!success) record(ticket, "error", "处理未完成", body);
+    queue("reply:" + ticket, body, noteId);
+    remember(ticket, userText, body);
+  }
+
   function finish(row, body, noteId = null, success = true, userText) {
-    transaction(() => {
-      db.prepare("UPDATE inbox SET state=?,payload=NULL,result=? WHERE ticket=?").run(success ? "done" : "failed", body, row.ticket);
-      if (!success) record(row.ticket, "error", "处理未完成", body);
-      queue("reply:" + row.ticket, body, noteId);
-      remember(row.ticket, userText, body);
-    });
+    transaction(() => complete(row.ticket, body, noteId, success, userText));
     observed.delete(row.ticket);
   }
 
@@ -162,14 +179,14 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
     remember(ticket, text, body);
   }
 
-  function queueDevelopment(row, text, history) {
+  function queueDevelopment(row, text, history, rememberText) {
     const previous = /刚才|上一[条轮步]|上面|前面|之前|继续|就按|照这个|那个方案|这个方案/u.test(text)
       ? history.filter(entry => entry.role === "user").slice(-2).map(entry => entry.text.slice(0, 2000)).join("\n\n") : "";
     const request = previous ? text + "\n\n刚才我在这次对话提供的内容（供本次任务参考）\n" + previous : text;
     transaction(() => {
       const updated = db.prepare("UPDATE inbox SET kind='assistant',payload=? WHERE ticket=? AND kind='conversation' AND state='new'")
         .run(JSON.stringify({ kind: "assistant", mode: "development", text: request }), row.ticket);
-      if (updated.changes) queueAssistantReceipt(row.ticket, text);
+      if (updated.changes) queueAssistantReceipt(row.ticket, rememberText);
     });
   }
 
@@ -184,21 +201,19 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
     return ["你现在关注的目标", ...descriptions].join("\n\n").slice(0, 2800);
   }
 
-  async function replyWithWebSearch(row, text, query, signal) {
-    let body = "微信助手的联网搜索已关闭。可以在工作台微信浮窗左上角的设置中开启。";
+  async function replyWithWebSearch(row, query, signal, rememberText) {
+    let body;
     let success = true;
     try {
-      if ((await loadWechatCapabilities(dataDirectory)).webSearch) {
-        record(row.ticket, "tool", "正在搜索公开网页");
-        body = await searchWeb(query, { signal });
-        if (typeof body !== "string" || !body.trim()) throw new Error("Empty web search reply");
-      }
+      record(row.ticket, "tool", "正在搜索公开网页");
+      body = await searchWeb(query, { signal });
+      if (typeof body !== "string" || !body.trim()) throw new Error("Empty web search reply");
     } catch (error) {
       if (signal?.aborted) throw error;
       body = "这次没有查到可核对的公开资料。可以稍后重试，或补充想查的日期、地点或名称。";
       success = false;
     }
-    finish(row, body, null, success, text);
+    finish(row, body, null, success, rememberText);
   }
 
   async function processAssistant(row, signal) {
@@ -226,37 +241,50 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
     const row = db.prepare(`SELECT * FROM inbox WHERE (state='new' OR (state='tracking' AND next_check<=?)) ${kinds} ORDER BY next_check,ticket LIMIT 1`).get(Date.now());
     if (!row) return false;
     if (row.kind === "assistant") { await processAssistant(row, signal); return true; }
+    const needsSettings = ["assistant-query", "help", "query", "conversation"].includes(row.kind);
+    const capabilities = needsSettings ? readCapabilities() : null;
+    if (needsSettings && !capabilities) { finish(row, settingsUnavailable, null, false); return true; }
     if (row.kind === "assistant-query") {
-      finish(row, assistantStatus(JSON.parse(row.payload).ticket, row.ticket) || "没有找到这条助手任务。");
+      const body = capabilities.assistantStatus
+        ? assistantStatus(JSON.parse(row.payload).ticket, row.ticket) || "没有找到这条助手任务。"
+        : disabledCapabilityMessage("assistantStatus");
+      finish(row, body);
       return true;
     }
-    if (row.kind === "help") { record(row.ticket, "decision", "回复当前支持的消息类型"); finish(row, instructions); return true; }
+    if (row.kind === "help") { record(row.ticket, "decision", "回复当前支持的消息类型"); finish(row, instructions(capabilities)); return true; }
     if (row.kind === "query" || row.kind === "conversation") {
       let { ticket, text, direct } = JSON.parse(row.payload);
-      if (row.kind === "query" && ticket) {
+      const rememberText = capabilities.conversationHistory && direct ? text : null;
+      if (row.kind === "query" && ticket && capabilities.assistantStatus) {
         const body = assistantStatus(ticket, row.ticket);
         if (body) { finish(row, body); return true; }
       }
       if (row.kind === "conversation") {
-        const recent = db.prepare("SELECT ticket,state,task FROM inbox WHERE ticket<? AND kind IN ('url','media') ORDER BY ticket DESC LIMIT 4").all(row.ticket);
-        const assistantTickets = db.prepare("SELECT ticket FROM inbox WHERE ticket<? AND kind='assistant' ORDER BY ticket DESC LIMIT 4")
-          .all(row.ticket).map(item => item.ticket);
-        const history = historyBefore(row.ticket);
+        const recent = capabilities.videoLookup
+          ? db.prepare("SELECT ticket,state,task FROM inbox WHERE ticket<? AND kind IN ('url','media') ORDER BY ticket DESC LIMIT 4").all(row.ticket) : [];
+        const assistantTickets = capabilities.assistantStatus
+          ? db.prepare("SELECT ticket FROM inbox WHERE ticket<? AND kind='assistant' ORDER BY ticket DESC LIMIT 4").all(row.ticket)
+            .map(item => item.ticket) : [];
+        const history = capabilities.conversationHistory ? historyBefore(row.ticket) : [];
         let reply;
         try { reply = await interpretWechatMessage({ text, recent, assistantTickets, history,
-          developmentAllowed: direct === true, webSearchAllowed: direct === true, workbench, generate, signal,
+          direct: direct === true, capabilities, workbench, generate, signal,
           onActivity: (type, label, detail) => record(row.ticket, type, label, detail) }); }
         catch (error) {
           if (signal?.aborted) throw error;
-          const detail = asksForInstructions(text) ? "\n" + instructions : "，你方便时可以再发一次。";
+          const detail = asksForInstructions(text) ? "\n" + instructions(capabilities) : "，你方便时可以再发一次。";
           finish(row, "刚才没能接通本机 Codex" + detail, null, false);
           return true;
         }
         const reference = reply.ticket ? `对应${reply.action === "assistant_status" ? "助手任务" : "投递"} #${reply.ticket}` : "";
         record(row.ticket, "decision", decisions[reply.action] ?? "直接回复这条消息", reference);
-        if (reply.action === "development" && direct === true) { queueDevelopment(row, text, history); return true; }
+        if (reply.action === "disabled") {
+          finish(row, disabledCapabilityMessage(reply.capability), null, true, rememberText);
+          return true;
+        }
+        if (reply.action === "development" && direct === true) { queueDevelopment(row, text, history, rememberText); return true; }
         if (reply.action === "assistant_status") {
-          finish(row, assistantStatus(reply.ticket, row.ticket) || "我还没找到你说的那个助手任务。", null, true, direct && text);
+          finish(row, assistantStatus(reply.ticket, row.ticket) || "我还没找到你说的那个助手任务。", null, true, rememberText);
           return true;
         }
         if (reply.action === "goals") {
@@ -265,16 +293,17 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
             record(row.ticket, "error", "目标记录暂时无法读取");
             body = "现在没能读取工作台的目标，稍后可以再查。";
           }
-          finish(row, body, null, true, direct && text);
+          finish(row, body, null, true, rememberText);
           return true;
         }
         if (reply.action === "web_search") {
-          await replyWithWebSearch(row, text, reply.query, signal);
+          await replyWithWebSearch(row, reply.query, signal, rememberText);
           return true;
         }
-        if (reply.action !== "result") { finish(row, reply.text || "具体想让我做哪一件事？", null, true, direct && text); return true; }
+        if (reply.action !== "result") { finish(row, reply.text || "具体想让我做哪一件事？", null, true, rememberText); return true; }
         ticket = reply.ticket;
       }
+      if (!capabilities.videoLookup) { finish(row, disabledCapabilityMessage("videoLookup")); return true; }
       record(row.ticket, "tool", "查询视频投递结果", ticket ? `投递 #${ticket}` : "最近一次视频投递");
       const source = ticket
         ? db.prepare("SELECT * FROM inbox WHERE ticket=? AND kind IN ('url','media')").get(ticket)
@@ -295,7 +324,7 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
           }
         } catch { record(row.ticket, "error", "暂时无法读取最新视频进度"); body = source.result || "暂时无法读取任务进度，请稍后再查。"; }
       }
-      finish(row, body, noteId, true, direct && text);
+      finish(row, body, noteId, true, rememberText);
       return true;
     }
     try {

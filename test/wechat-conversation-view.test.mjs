@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { createWebServer } from "../src/entries/web-server.mjs";
-import { loadWechatCapabilities } from "../src/entries/wechat/capabilities.mjs";
+import { defaultWechatCapabilities, loadWechatCapabilities } from "../src/entries/wechat/capabilities.mjs";
 
 async function listen(t, wechatConversation, dataDirectory) {
   const server = createWebServer({ workbench: {}, wechatConversation, dataDirectory });
@@ -83,7 +83,7 @@ test("the local WeChat avatar is served as an image only through workspace acces
   assert.equal((await fetch(unconfigured)).status, 404);
 });
 
-test("WeChat capabilities default on, persist changes, and reject untrusted or invalid writes", async t => {
+test("WeChat capabilities preserve legacy settings and merge independent updates", async t => {
   const dataDirectory = await mkdtemp(join(tmpdir(), "workbench-wechat-capabilities-"));
   t.after(() => rm(dataDirectory, { recursive: true, force: true }));
   const url = new URL("/api/wechat/capabilities", await listen(t, undefined, dataDirectory));
@@ -92,18 +92,32 @@ test("WeChat capabilities default on, persist changes, and reject untrusted or i
 
   const initial = await fetch(url);
   assert.equal(initial.headers.get("cache-control"), "no-store");
-  assert.deepEqual(await initial.json(), { webSearch: true });
+  assert.deepEqual(await initial.json(), defaultWechatCapabilities);
   assert.equal((await patch({ webSearch: false }, { origin: "https://outside.example" })).status, 403);
   assert.equal((await patch({ webSearch: false }, { via: "proxy" })).status, 403);
   assert.equal((await patch({ webSearch: "false" })).status, 400);
   assert.equal((await patch({ webSearch: false, shell: true })).status, 400);
-  assert.deepEqual(await loadWechatCapabilities(dataDirectory), { webSearch: true });
+  assert.equal((await patch({})).status, 400);
+  assert.deepEqual(loadWechatCapabilities(dataDirectory), defaultWechatCapabilities);
 
-  const disabled = await patch({ webSearch: false }, { origin: url.origin });
-  assert.equal(disabled.status, 200);
-  assert.deepEqual(await disabled.json(), { webSearch: false });
-  assert.deepEqual(await loadWechatCapabilities(dataDirectory), { webSearch: false });
-  assert.deepEqual(await (await fetch(url)).json(), { webSearch: false });
-  assert.equal((await patch({ webSearch: true })).status, 200);
-  assert.deepEqual(await loadWechatCapabilities(dataDirectory), { webSearch: true });
+  const file = join(dataDirectory, "wechat-capabilities.json");
+  await writeFile(file, JSON.stringify({ webSearch: false }));
+  const legacy = { ...defaultWechatCapabilities, webSearch: false };
+  assert.deepEqual(await (await fetch(url)).json(), legacy);
+
+  const updates = await Promise.all([
+    patch({ development: false }, { origin: url.origin }),
+    patch({ goalLookup: false })
+  ]);
+  assert.ok(updates.every(response => response.status === 200));
+  const disabled = { ...legacy, development: false, goalLookup: false };
+  assert.deepEqual(loadWechatCapabilities(dataDirectory), disabled);
+  assert.deepEqual(await (await fetch(url)).json(), disabled);
+
+  const enabled = await patch({ webSearch: true, goalLookup: true });
+  assert.deepEqual(await enabled.json(), { ...defaultWechatCapabilities, development: false });
+  assert.deepEqual(loadWechatCapabilities(dataDirectory), { ...defaultWechatCapabilities, development: false });
+
+  await writeFile(file, "{");
+  assert.equal((await fetch(url)).status, 503);
 });

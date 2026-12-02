@@ -4,12 +4,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { saveWechatCapabilities } from "../src/entries/wechat/capabilities.mjs";
+import { defaultWechatCapabilities, saveWechatCapabilities } from "../src/entries/wechat/capabilities.mjs";
 import { createReceiver } from "../src/entries/wechat/receiver.mjs";
 import { createGoalStore } from "../src/knowledge/goals.mjs";
 
 function conversation(t, { respond, workbench = {}, runAssistant = () => assert.fail("Unexpected assistant job"),
-  searchWeb = () => assert.fail("Unexpected public search") }) {
+  searchWeb = () => assert.fail("Unexpected public search"), download = () => assert.fail("Unexpected attachment download") }) {
   const directory = mkdtempSync(join(tmpdir(), "workbench-conversation-test-"));
   const path = join(directory, "receiver.sqlite");
   const account = { owner: "synthetic-owner", bot: "synthetic-bot" };
@@ -19,29 +19,31 @@ function conversation(t, { respond, workbench = {}, runAssistant = () => assert.
     db?.close();
     db = new DatabaseSync(path);
     receiver = createReceiver({ db, account, dataDirectory: directory, workbench, runAssistant, searchWeb,
-      transport: { send: async text => { sent.push(text); } },
+      transport: { download, send: async text => { sent.push(text); } },
       generate: (prompt, schema) => respond(JSON.parse(prompt.split("\n").at(-1)), schema.properties.action.enum) });
   }
   reopen();
   t.after(() => { db.close(); rmSync(directory, { recursive: true, force: true }); });
-  function receive(text, quoted = false) {
+  function receiveItems(item_list) {
     receiver.accept({ msgs: [{ message_id: ++sequence, message_type: 1, from_user_id: account.owner,
-      to_user_id: account.bot, context_token: "synthetic-context", item_list: [{ type: 1, text_item: { text },
-        ...(quoted ? { ref_msg: { message_id: "quoted-original" } } : {}) }] }] });
+      to_user_id: account.bot, context_token: "synthetic-context", item_list }] });
+  }
+  function receive(text, quoted = false) {
+    receiveItems([{ type: 1, text_item: { text }, ...(quoted ? { ref_msg: { message_id: "quoted-original" } } : {}) }]);
   }
   async function deliver() {
     while (await receiver.deliverOne()) { /* Pump the local outbox. */ }
     return sent.splice(0);
   }
-  async function ask(text, quoted) {
+  async function ask(text, quoted, lane = "conversation") {
     receive(text, quoted);
-    assert.equal(await receiver.processOne(undefined, "conversation"), true);
+    assert.equal(await receiver.processOne(undefined, lane), true);
     const replies = await deliver();
     assert.equal(replies.length, 1);
     return replies[0];
   }
-  return { ask, receive, reopen, deliver, step: lane => receiver.processOne(undefined, lane),
-    setWebSearch: webSearch => saveWechatCapabilities(directory, { webSearch }) };
+  return { ask, receive, receiveItems, reopen, deliver, step: lane => receiver.processOne(undefined, lane),
+    setCapabilities: settings => saveWechatCapabilities(directory, settings) };
 }
 
 function reply(action, text = null, ticket = 0, facts = []) { return { action, text, ticket, facts }; }
@@ -85,9 +87,9 @@ test("search respects changes to the capability and avoids provider calls on quo
     },
     async searchWeb() { runs++; throw new Error("unexpected-private-provider-detail"); }
   });
-  await chat.setWebSearch(false);
+  await chat.setCapabilities({ webSearch: false });
   assert.match(await chat.ask("今天 CCTV-5 有什么节目？"), /联网搜索已关闭.*设置/);
-  await chat.setWebSearch(true);
+  await chat.setCapabilities({ webSearch: true });
   assert.match(await chat.ask("再查一次今天的节目单"), /没有查到可核对的公开资料/);
   assert.doesNotMatch(await chat.ask("引用的请求", true), /unexpected-private-provider-detail/);
   assert.match(await chat.ask("看看这个地址"), /公开名称/);
@@ -183,4 +185,115 @@ test("natural goal and video-status questions use the confirmed plan and the cor
   assert.ok(status.includes(`#${ticket}`));
   assert.match(status, /本周课堂样片.*正在转录/);
   assert.doesNotMatch(status, /虚构结果|已完成/);
+});
+
+test("disabling a capability blocks the action, its private context, and alternate request paths", async t => {
+  const attempts = {
+    "助手：写个标题": "reply",
+    "我设置了什么目标": "goals",
+    "上条视频讲了什么": "answer",
+    "把笔记重新发我": "result",
+    "开发任务做完了吗": "assistant_status",
+    "请修改工作台正文": "development",
+  };
+  let goals = 0;
+  let submissions = 0;
+  let videoLookups = 0;
+  const chat = conversation(t, {
+    respond({ message, tickets, assistantTickets, facts }, actions) {
+      assert.deepEqual(tickets, []);
+      assert.ok(!facts.some(({ id }) => id === "usage.result" || id.startsWith("1.")));
+      if (message === "工作台里我有哪些目标？") {
+        assert.deepEqual(assistantTickets, [2]);
+        assert.ok(actions.includes("goals"));
+        assert.ok(!actions.includes("reply"));
+        return reply("goals");
+      }
+      assert.deepEqual(assistantTickets, []);
+      if (message === "帮助") return reply("help");
+      const action = attempts[message];
+      if (action !== "answer") assert.ok(!actions.includes(action));
+      if (action === "goals") return reply("disabled", "goalLookup");
+      // Even an unexpected output from the model cannot add actions or read disabled facts.
+      return reply(action, "模型生成的内容", 1, ["1.summary"]);
+    },
+    workbench: {
+      submitVideo() { submissions++; return { task_id: "synthetic-video" }; },
+      getVideoTask() { videoLookups++; return { status: "transcribing" }; },
+      listGoals() { goals++; return [{ active: true, title: "已开启后查询到的目标" }]; },
+    },
+    runAssistant() { return "已经受理的开发任务正常完成。"; },
+  });
+  chat.receive("https://v.douyin.com/synthetic/");
+  chat.receive("开发：写一份受理后才关闭的合成方案");
+  assert.equal((await chat.deliver()).length, 2);
+  assert.equal(await chat.step("video"), true);
+
+  await chat.setCapabilities({ conversation: false, videoSubmission: false, videoLookup: false,
+    goalLookup: false, assistantStatus: false, development: false });
+  chat.receive("https://v.douyin.com/rejected/");
+  chat.receiveItems([{ type: 4, file_item: { file_name: "合成.mov" } }]);
+  chat.receive("开发：新建一个没受理的文件");
+  const rejected = await chat.deliver();
+  assert.equal(rejected.length, 3);
+  for (const body of rejected.slice(0, 2)) assert.match(body, /微信视频投递已关闭/);
+  assert.match(rejected[2], /开发任务已关闭/);
+  assert.doesNotMatch(rejected.join("\n"), /已收到投递|已接下助手任务/);
+
+  const expected = [/日常对话与文字处理已关闭/, /工作台目标查询已关闭/, /视频笔记与结果查询已关闭/,
+    /视频笔记与结果查询已关闭/, /助手任务进度已关闭/, /开发任务已关闭/];
+  for (const [index, message] of Object.keys(attempts).entries()) {
+    assert.match(await chat.ask(message), expected[index]);
+  }
+  assert.match(await chat.ask("查结果 1", false, "control"), /视频笔记与结果查询已关闭/);
+  assert.match(await chat.ask("查助手任务 2", false, "control"), /助手任务进度已关闭/);
+  assert.doesNotMatch(await chat.ask("查结果 2", false, "control"), /已经受理|助手任务 #2/);
+  assert.doesNotMatch(await chat.ask("帮助"), /查结果|查助手任务|直接跟我聊/);
+  assert.equal(goals, 0);
+  assert.equal(videoLookups, 0);
+  assert.equal(await chat.step("video"), true);
+  assert.equal(await chat.step("video"), false);
+  assert.equal(videoLookups, 1);
+  assert.equal(submissions, 1);
+  assert.equal(await chat.step("assistant"), true);
+  assert.match((await chat.deliver())[0], /已经受理的开发任务正常完成/);
+  assert.equal(await chat.step("assistant"), false);
+
+  await chat.setCapabilities({ goalLookup: true, assistantStatus: true });
+  assert.match(await chat.ask("工作台里我有哪些目标？"), /已开启后查询到的目标/);
+  assert.match(await chat.ask("查结果 2", false, "control"), /已经受理的开发任务正常完成/);
+  assert.equal(goals, 1);
+});
+
+test("history off excludes earlier and current turns from memory and development handoff", async t => {
+  const previous = "记得合成方案主角是一只纸鹤。";
+  const duringOff = "这句话只在观测会话里保留。";
+  const contexts = [];
+  const request = "我确认，请直接实现刚才的方案。";
+  const jobs = [];
+  const chat = conversation(t, {
+    respond({ message, history }) {
+      contexts.push(history);
+      return message === request ? reply("development") : reply("reply", "好。");
+    },
+    runAssistant({ text }) { jobs.push(text); return "合成开发结果。"; },
+  });
+  await chat.ask(previous);
+  await chat.setCapabilities({ conversationHistory: false });
+  await chat.ask(duringOff);
+  assert.match(await chat.ask(request), /已接下助手任务/);
+  assert.equal(await chat.step("assistant"), true);
+  await chat.deliver();
+  assert.deepEqual(jobs, [request]);
+  await chat.setCapabilities({ conversationHistory: true });
+  await chat.ask("重新开启记忆后，记得我说过什么吗？");
+  assert.deepEqual(contexts.slice(0, 3), [[], [], []]);
+  assert.deepEqual(contexts[3], [{ role: "user", text: previous }, { role: "assistant", text: "好。" }]);
+});
+
+test("no enabled conversation routes keep static help available without invoking Codex", async t => {
+  const chat = conversation(t, { respond: () => assert.fail("Unexpected Codex classification") });
+  await chat.setCapabilities(Object.fromEntries(Object.keys(defaultWechatCapabilities).map(key => [key, false])));
+  assert.match(await chat.ask("可以聊聊吗？"), /微信浮窗左上角/);
+  assert.doesNotMatch(await chat.ask("帮助"), /联网查询|查结果|查助手任务|直接跟我聊/);
 });

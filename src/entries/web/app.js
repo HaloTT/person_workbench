@@ -653,7 +653,8 @@ function setupWechatPanel() {
   const avatarUrl = "/api/wechat/avatar";
   const settingsButton = $("wechat-settings-toggle");
   const settings = $("wechat-settings");
-  const searchSwitch = $("wechat-web-search");
+  const capabilityList = $("wechat-capability-list");
+  const capabilitySwitches = [...capabilityList.querySelectorAll('input[role="switch"]')];
   const settingsStatus = $("wechat-settings-status");
   const settingsRetry = $("wechat-settings-retry");
   const capabilitiesUrl = "/api/wechat/capabilities";
@@ -670,37 +671,46 @@ function setupWechatPanel() {
   let signature = "";
   let jumpToLatest = false;
   let updatingCapabilities = false;
-  let webSearch;
+  let capabilities;
 
-  async function syncCapabilities(enabled) {
+  async function syncCapabilities(control) {
     if (updatingCapabilities) return;
-    const saving = typeof enabled === "boolean";
+    const saving = Boolean(control);
+    const changed = saving && { [control.name]: control.checked };
+    const hadFocus = saving && document.activeElement === control;
     updatingCapabilities = true;
-    searchSwitch.disabled = true;
+    capabilityList.disabled = true;
     settingsRetry.hidden = true;
     message(settingsStatus, saving ? "正在保存设置…" : "正在读取设置…");
     try {
       const request = saving ? { method: "PATCH", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ webSearch: enabled }) } : undefined;
+        body: JSON.stringify(changed) } : undefined;
       const result = await api(capabilitiesUrl, request);
-      if (typeof result?.webSearch !== "boolean") throw new Error("返回的设置无效。");
-      webSearch = result.webSearch;
-      message(settingsStatus, saving ? (webSearch ? "已开启联网搜索。" : "已关闭联网搜索。") : "");
+      if (!capabilitySwitches.every(input => typeof result?.[input.name] === "boolean")) throw new Error("返回的设置不完整。");
+      capabilities = result;
+      const label = saving && $(control.getAttribute("aria-labelledby")).textContent;
+      message(settingsStatus, saving ? `已${capabilities[control.name] ? "开启" : "关闭"}「${label}」。` : "");
     } catch (failure) {
-      if (!saving) webSearch = undefined;
-      settingsRetry.hidden = saving;
-      message(settingsStatus, (saving ? "保存设置失败。" : "读取设置失败。") + failure.message, true);
+      if (!saving) capabilities = undefined;
+      settingsRetry.hidden = false;
+      message(settingsStatus, (saving ? "保存设置失败。" : "读取设置失败。") + " " + failure.message, true);
     } finally {
-      searchSwitch.checked = webSearch === true;
-      searchSwitch.disabled = typeof webSearch !== "boolean";
+      for (const input of capabilitySwitches) input.checked = capabilities?.[input.name] === true;
+      capabilityList.disabled = !capabilities;
       updatingCapabilities = false;
+      if (hadFocus && !settings.hidden && panel.open && document.activeElement === document.body) control.focus({ preventScroll: true });
     }
   }
 
   function showSettings(open) {
     settings.hidden = !open;
+    scroll.hidden = open;
     settingsButton.setAttribute("aria-expanded", String(open));
-    if (open) syncCapabilities();
+    if (open) {
+      capabilityList.scrollTop = 0;
+      syncCapabilities();
+    }
+    refresh();
   }
 
   function setBadge(snapshot) {
@@ -889,11 +899,11 @@ function setupWechatPanel() {
     if (document.hidden) return;
     const controller = new AbortController();
     activeRequest = controller;
-    const full = panel.open;
+    const full = panel.open && settings.hidden;
     let marking = false;
     try {
       const data = await api(full ? endpoint : endpoint + "?summary=1", { signal: controller.signal });
-      if (controller.signal.aborted || panel.open !== full || document.hidden) return;
+      if (controller.signal.aborted || (panel.open && settings.hidden) !== full || document.hidden) return;
       setBadge(data);
       if (!full) return;
       if (!Array.isArray(data.entries)) throw new Error("暂时无法读取会话内容。");
@@ -906,7 +916,7 @@ function setupWechatPanel() {
         marking = true;
         const seen = await api(endpoint + "/seen", { method: "POST", signal: controller.signal,
           headers: { "Content-Type": "application/json" }, body: JSON.stringify({ through }) });
-        if (!controller.signal.aborted && panel.open && !document.hidden) setBadge(seen);
+        if (!controller.signal.aborted && panel.open && settings.hidden && !document.hidden) setBadge(seen);
       }
     } catch (failure) {
       if (controller.signal.aborted) return;
@@ -936,7 +946,7 @@ function setupWechatPanel() {
   $("wechat-close").addEventListener("click", () => panel.close());
   $("wechat-retry").addEventListener("click", refresh);
   settingsButton.addEventListener("click", () => showSettings(settings.hidden));
-  searchSwitch.addEventListener("change", () => syncCapabilities(searchSwitch.checked));
+  for (const input of capabilitySwitches) input.addEventListener("change", () => syncCapabilities(input));
   settingsRetry.addEventListener("click", () => syncCapabilities());
   panel.addEventListener("keydown", event => {
     if (event.key !== "Escape") return;
@@ -951,7 +961,6 @@ function setupWechatPanel() {
     showSettings(false);
     bell.setAttribute("aria-expanded", "false");
     if (document.activeElement === document.body || panel.contains(document.activeElement)) bell.focus({ preventScroll: true });
-    refresh();
   });
   document.addEventListener("visibilitychange", refresh);
   refresh();

@@ -151,7 +151,7 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
       const pathname = url.pathname;
       if (pathname === "/api/wechat/capabilities" && ["GET", "PATCH"].includes(req.method)) {
         if (url.search) throw error(400, "微信助手的能力设置不接收查询参数。");
-        const settings = req.method === "GET" ? await loadWechatCapabilities(dataDirectory)
+        const settings = req.method === "GET" ? loadWechatCapabilities(dataDirectory)
           : await saveWechatCapabilities(dataDirectory, await jsonBody(req));
         return json(res, settings);
       }
