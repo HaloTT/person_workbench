@@ -1,0 +1,209 @@
+import { createReadStream } from "node:fs";
+import { readFile, stat } from "node:fs/promises";
+import { createServer } from "node:http";
+import { BlockList, isIPv4 } from "node:net";
+import { networkInterfaces } from "node:os";
+import { join } from "node:path";
+import { pipeline } from "node:stream/promises";
+import { renderVideoNote } from "../video-notes/render.mjs";
+import { renderTimedTranscript } from "./timed-transcript.mjs";
+import { receiveVideo } from "./video-upload.mjs";
+
+const assets = new Map([
+  ["/", [new URL("./web/index.html", import.meta.url), "text/html"]],
+  ["/styles.css", [new URL("./web/styles.css", import.meta.url), "text/css"]],
+  ["/app.js", [new URL("./web/app.js", import.meta.url), "text/javascript"]]
+]);
+const uuid = "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}";
+const taskPath = new RegExp(`^/api/tasks/(${uuid})(?:/(retry|summarize))?$`, "i");
+const goalPath = new RegExp(`^/api/goals/(${uuid})(/interview)?$`, "i");
+const readingPath = new RegExp(`^/(notes|transcripts)/(${uuid})/$`, "i");
+const mediaPath = /^\/uploads\/([0-9a-f]{64})$/;
+const resultPath = new RegExp(`^/results/(${uuid})/(video)?$`);
+
+function response(res, code, type, body) {
+  res.writeHead(code, { "Content-Type": type + "; charset=utf-8" });
+  res.end(body);
+}
+
+function json(res, body, code = 200) { response(res, code, "application/json", JSON.stringify(body)); }
+
+function error(statusCode, message) { return Object.assign(new Error(message), { statusCode }); }
+
+async function jsonBody(req) {
+  const chunks = [];
+  let bytes = 0;
+  for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+    bytes += chunk.length;
+    if (bytes > 32_768) throw error(413, "提交的内容过长。");
+    chunks.push(chunk);
+  }
+  try { return JSON.parse(Buffer.concat(chunks).toString("utf8")); }
+  catch { throw error(400, "无法读取提交内容。"); }
+}
+
+function webTask(task) {
+  const { task_id, status, source, label, error, reading_path, has_transcript } = task;
+  return { task_id, status, source, label, error,
+    ...(reading_path ? { reading_url: `/notes/${task_id}/` } : {}),
+    ...(has_transcript ? { transcript_url: `/transcripts/${task_id}/` } : {}) };
+}
+
+function byteRange(value, size) {
+  const match = /^bytes=(\d*)-(\d*)$/.exec(value);
+  if (!match || !(match[1] || match[2])) return null;
+  const start = match[1] ? Number(match[1]) : Math.max(0, size - Number(match[2]));
+  const end = match[1] && match[2] ? Math.min(Number(match[2]), size - 1) : size - 1;
+  return Number.isSafeInteger(start) && Number.isSafeInteger(end) && start <= end && start < size
+    ? { start, end } : null;
+}
+
+async function streamVideo(req, res, upload) {
+  if (!upload) throw error(404, "找不到这份录播。");
+  const info = await stat(upload.path).catch(() => null);
+  if (!info?.isFile()) throw error(404, "录播文件已移走，请重新上传。");
+  const range = req.headers.range ? byteRange(req.headers.range, info.size) : undefined;
+  const headers = { "Accept-Ranges": "bytes", "Content-Type": upload.type || "video/mp4" };
+  if (range === null) {
+    res.writeHead(416, { ...headers, "Content-Range": `bytes */${info.size}` });
+    res.end();
+    return;
+  }
+  if (range) {
+    headers["Content-Range"] = `bytes ${range.start}-${range.end}/${info.size}`;
+    headers["Content-Length"] = range.end - range.start + 1;
+  } else headers["Content-Length"] = info.size;
+  res.writeHead(range ? 206 : 200, headers);
+  if (req.method === "HEAD") return res.end();
+  await pipeline(createReadStream(upload.path, { highWaterMark: 512 * 1024, ...range }), res);
+}
+
+const privateIPv4 = new BlockList();
+for (const [base, bits] of [["10.0.0.0", 8], ["172.16.0.0", 12], ["192.168.0.0", 16], ["169.254.0.0", 16]]) {
+  privateIPv4.addSubnet(base, bits);
+}
+
+export function listLanInterfaces(interfaces = networkInterfaces()) {
+  return Object.values(interfaces).flat().filter(entry => entry?.family === "IPv4" && !entry.internal &&
+    entry.cidr && privateIPv4.check(entry.address)).map(({ address, cidr }) => ({
+    address, prefix: Number(cidr.split("/")[1])
+  })).filter(({ prefix }) => Number.isInteger(prefix) && prefix > 0 && prefix <= 32);
+}
+
+export function workspaceAccess(lanInterfaces = []) {
+  const subnets = new Map();
+  for (const { address, prefix } of lanInterfaces) {
+    const subnet = new BlockList();
+    subnet.addSubnet(address, prefix);
+    subnets.set(address, subnet);
+  }
+  const loopback = ip => ip === "::1" || (isIPv4(ip) && ip.startsWith("127."));
+  return ({ headers, socket }) => {
+    // Proxies may appear to come from localhost. The shared result route handles proxied requests separately.
+    if (Object.keys(headers).some(key => key === "forwarded" || key === "via" || key === "x-real-ip" ||
+      key === "cf-connecting-ip" || key.startsWith("x-forwarded-"))) return false;
+    const local = socket.localAddress?.replace(/^::ffff:/i, "") || "";
+    const peer = socket.remoteAddress?.replace(/^::ffff:/i, "") || "";
+    const localOnly = loopback(local);
+    if (localOnly ? !loopback(peer) : !(isIPv4(peer) && privateIPv4.check(peer) && subnets.get(local)?.check(peer))) return false;
+    const host = headers.host?.toLowerCase();
+    const names = localOnly ? [local === "::1" ? "[::1]" : local, "localhost"] : [local];
+    return names.some(name => host === name + ":" + socket.localPort || (socket.localPort === 80 && host === name));
+  };
+}
+
+export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBytes, readingLinks }) {
+  const canOpenWorkspace = workspaceAccess(lanInterfaces);
+  const server = createServer({ requestTimeout: 0 }, async (req, res) => {
+    res.setHeader("Referrer-Policy", "no-referrer");
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Cache-Control", "no-store");
+    try {
+      const url = new URL(req.url, "http://localhost");
+      const head = req.method === "HEAD";
+      const sharedResult = resultPath.exec(url.pathname);
+      if (sharedResult && (req.method === "GET" || (head && sharedResult[2]))) {
+        const [, id, video] = sharedResult;
+        if (!readingLinks?.verify(id, url.searchParams)) throw error(403, "结果链接无效或已过期。请在微信里查询结果。");
+        const task = await workbench.getVideoTask(id, undefined, { refreshPlayback: !video });
+        if (!task.reading_path) throw error(404, "阅读页尚未生成。");
+        const uploaded = task.source.platform === "upload";
+        if (video) return await streamVideo(req, res, uploaded && workbench.getUpload(task.source.id));
+        if (uploaded) {
+          const note = JSON.parse(await readFile(task.note_path, "utf8"));
+          const video = readingLinks.videoUrl(id, url.searchParams);
+          return response(res, 200, "text/html", await renderVideoNote(note, { output: task.reading_path, video }));
+        }
+        return response(res, 200, "text/html", await readFile(task.reading_path, "utf8"));
+      }
+      if (!canOpenWorkspace(req)) throw error(403, "请从本机或同一局域网直接打开工作台地址。");
+      if (assets.has(url.pathname) && req.method === "GET") {
+        const [file, type] = assets.get(url.pathname);
+        return response(res, 200, type, await readFile(file, "utf8"));
+      }
+      if (["POST", "PUT"].includes(req.method) && (req.headers["sec-fetch-site"] === "cross-site" ||
+        (req.headers.origin && req.headers.origin !== `http://${req.headers.host}`))) {
+        throw error(403, "请在工作台页面发起此请求。");
+      }
+      const pathname = url.pathname;
+      if (pathname === "/api/goals") {
+        if (req.method === "GET") return json(res, { goals: await workbench.listGoals() });
+        if (req.method === "POST") return json(res, { goal: await workbench.saveGoal(await jsonBody(req)) }, 201);
+      }
+      const goalMatch = goalPath.exec(pathname);
+      if (goalMatch?.[2] && ["GET", "POST"].includes(req.method)) {
+        const result = req.method === "GET" ? await workbench.getGoalInterview(goalMatch[1])
+          : await workbench.advanceGoalInterview(goalMatch[1], await jsonBody(req));
+        if (!result) throw error(404, "找不到这个目标。");
+        return json(res, result);
+      }
+      if (goalMatch && !goalMatch[2] && req.method === "PUT") {
+        const goal = await workbench.saveGoal(await jsonBody(req), goalMatch[1]);
+        if (!goal) throw error(404, "找不到这个目标。");
+        return json(res, { goal });
+      }
+      if (req.method === "POST" && pathname === "/api/upload") {
+        const source = await receiveVideo(req, { name: url.searchParams.get("name"), directory: join(dataDirectory, "uploads"), maxBytes });
+        return json(res, webTask(await workbench.submitUpload(source)), 202);
+      }
+      if (req.method === "POST" && pathname === "/api/submissions") {
+        const input = await jsonBody(req);
+        return json(res, webTask(await workbench.submitVideo(input?.share_text)), 202);
+      }
+      if (req.method === "GET" && pathname === "/api/tasks") {
+        return json(res, { tasks: (await workbench.listTasks()).map(webTask) });
+      }
+      const task = taskPath.exec(pathname);
+      if (task) {
+        const [, id, action] = task;
+        if (!action && req.method === "GET") return json(res, webTask(await workbench.getVideoTask(id)));
+        if (action && req.method === "POST") {
+          const operation = action === "retry" ? workbench.retryTask : workbench.summarizeTask;
+          return json(res, webTask(await operation(id)), 202);
+        }
+      }
+      const reading = readingPath.exec(pathname);
+      if (reading && req.method === "GET") {
+        const [, kind, id] = reading;
+        if (kind === "transcripts") {
+          const transcript = workbench.getTranscript(id);
+          if (!transcript) throw error(404, "时间稿尚未生成。");
+          return response(res, 200, "text/html", renderTimedTranscript(transcript));
+        }
+        const result = await workbench.getVideoTask(id);
+        if (!result.reading_path) throw error(404, "阅读页尚未生成。");
+        return response(res, 200, "text/html", await readFile(result.reading_path, "utf8"));
+      }
+      const media = mediaPath.exec(pathname);
+      if (media && (head || req.method === "GET")) return await streamVideo(req, res, workbench.getUpload(media[1]));
+      throw error(404, "找不到此页面。");
+    } catch (failure) {
+      if (res.headersSent || res.destroyed) { res.destroy(); return; }
+      if (!req.complete) req.resume();
+      if (!failure.statusCode && (failure.code || failure instanceof TypeError)) console.error(failure);
+      json(res, { error: { message: failure.code || failure instanceof TypeError ? "工作台处理出错，请查看电脑上的日志。" : failure.message } }, failure.statusCode || (failure.code ? 500 : 400));
+    }
+  });
+  server.setTimeout(10 * 60_000);
+  return server;
+}

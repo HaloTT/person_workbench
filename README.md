@@ -4,9 +4,95 @@
 
 项目目标、进度和下一步的验收方式见[项目计划](docs/project-plan.md)。
 
-## 当前原型
+## 局域网工作台
 
-把结构化视频笔记生成一份可分享的 HTML。笔记保留摘要、原作链接、精炼文字稿和按原片秒数标记的重点。提供视频地址后，可以点击任意片段，也可以从第一段连续播放到最后一段。
+启动电脑上的工作台后，在同一局域网的 iPad Safari 打开它打印的局域网地址。电脑端本机使用时可省略 `--lan`，默认端口为 `8787`。
+
+```powershell
+node scripts/workbench-web.mjs --lan
+```
+
+选择录播后，文件直接从浏览器流式写入电脑。页面显示上传进度和速度，也支持粘贴抖音分享链接。录播支持 MOV、MP4、WebM 等常见格式，单次最多 4 GiB。相同文件重复投递时共用本机存档。时间稿完成后，可以在平板上点原片时间码回看。
+
+时间稿通过本机 FFmpeg 和转录模型生成。在网页点击「用 Codex 生成笔记」后，工作台以本机已登录的 Codex CLI 生成摘要、精华片段和带原片时间码的清理逐字稿，再导出阅读页。清理逐字稿去除口癖、重复和无关闲聊，保留观点、事实和原片顺序。可以在 `.workbench/local.env` 通过 `WORKBENCH_CODEX` 指定 Codex 可执行文件路径。
+
+阅读页会用黄色标记逐字稿中的重要原话。视频播放时，当前段落仍用独立底色和自动滚动来提示。旧笔记重新生成阅读页时，也会根据已保存的精华和逐字稿标出可匹配的重点。
+
+电脑和同一局域网的 iPad 可以直接打开终端显示的地址。上传的原片保存在 `.workbench/uploads/`，供工作台原片回看使用。
+
+## 微信投递
+
+按下一节安装依赖并准备转录环境后，在准备常驻的电脑上绑定微信 ClawBot。用工作台所有者本人的微信扫描终端提示的本地二维码，在手机上确认。绑定后启动收件进程。
+
+```powershell
+pnpm wechat login
+pnpm wechat status
+pnpm wechat run
+```
+
+在同一个 ClawBot 会话粘贴抖音分享文案，或发送录屏视频和视频文件。收件进程通过微信收取文件，自动转录并生成笔记。会话先收到受理回执，完成后收到 `.html` 文件，里面有摘要、精华播放器和带时间码的清理逐字稿。可发「查结果」或「查结果 2」查看进度或再次获取文件。微信附件接收上限为 100 MiB。同一局域网内，较长录播也可以通过工作台网页上传。
+
+也可以用自然语言询问「刚才那个视频好了没」或「上一条主要讲了什么」。工作台将当前问题和少量相关任务信息交给本机已登录的 Codex，由它选择取结果、回答现有笔记或解释用法。
+
+在本人绑定的私聊可以发「助手：把这三个想法整理成行动清单」或「开发：新建 docs/goal-search-plan.md，按以下要求写一份开发方案」。修改已有文件时，把相关原文片段和要改成什么一起发来。任务在后台处理，微信会发受理回执和结果，可以发「查助手任务」查看最近的任务，或加任务号查询。开发任务把改动做在本机独立的源码副本里，回报改动、校验结果和文件位置。
+
+抖音附件直接从原作媒体地址播放。微信预览未执行页面脚本时，HTTPS 视频的每个精华时段都有独立的原生播放器。完整的跨段连播在可执行脚本的浏览器里使用。回放卡住时可试「重试播放」。如果原片地址失效，在原会话发「查结果」或指定任务号，工作台会重新解析原片并发送新版附件。未配置手机可达的地址时，8 MiB 以内的录屏会内嵌到 HTML，较大的录屏附件仍可阅读文字和时间码。
+
+需要手机网页连播或播放较大录屏时，在 `.workbench/local.env` 配置 `WORKBENCH_WECHAT_PUBLIC_BASE_URL=https://notes.example.com`，把该 HTTPS 站点的 `/results/` 转发到本机正在运行的工作台网页服务。微信会在附件之外发出单条笔记的限时阅读链接，有效期为三天。打开网页时工作台会重新取抖音播放地址。公网入口仅转发 `/results/`。手机能否访问取决于实际部署的 HTTPS 站点。
+
+## Codex 本地投递
+
+在 Codex 里粘贴公开抖音分享文案，要求用 `person_workbench` 生成视频笔记。工作台识别原作、获取时间稿，Codex 根据时间稿整理内容，工作台将结果保存为 JSON 和可跳播的本地 HTML。同一原作的不同分享链接共用一个任务和笔记。
+
+需要 Node.js 24 或更新版本、pnpm 和 Chrome 或 Edge。在 PowerShell 打开仓库目录运行：
+
+```powershell
+pnpm install
+codex mcp add person_workbench -- node (Resolve-Path scripts/mcp-server.mjs).Path
+```
+
+重新连接 Codex 后，可以输入「用个人工作台处理这条抖音分享，生成摘要、带时间码的清理逐字稿和可回看的片段」。MCP 提供 `submit_video`、`get_video_task` 和 `save_video_note`。任务已完成时直接返回笔记，失败时再次提交可重试。
+
+公开原作没有可用字幕时，从视频音轨本机转录。准备 FFmpeg、装有 `sherpa-onnx` 和 `numpy` 的 Python、SenseVoice 模型目录（含 `model.int8.onnx` 和 `tokens.txt`）以及 Silero VAD 模型。在本机的 `.workbench/local.env` 设置路径：
+
+```dotenv
+WORKBENCH_FFMPEG=C:/tools/ffmpeg/bin/ffmpeg.exe
+WORKBENCH_ASR_PYTHON=C:/tools/asr/Scripts/python.exe
+WORKBENCH_SENSEVOICE_DIR=C:/models/sensevoice
+WORKBENCH_VAD_MODEL=C:/models/silero_vad.onnx
+```
+
+可选的 `WORKBENCH_BROWSER_PATH` 指定其他 Chromium 浏览器，`WORKBENCH_DATA_DIR` 改变本地存放位置。默认在 `.workbench/` 保存 SQLite 投递记录以及 JSON 和 HTML，抖音原片由来源平台提供。临时播放地址可能失效，阅读页仍可阅读摘要、时间码和文字稿，并打开原作链接。
+
+## 本地知识库
+
+在「我的目标」写下初步想法，本机 Codex 会逐轮提问。谈到足够具体时会给出草案，列出大目标、阶段性目标、各阶段的做法和完成条件。可以回来继续回答，也可以向 Agent 提出修改，确认后才将方案写进目标。目标可编辑或暂停。
+
+网页和微信为新视频生成笔记时，会请本机 Codex 参考活跃目标、已确认的方案及少量相关的旧笔记和 Wiki 片段。有合适的内容时，阅读页会在「对你值得看」里标出理由和可跳转的原片时间码。
+
+「资料库已有相关内容」和「对已有资料有新补充」都带参照资料。缺少参照时显示「待和已有资料对照」。目标保存在本机 SQLite。重复投递已完成的原作会复用已有笔记。
+
+在本项目的 Codex 会话中使用 `$person-workbench-knowledge`。提供已完成的视频任务 ID，就可以把相关知识点整理到本地 Wiki。之后可以按主题查询、保存带出处的问答，或检查引用和链接。
+
+```powershell
+pnpm knowledge --help
+pnpm knowledge sources
+pnpm knowledge list
+pnpm knowledge check
+```
+
+主题页和问答保存在 `.workbench/wiki/`。SQLite 提供已存档的视频笔记和原始时间稿，Wiki 引用任务 ID 和原片时间范围。Codex 使用已有的会话来归纳和问答。
+
+## 生成的文件
+
+每份笔记默认导出到 `.workbench/notes/<任务 ID>/`，两份文件由同一条记录生成。
+
+| 文件 | 用途 |
+| --- | --- |
+| `note.json` | 结构化笔记，供 Agent 读取、迁移或重新生成阅读页。包括原作标识、摘要、精华区间和带时间码的 `cleaned_transcript`。有个人重点时，还会记录对应目标、推荐理由和参照资料。 |
+| `index.html` | 给人看的单文件阅读页。浏览器打开即可阅读，也能在媒体地址有效时点击时间码跳转或连播精华。样式和播放器都嵌在页面里，原片由浏览器从来源平台加载。 |
+
+工作台以 `.workbench/workbench.sqlite` 中的投递、完整时间稿和笔记记录为准。手动修改 `note.json` 只影响导出副本，可以用下一节的命令把改动生成新的 HTML。向 MCP 重复保存已完成的笔记时，仍会返回数据库里的版本。
 
 ## 本地使用
 
@@ -22,17 +108,59 @@ node scripts/build-note.mjs examples/note.json dist/index.html
 node scripts/build-note.mjs my-note.json dist/index.html --video "https://media.example.com/video.mp4"
 ```
 
-`--video` 也接受本地视频文件路径。可加 `--poster` 指定封面。省略视频参数时，HTML 仍可以阅读摘要、时间码和精炼稿。提供有效的 HTTPS 视频源时，浏览器直接访问该地址。公开视频源如有时效，生成 HTML 时应传入当前可用的地址。
+`--video` 也接受本地视频文件路径。可加 `--poster` 指定封面。省略视频参数时，HTML 仍可以阅读摘要、时间码和文字稿。提供有效的 HTTPS 视频源时，浏览器直接访问该地址。公开视频源如有时效，生成 HTML 时应传入当前可用的地址。
 
-## 文件结构
+## 项目目录
 
-| 路径 | 内容 |
+### 代码和文档
+
+```text
+person_workbench/
+├── README.md                      使用方式与目录说明
+├── AGENTS.md                      Agent 的开发入口与验收规则
+├── GLOSSARY.md                    项目术语表
+├── LICENSE                        MIT 许可证
+├── .gitignore                     本地数据和生成物的排除规则
+├── package.json / pnpm-lock.yaml   运行命令、依赖和锁定版本
+├── docs/
+│   ├── project-plan.md            产品目标、进度和后续计划
+│   └── agents/                    工程规范、任务跟踪和领域文档约定
+├── examples/note.json             合成笔记示例
+├── scripts/
+│   ├── build-note.mjs             JSON → HTML 命令
+│   ├── mcp-server.mjs             本机 MCP 启动入口
+│   ├── workbench-wechat.mjs       微信绑定与投递入口
+│   ├── workbench-knowledge.mjs    本地 Wiki 读取、写入和校验
+│   └── workbench-web.mjs          网页与局域网服务启动入口
+├── src/
+│   ├── local-workbench.mjs        网页与 MCP 共用的本机配置
+│   ├── entries/                  MCP、网页、微信和上传入口
+│   ├── knowledge/                知识页存储、查询和引用校验
+│   ├── submissions/
+│   │   ├── workbench.mjs          串联投递、转录、存档和导出
+│   │   ├── douyin.mjs             解析抖音原作和公开播放来源
+│   │   ├── transcription.mjs      读取字幕或本机语音转录
+│   │   └── store.mjs              SQLite 读写、查重和任务状态
+│   ├── video-notes/               视频笔记校验、HTML 生成和 Codex 摘要
+│   ├── note.html                 阅读页模板
+│   └── player.js                 跳播和进度控制
+└── test/                          MCP、存档、重试和本地上传回归测试
+```
+
+模块职责和依赖约定见[工程设计与编码规范](docs/agents/engineering.md)。运行 `pnpm test` 可验证投递、查重、重试和阅读页生成。
+
+### 本机文件与生成目录
+
+以下路径由 `.gitignore` 排除，按当前使用方式可能只出现在本机。
+
+| 路径 | 用途 |
 | --- | --- |
-| `examples/note.json` | Agent 可以读取和编辑的视频笔记示例 |
-| `scripts/build-note.mjs` | 从 JSON 生成单文件 HTML |
-| `src/note.html` | 移动端和桌面端阅读模板 |
-| `src/player.js` | 精华跳播、原片模式和播放进度 |
-
-长期存档保留 `source.id`、`source.url`、摘要、标签和 `highlights`。片段起止位置使用原片的秒数，按播放顺序排列。HTML 内嵌样式和脚本，挂到 HTTPS 网站后，可以把页面链接发到微信。
-
-目前视频地址由生成命令传入。分享链接解析和地址失效后的自动刷新还未接入。私人笔记、视频素材、生成的 HTML 和临时部署凭据由 `.gitignore` 排除。
+| `.workbench/workbench.sqlite` | 当前工作台的持久化数据，备份时优先保留。 |
+| `.workbench/notes/` | 每条任务导出的 JSON 和 HTML，可由数据库记录重新生成。 |
+| `.workbench/uploads/` | 录播原片的本地存储，共用内容哈希去重。 |
+| `.workbench/reading-link-key` | 签发单条结果链接的凭据。 |
+| `.workbench/wechat/` | 微信绑定凭据和收件进度。 |
+| `.workbench/wiki/` | 私人的 Markdown 知识页和问答。 |
+| `.workbench/local.env`、`.codex/config.toml` | 本机转录路径和 Codex 项目配置。 |
+| `node_modules/`、`.workbench/pnpm-store/` | 安装好的依赖与下载缓存。 |
+| `dist/` | 运行 CLI 演示命令后生成的页面。 |

@@ -1,0 +1,603 @@
+"use strict";
+
+const $ = (id) => document.getElementById(id);
+const statuses = {
+  queued: "等待处理", transcribing: "正在转写", ready: "时间稿就绪",
+  summarizing: "正在生成笔记", complete: "已完成", failed: "处理失败"
+};
+const pendingActions = new Set();
+let uploading = false;
+let postingLink = false;
+let tasks = [];
+let lastList = "";
+let timer;
+let refreshSequence = 0;
+let goals = [];
+let goalsLoaded = false;
+let editingGoal = null;
+let savingGoal = false;
+let goalsSequence = 0;
+let interviewGoal = null;
+let interview = null;
+let interviewBusy = false;
+const interviewDrafts = new Map();
+
+function message(element, value, error = false) {
+  element.hidden = !value;
+  element.classList.toggle("error", error);
+  if (element.textContent !== value) element.textContent = value;
+}
+
+function controls() {
+  $("choose-file").disabled = uploading;
+  $("file-input").disabled = uploading;
+  $("submit-link").disabled = postingLink;
+  const goalEditorOpen = !$("goal-form").hidden || Boolean(interviewGoal);
+  $("new-goal").disabled = !goalsLoaded || savingGoal || goalEditorOpen;
+  $("goal-fields").disabled = savingGoal;
+  $("reload-goals").disabled = savingGoal;
+  for (const button of $("goal-list").querySelectorAll("button")) button.disabled = savingGoal || goalEditorOpen;
+  $("interview-text").readOnly = interviewBusy;
+  for (const button of $("interview-form").querySelectorAll("button")) button.disabled = interviewBusy;
+  $("reload-interview").disabled = interviewBusy;
+  $("close-interview").disabled = interviewBusy;
+}
+
+function requestError(code, data) {
+  const detail = typeof data?.error === "string" ? data.error : data?.error?.message ?? data?.message;
+  return Object.assign(new Error(typeof detail === "string" && detail ? detail : `请求失败（HTTP ${code}）。`), { status: code });
+}
+
+async function api(path, options = {}) {
+  const response = await fetch(path, { ...options, cache: "no-store" });
+  const result = await response.json().catch(() => null);
+  if (!response.ok) throw requestError(response.status, result);
+  return result;
+}
+
+function size(bytes) {
+  const units = ["B", "KB", "MB", "GB"];
+  let unit = 0;
+  while (bytes >= 1024 && unit < units.length - 1) { bytes /= 1024; unit++; }
+  return `${bytes.toFixed(unit === 0 || bytes >= 100 ? 0 : 1)} ${units[unit]}`;
+}
+
+function upload(file) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", "/api/upload?" + new URLSearchParams({ name: file.name }));
+    xhr.setRequestHeader("Content-Type", "application/octet-stream");
+    xhr.responseType = "json";
+    const started = performance.now();
+    const showProgress = (bytes, done) => {
+      const percent = Math.min(100, Math.floor(bytes / file.size * 100));
+      $("transfer-bar").value = percent;
+      $("transfer-percent").textContent = percent + "%";
+      $("transfer-bytes").textContent = size(bytes) + " / " + size(file.size);
+      const elapsed = (performance.now() - started) / 1000;
+      $("transfer-speed").textContent = done ? "等待电脑确认…" :
+        bytes > 0 && elapsed >= .15 ? size(bytes / elapsed) + "/s" : "正在连接…";
+    };
+    showProgress(0, false);
+    xhr.upload.addEventListener("progress", (event) => showProgress(event.loaded, false));
+    xhr.upload.addEventListener("load", () => showProgress(file.size, true));
+    xhr.addEventListener("load", () => {
+      if (xhr.status >= 200 && xhr.status < 300) resolve(xhr.response);
+      else reject(requestError(xhr.status, xhr.response));
+    });
+    xhr.addEventListener("error", () => reject(new Error("连接中断，请检查网络后重试。")));
+    xhr.addEventListener("abort", () => reject(new Error("上传已中断。")));
+    xhr.send(file);
+  });
+}
+
+async function choose(files) {
+  if (uploading || !files?.length) return;
+  if (files.length !== 1) {
+    message($("upload-message"), "请一次选择一个视频。", true);
+    return;
+  }
+  const file = files[0];
+  if (!file.size) {
+    message($("upload-message"), "这个文件为空，请重新选择。", true);
+    return;
+  }
+  uploading = true;
+  controls();
+  $("transfer").hidden = false;
+  $("transfer-title").textContent = file.name;
+  message($("upload-message"), "");
+  try {
+    await upload(file);
+    $("transfer-speed").textContent = "已上传";
+    message($("upload-message"), "视频已接收，可在最近任务中查看进度。");
+    await refreshTasks();
+  } catch (error) {
+    $("transfer-speed").textContent = "上传未完成";
+    message($("upload-message"), error.message, true);
+  } finally {
+    uploading = false;
+    controls();
+  }
+}
+
+$("choose-file").addEventListener("click", () => $("file-input").click());
+$("file-input").addEventListener("change", (event) => {
+  const files = Array.from(event.target.files || []);
+  event.target.value = "";
+  choose(files);
+});
+const dropZone = $("drop-zone");
+let dragDepth = 0;
+dropZone.addEventListener("dragenter", (event) => {
+  event.preventDefault();
+  dragDepth++;
+  if (!uploading) dropZone.classList.add("is-over");
+});
+dropZone.addEventListener("dragover", (event) => {
+  event.preventDefault();
+  event.dataTransfer.dropEffect = uploading ? "none" : "copy";
+});
+dropZone.addEventListener("dragleave", () => {
+  if (--dragDepth <= 0) { dragDepth = 0; dropZone.classList.remove("is-over"); }
+});
+dropZone.addEventListener("drop", (event) => {
+  event.preventDefault();
+  dragDepth = 0;
+  dropZone.classList.remove("is-over");
+  choose(event.dataTransfer.files);
+});
+
+$("link-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (postingLink) return;
+  const shareText = $("share-text").value.trim();
+  if (!shareText) { $("share-text").focus(); return; }
+  postingLink = true;
+  controls();
+  message($("link-message"), "正在提交…");
+  try {
+    await api("/api/submissions", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ share_text: shareText })
+    });
+    if ($("share-text").value.trim() === shareText) $("share-text").value = "";
+    message($("link-message"), "链接已接收，可在最近任务中查看。");
+    await refreshTasks();
+  } catch (error) {
+    message($("link-message"), error.message, true);
+  } finally {
+    postingLink = false;
+    controls();
+  }
+});
+
+function element(tag, className, content) {
+  const node = document.createElement(tag);
+  node.className = className;
+  if (content !== undefined) node.textContent = content;
+  return node;
+}
+
+function renderGoals() {
+  $("goal-list").replaceChildren(...goals.map(goal => {
+    const row = element("li", "task");
+    const details = element("div", "task-details");
+    details.append(element("h3", "task-title", goal.title));
+    if (goal.context) details.append(element("p", "goal-description", goal.context));
+    if (goal.plan) {
+      const saved = element("details", "saved-plan");
+      saved.append(element("summary", "", "已确认的计划"), planBody(goal.plan));
+      details.append(saved);
+    }
+    const state = element("span", goal.active ? "status is-done" : "status", goal.active ? "进行中" : "已暂停");
+    const actions = element("div", "task-actions");
+    for (const [action, label] of [["interview", "目标对话"], ["edit", "编辑"], ["toggle", goal.active ? "暂停" : "恢复"]]) {
+      const button = element("button", "text-btn", label);
+      button.type = "button";
+      button.dataset.goal = goal.id;
+      button.dataset.action = action;
+      button.setAttribute("aria-label", label + "目标「" + goal.title + "」");
+      actions.append(button);
+    }
+    row.append(details, state, actions);
+    return row;
+  }));
+  message($("goals-notice"), goals.length ? "" : "还没有目标，可以先记下一个想持续关注的方向。");
+  $("reload-goals").hidden = true;
+  controls();
+}
+
+function planBody(plan) {
+  const body = element("div", "plan-body");
+  body.append(element("h4", "", plan.title), element("p", "", "预期结果：" + plan.outcome));
+  const stages = element("ol", "plan-stages");
+  for (const stage of plan.stages) {
+    const item = element("li", "");
+    item.append(element("strong", "", stage.title), element("p", "", stage.approach),
+      element("p", "plan-detail", "完成标志：" + stage.done_when));
+    stages.append(item);
+  }
+  body.append(stages);
+  for (const [field, label] of [["context", "当前背景"], ["experience", "已有经验"], ["interests", "想补的知识"]]) {
+    if (plan[field]) body.append(element("p", "plan-detail", label + "：" + plan[field]));
+  }
+  return body;
+}
+
+function rememberDraft() {
+  if (!interviewGoal) return;
+  const text = $("interview-text").value;
+  if (text) interviewDrafts.set(interviewGoal.id, text);
+  else interviewDrafts.delete(interviewGoal.id);
+  try {
+    const key = "workbench.goal-draft." + interviewGoal.id;
+    if (text) sessionStorage.setItem(key, text);
+    else sessionStorage.removeItem(key);
+  } catch { /* Keep the draft in memory if this browser disallows session storage. */ }
+}
+
+function showInterview() {
+  const state = interview?.status;
+  const messages = interview?.messages || [];
+  const lastQuestion = state === "question" ? messages.findLast(entry => entry.role === "agent") : null;
+  const plan = state === "proposal" ? interview.proposal : state === "confirmed" ? interviewGoal.plan : null;
+  $("interview-title").textContent = "目标对话 · " + interviewGoal.title;
+  $("interview-question").hidden = !lastQuestion;
+  $("interview-prompt").textContent = lastQuestion?.text || "";
+  message($("interview-suggestion"), lastQuestion?.suggestion ? "回答思路：" + lastQuestion.suggestion : "");
+  const history = messages.filter(entry => entry !== lastQuestion);
+  $("interview-history").hidden = !history.length;
+  $("interview-messages").replaceChildren(...history.map(entry =>
+    element("li", "", (entry.role === "user" ? "你：" : "Agent：") + entry.text)));
+  $("interview-plan").hidden = !plan;
+  $("interview-plan").replaceChildren(...(plan ? [
+    element("h4", "", state === "confirmed" ? "已确认的计划" : "待确认的计划"), planBody(plan)
+  ] : []));
+  $("interview-form").hidden = !["question", "proposal", "confirmed"].includes(state);
+  $("interview-label").textContent = state === "question" ? "你的回答" : "希望怎样调整这份计划？";
+  $("interview-submit").textContent = state === "question" ? "提交回答" : "提交修改意见";
+  $("interview-submit").className = "btn " + (state === "proposal" ? "secondary" : "primary");
+  $("interview-propose").hidden = state !== "question";
+  $("interview-confirm").hidden = state !== "proposal";
+  controls();
+}
+
+function receiveInterview(data) {
+  if (data?.goal?.id !== interviewGoal.id || !Number.isInteger(data?.interview?.revision) ||
+      !["new", "question", "proposal", "confirmed"].includes(data.interview.status)) {
+    throw new Error("工作台没有返回可读取的目标对话。");
+  }
+  interviewGoal = data.goal;
+  interview = data.interview;
+  ++goalsSequence;
+  goals = goals.map(goal => goal.id === interviewGoal.id ? interviewGoal : goal);
+  renderGoals();
+  showInterview();
+}
+
+async function runInterview(action) {
+  if (!interviewGoal || interviewBusy) return;
+  const input = $("interview-text");
+  const text = input.value.trim();
+  const sendsText = action === "answer" || action === "revise";
+  if (sendsText && !text) {
+    message($("interview-status"), action === "answer" ? "先写下你的回答。" : "先写下想调整的地方。", true);
+    input.focus();
+    return;
+  }
+  if (text && (action === "plan" || action === "confirm")) {
+    message($("interview-status"), "你还有未发送的文字，请先提交或清空后再继续。", true);
+    input.focus();
+    return;
+  }
+  const path = "/api/goals/" + encodeURIComponent(interviewGoal.id) + "/interview";
+  interviewBusy = true;
+  controls();
+  $("reload-interview").hidden = true;
+  const advance = async (operation) => {
+    message($("interview-status"), operation === "confirm" ? "正在保存计划…" : "Agent 正在整理这轮对话…");
+    return api(path, { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: operation, revision: interview.revision, ...(sendsText ? { text } : {}) }) });
+  };
+  try {
+    if (!action) {
+      message($("interview-status"), "正在读取对话…");
+      receiveInterview(await api(path));
+      if (interview.status === "new") receiveInterview(await advance("start"));
+    } else {
+      receiveInterview(await advance(action));
+      if (sendsText) { input.value = ""; rememberDraft(); }
+    }
+    const status = interview.status === "confirmed" ? "计划已确认并保存。" : "";
+    message($("interview-status"), status);
+  } catch (error) {
+    let notice = error.message;
+    if (error.status === 409) {
+      try {
+        receiveInterview(await api(path));
+        notice = "对话已更新。请核对最新的问题或计划后再提交。";
+      } catch { notice = "对话已更新，请重新读取后再提交。"; }
+    }
+    if (input.value.trim()) notice += " 你输入的文字仍在。";
+    message($("interview-status"), notice, true);
+    $("reload-interview").hidden = false;
+  } finally {
+    interviewBusy = false;
+    controls();
+  }
+}
+
+function openInterview(goal) {
+  interviewGoal = goal;
+  interview = null;
+  let draft = interviewDrafts.get(goal.id) || "";
+  try { draft = sessionStorage.getItem("workbench.goal-draft." + goal.id) ?? draft; } catch { /* In-memory draft is available. */ }
+  $("interview-text").value = draft;
+  $("interview-history").open = false;
+  $("goal-interview").hidden = false;
+  message($("goal-message"), "");
+  showInterview();
+  $("interview-title").focus();
+  runInterview();
+}
+
+$("interview-text").addEventListener("input", rememberDraft);
+$("interview-form").addEventListener("submit", event => {
+  event.preventDefault();
+  runInterview(interview?.status === "question" ? "answer" : "revise");
+});
+$("interview-propose").addEventListener("click", () => runInterview("plan"));
+$("interview-confirm").addEventListener("click", () => runInterview("confirm"));
+$("reload-interview").addEventListener("click", () => runInterview());
+$("close-interview").addEventListener("click", () => {
+  const id = interviewGoal.id;
+  rememberDraft();
+  interviewGoal = interview = null;
+  $("goal-interview").hidden = true;
+  controls();
+  [...$("goal-list").querySelectorAll("[data-action=interview]")].find(button => button.dataset.goal === id)?.focus();
+});
+
+async function loadGoals() {
+  const sequence = ++goalsSequence;
+  try {
+    const data = await api("/api/goals");
+    if (sequence !== goalsSequence) return;
+    if (!Array.isArray(data?.goals)) throw new Error("目标列表暂时无法读取。");
+    goals = data.goals;
+    goalsLoaded = true;
+    renderGoals();
+  } catch (error) {
+    if (sequence !== goalsSequence) return;
+    message($("goals-notice"), error.message, true);
+    $("reload-goals").hidden = false;
+  }
+}
+
+const goalFieldNames = ["title", "context", "experience", "interests"];
+function openGoalEditor(goal = null) {
+  editingGoal = goal;
+  $("goal-editor-title").textContent = goal ? "编辑目标" : "新增目标";
+  $("goal-profile-fields").hidden = !goal;
+  $("save-goal").textContent = goal ? "保存目标" : "创建目标，开始对话";
+  for (const name of goalFieldNames) $("goal-" + name).value = goal?.[name] ?? "";
+  $("goal-form").hidden = false;
+  $("new-goal").setAttribute("aria-expanded", String(!goal));
+  message($("goal-message"), "");
+  controls();
+  $("goal-title").focus();
+}
+
+function closeGoalEditor() {
+  const id = editingGoal?.id;
+  editingGoal = null;
+  $("goal-form").hidden = true;
+  $("new-goal").setAttribute("aria-expanded", "false");
+  controls();
+  const previous = [...$("goal-list").querySelectorAll("[data-action=edit]")].find(button => button.dataset.goal === id);
+  (previous || $("new-goal")).focus({ preventScroll: true });
+}
+
+async function saveGoal(fields, id) {
+  ++goalsSequence;
+  savingGoal = true;
+  controls();
+  message($("goal-message"), "正在保存…");
+  try {
+    const data = await api(id ? "/api/goals/" + encodeURIComponent(id) : "/api/goals", {
+      method: id ? "PUT" : "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(fields)
+    });
+    const goal = data?.goal;
+    if (!goal?.id) throw new Error("工作台没有返回已保存的目标。");
+    goals = [goal, ...goals.filter(item => item.id !== goal.id)];
+    renderGoals();
+    message($("goal-message"), "目标已保存。");
+    return goal;
+  } catch (error) {
+    message($("goal-message"), error.message, true);
+    return false;
+  } finally {
+    savingGoal = false;
+    controls();
+  }
+}
+
+$("new-goal").addEventListener("click", () => openGoalEditor());
+$("cancel-goal").addEventListener("click", () => {
+  closeGoalEditor();
+  message($("goal-message"), "");
+});
+$("reload-goals").addEventListener("click", loadGoals);
+$("goal-form").addEventListener("submit", async event => {
+  event.preventDefault();
+  if (savingGoal) return;
+  if (!$("goal-title").value.trim()) {
+    message($("goal-message"), "请填写目标名称。", true);
+    $("goal-title").focus();
+    return;
+  }
+  const fields = {};
+  for (const name of editingGoal ? goalFieldNames : ["title"]) {
+    const value = $("goal-" + name).value.trim();
+    if (!editingGoal || value !== (editingGoal[name] ?? "")) fields[name] = value;
+  }
+  if (!Object.keys(fields).length) { closeGoalEditor(); return; }
+  const created = !editingGoal;
+  const goal = await saveGoal(fields, editingGoal?.id);
+  if (goal) {
+    closeGoalEditor();
+    if (created) openInterview(goal);
+  }
+});
+$("goal-list").addEventListener("click", async event => {
+  const button = event.target.closest("button[data-goal]");
+  if (!button || button.disabled || savingGoal) return;
+  const goal = goals.find(item => item.id === button.dataset.goal);
+  if (!goal) return;
+  if (button.dataset.action === "interview") {
+    openInterview(goal);
+  } else if (button.dataset.action === "edit") {
+    openGoalEditor(goal);
+  } else if (await saveGoal({ active: !goal.active }, goal.id)) {
+    message($("goal-message"), goal.active ? "目标已暂停。" : "目标已恢复。");
+    [...$("goal-list").querySelectorAll("[data-action=toggle]")].find(item => item.dataset.goal === goal.id)?.focus({ preventScroll: true });
+  }
+});
+
+function localLink(url, title) {
+  if (!url) return null;
+  try {
+    const target = new URL(url, window.location.href);
+    if (target.origin !== window.location.origin || !["http:", "https:"].includes(target.protocol)) return null;
+    const link = element("a", "action-link", title);
+    link.href = target.href;
+    return link;
+  } catch { return null; }
+}
+
+function taskMeta(task) {
+  const parts = [];
+  if (task.source?.platform === "upload") parts.push("上传视频");
+  if (task.source?.platform === "douyin") parts.push("抖音原作");
+  const seconds = task.source?.duration_seconds;
+  if (Number.isFinite(seconds) && seconds > 0) {
+    parts.push(`${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, "0")}`);
+  }
+  if (Number.isFinite(task.created_at) && task.created_at > 0) {
+    const date = new Date(task.created_at < 1e12 ? task.created_at * 1000 : task.created_at);
+    if (!Number.isNaN(date.getTime())) {
+      parts.push(date.toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" }));
+    }
+  }
+  return parts.join(" · ");
+}
+
+function renderTask(task) {
+  const row = element("li", "task");
+  const details = element("div", "task-details");
+  const title = task.source?.title || task.label || (task.source?.platform === "upload" ? "上传的视频" : "视频投递");
+  details.append(element("h3", "task-title", title));
+  const meta = taskMeta(task);
+  if (meta) details.append(element("p", "task-meta", meta));
+  if (task.error?.message) details.append(element("p", "task-error", task.error.message));
+  const summaryFailure = /summar|摘要|笔记/i.test(task.error?.stage || "");
+  const canSummarize = task.status === "ready" || (task.status === "failed" && summaryFailure);
+  const stateClass = task.status === "failed" || (task.status === "ready" && summaryFailure) ? "is-failed" :
+    ["queued", "transcribing", "summarizing"].includes(task.status) ? "is-active" :
+    ["ready", "complete"].includes(task.status) ? "is-done" : "";
+  const label = task.status === "ready" && summaryFailure ? "笔记生成失败" : statuses[task.status] || "状态待更新";
+  const state = element("span", "status " + stateClass, label);
+  const actions = element("div", "task-actions");
+  for (const link of [localLink(task.transcript_url, "查看时间稿"), localLink(task.reading_url, "阅读笔记")]) {
+    if (link) actions.append(link);
+  }
+  if (canSummarize || task.status === "failed") {
+    const button = element("button", "text-btn",
+      canSummarize ? (summaryFailure ? "用 Codex 重新生成笔记" : "用 Codex 生成笔记") : "重试");
+    button.type = "button";
+    button.dataset.task = task.task_id;
+    button.dataset.action = canSummarize ? "summarize" : "retry";
+    button.disabled = pendingActions.has(task.task_id);
+    actions.append(button);
+    if (canSummarize) {
+      const privacy = element("span", "privacy-note", task.source?.platform === "upload"
+        ? "仅发送时间稿给 Codex，视频保留在电脑上。" : "仅发送时间稿给 Codex。");
+      privacy.id = "summary-notice-" + task.task_id;
+      button.setAttribute("aria-describedby", privacy.id);
+      actions.append(privacy);
+    }
+  }
+  row.append(details, state, actions);
+  return row;
+}
+
+function renderTasks() {
+  const signature = JSON.stringify([tasks, [...pendingActions]]);
+  if (signature === lastList) return;
+  lastList = signature;
+  const active = document.activeElement;
+  const focusedAction = active?.closest("#tasks button[data-task]");
+  const focusKey = focusedAction && [focusedAction.dataset.task, focusedAction.dataset.action];
+  $("tasks").replaceChildren(...tasks.map(renderTask));
+  if (focusKey) {
+    const candidates = $("tasks").querySelectorAll("button[data-task]");
+    Array.from(candidates).find((button) =>
+      button.dataset.task === focusKey[0] && button.dataset.action === focusKey[1])?.focus({ preventScroll: true });
+  }
+}
+
+$("tasks").addEventListener("click", async (event) => {
+  const button = event.target.closest("button[data-task]");
+  if (!button || button.disabled) return;
+  const id = button.dataset.task;
+  const action = button.dataset.action;
+  if (pendingActions.has(id)) return;
+  pendingActions.add(id);
+  renderTasks();
+  try {
+    await api(`/api/tasks/${encodeURIComponent(id)}/${action}`, { method: "POST" });
+    await refreshTasks();
+  } catch (error) {
+    message($("history-notice"), error.message, true);
+  } finally {
+    pendingActions.delete(id);
+    renderTasks();
+  }
+});
+
+function scheduleRefresh() {
+  clearTimeout(timer);
+  if (document.hidden) return;
+  const active = tasks.some(({ status }) => ["queued", "transcribing", "summarizing"].includes(status));
+  timer = setTimeout(refreshTasks, active ? 2400 : 16000);
+}
+
+async function refreshTasks() {
+  clearTimeout(timer);
+  const sequence = ++refreshSequence;
+  $("refresh").disabled = true;
+  try {
+    const data = await api("/api/tasks");
+    if (sequence !== refreshSequence) return;
+    if (!Array.isArray(data?.tasks)) throw new Error("任务列表暂时无法读取，请刷新重试。");
+    tasks = data.tasks;
+    renderTasks();
+    message($("history-notice"), tasks.length ? "" : "还没有投递记录。上传视频或粘贴抖音链接后，任务会显示在这里。");
+  } catch (error) {
+    if (sequence === refreshSequence) message($("history-notice"), error.message, true);
+  } finally {
+    if (sequence === refreshSequence) {
+      $("refresh").disabled = false;
+      scheduleRefresh();
+    }
+  }
+}
+
+$("refresh").addEventListener("click", refreshTasks);
+document.addEventListener("visibilitychange", () => document.hidden ? clearTimeout(timer) : refreshTasks());
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && $("goal-form").hidden && !savingGoal) loadGoals();
+});
+loadGoals();
+refreshTasks();

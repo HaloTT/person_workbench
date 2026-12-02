@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#f5f6f1">
+  <meta name="referrer" content="no-referrer">
+  <title>视频工作台 · 个人工作台</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header class="masthead">
+    <div class="bar">
+      <a class="brand" href="#top"><span class="brand-mark" aria-hidden="true"></span>个人工作台</a>
+      <nav class="page-nav" aria-label="页内导航"><a class="nav-link" href="#goals">我的目标</a><a class="nav-link" href="#history">最近任务 <span aria-hidden="true">↓</span></a></nav>
+    </div>
+  </header>
+  <main id="top">
+    <div class="intro">
+      <h1>视频工作台</h1>
+      <p>投递视频，获取带时间码的文字稿和可回看的精华片段。</p>
+    </div>
+    <div class="entry-grid">
+      <section class="upload-card" aria-labelledby="upload-title">
+        <div class="card-heading"><span class="section-mark" aria-hidden="true"></span><h2 id="upload-title">上传视频</h2></div>
+        <div id="drop-zone" class="drop-zone">
+          <div class="media-icon" aria-hidden="true"><span></span></div>
+          <p class="drop-label">选择或拖入一个视频</p>
+          <p class="drop-hint">从设备文件或相册选择，选好即上传。</p>
+          <input type="file" id="file-input" accept="video/*,.mp4,.mov,.m4v,.webm,.mkv,.avi,.mpeg,.mpg,.3gp,.wmv" hidden>
+          <button id="choose-file" class="btn primary" type="button"><span aria-hidden="true">＋</span> 选择视频</button>
+        </div>
+        <div class="transfer" id="transfer" hidden>
+          <div class="transfer-row"><strong id="transfer-title"></strong><span id="transfer-percent"></span></div>
+          <progress id="transfer-bar" max="100" value="0" aria-label="视频上传进度"></progress>
+          <div class="transfer-row transfer-detail"><span id="transfer-bytes"></span><span id="transfer-speed"></span></div>
+        </div>
+        <p id="upload-message" class="form-message" role="status" hidden></p>
+      </section>
+      <section class="link-card" aria-labelledby="link-title">
+        <div class="card-heading"><span class="link-mark" aria-hidden="true">↗</span><h2 id="link-title">抖音链接</h2></div>
+        <form id="link-form">
+          <label for="share-text">分享链接或文案</label>
+          <textarea id="share-text" name="share_text" rows="4" maxlength="4096" placeholder="在抖音点「分享 → 复制链接」，把内容粘贴到这里。" required></textarea>
+          <button id="submit-link" class="btn secondary" type="submit">投递链接</button>
+          <p id="link-message" class="form-message" role="status" hidden></p>
+        </form>
+      </section>
+    </div>
+    <section class="goals" id="goals" aria-labelledby="goals-title">
+      <div class="history-head"><h2 id="goals-title">我的目标</h2><button id="new-goal" class="btn secondary" type="button" aria-controls="goal-form" aria-expanded="false" disabled>新增目标</button></div>
+      <p class="goal-intro">生成笔记时，工作台会参考进行中的目标。</p>
+      <form id="goal-form" class="goal-editor" hidden>
+        <fieldset id="goal-fields">
+          <legend id="goal-editor-title">新增目标</legend>
+          <label for="goal-title">现在想持续关注什么？</label>
+          <input id="goal-title" name="title" type="text" maxlength="100" required>
+          <div id="goal-profile-fields" class="goal-prompts">
+            <div><label for="goal-context">为什么关注，目前在做什么？ <span>选填</span></label><textarea id="goal-context" name="context" rows="3" maxlength="600"></textarea></div>
+            <div><label for="goal-experience">已经做过或了解过哪些？ <span>选填</span></label><textarea id="goal-experience" name="experience" rows="3" maxlength="600"></textarea></div>
+            <div><label for="goal-interests">接下来想补哪些知识？ <span>选填</span></label><textarea id="goal-interests" name="interests" rows="3" maxlength="600"></textarea></div>
+          </div>
+          <div class="goal-editor-actions"><button id="save-goal" class="btn primary" type="submit">保存目标</button><button id="cancel-goal" class="text-btn" type="button">取消</button></div>
+        </fieldset>
+      </form>
+      <section id="goal-interview" class="goal-editor" aria-labelledby="interview-title" hidden>
+        <div class="interview-head"><h3 id="interview-title" tabindex="-1">目标对话</h3><button id="close-interview" type="button" class="text-btn">稍后再看</button></div>
+        <p id="interview-status" class="form-message" role="status"></p>
+        <button id="reload-interview" type="button" class="text-btn" hidden>重新读取对话</button>
+        <details id="interview-history" class="interview-history" hidden><summary>之前的对话</summary><ol id="interview-messages"></ol></details>
+        <div id="interview-question" hidden><h4>当前问题</h4><p id="interview-prompt" aria-live="polite"></p><p id="interview-suggestion" class="interview-hint" hidden></p></div>
+        <div id="interview-plan" hidden></div>
+        <form id="interview-form" hidden>
+          <label for="interview-text" id="interview-label">你的回答</label>
+          <textarea id="interview-text" rows="3"></textarea>
+          <div class="goal-editor-actions interview-actions">
+            <button id="interview-submit" type="submit" class="btn primary">提交回答</button>
+            <button id="interview-propose" type="button" class="btn secondary" hidden>根据已有对话拟计划</button>
+            <button id="interview-confirm" type="button" class="btn primary" hidden>确认并保存计划</button>
+          </div>
+        </form>
+      </section>
+      <p id="goal-message" class="form-message" role="status" hidden></p>
+      <p id="goals-notice" class="history-notice" role="status">正在读取目标…</p>
+      <button id="reload-goals" type="button" class="text-btn" hidden>重新读取目标</button>
+      <ul id="goal-list" class="tasks" aria-label="已保存的目标"></ul>
+    </section>
+    <section class="history" id="history" aria-labelledby="history-title">
+      <div class="history-head"><h2 id="history-title">最近任务</h2><button id="refresh" class="text-btn" type="button">刷新</button></div>
+      <div id="history-notice" class="history-notice" role="status">正在读取任务…</div>
+      <ul class="tasks" id="tasks" aria-label="投递任务"></ul>
+    </section>
+  </main>
+</body>
+</html>

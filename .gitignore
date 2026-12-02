@@ -1,5 +1,7 @@
 /视频笔记/
 /dist/
+/.workbench/
+/.codex/config.toml
 /node_modules/
 /.edgeone/
 /.wrangler/

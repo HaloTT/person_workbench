@@ -8,8 +8,9 @@
   <title>{{TITLE}}</title>
   <meta name="description" content="{{DESCRIPTION}}">
   <style>
-    :root { color-scheme:light; --ink:#162722; --muted:#536660; --line:#cdd9d3; --green:#075640; --wash:#e8f2eb; --paper:#f5f7f5; }
+    :root { color-scheme:light; --ink:#162722; --muted:#536660; --line:#cdd9d3; --green:#075640; --wash:#e8f2eb; --paper:#f5f7f5; --spread-gap:clamp(1rem,3vh,2.3rem); --player-top:calc(4rem + var(--spread-gap)); }
     *, *::before, *::after { box-sizing:border-box; }
+    [hidden] { display:none !important; }
     body { margin:0; color:var(--ink); background:var(--paper); font:1rem/1.65 "DM Sans","PingFang SC","Microsoft YaHei",sans-serif; }
     main { max-width:68rem; margin:auto; padding:0 max(1.1rem,env(safe-area-inset-left)) 3rem; }
     a { color:var(--green); text-underline-offset:.22em; }
@@ -17,19 +18,26 @@
     button { font:inherit; cursor:pointer; }
     button:disabled { cursor:default; }
     button:focus-visible, summary:focus-visible, a:focus-visible { outline:3px solid #148266; outline-offset:3px; }
-    header { min-height:4rem; display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid var(--line); }
+    header { position:sticky; top:0; z-index:2; min-height:4rem; display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid var(--line); background:var(--paper); }
     .brand { font-weight:750; letter-spacing:.08em; }
     .brand::before { content:""; display:inline-block; width:.9em; height:.82em; border-top:3px solid var(--green); border-bottom:3px solid var(--green); margin-right:.6em; }
     header a { font-size:.9rem; font-weight:650; }
-    .spread { display:grid; grid-template-columns:minmax(18rem,22rem) minmax(0,1fr); column-gap:clamp(2rem,5vw,5rem); grid-template-areas:"player intro" "player notes"; align-content:start; align-items:start; margin-top:2.3rem; }
+    .spread { display:grid; grid-template-columns:minmax(18rem,22rem) minmax(0,1fr); column-gap:clamp(2rem,5vw,5rem); row-gap:.9rem; grid-template-areas:"player intro" "player notes"; align-content:start; align-items:start; margin-top:var(--spread-gap); }
     .intro { grid-area:intro; }
     .meta { color:var(--muted); font-size:.91rem; font-weight:600; margin:0 0 .65rem; }
-    h1 { font-family:"Source Sans 3","PingFang SC","Microsoft YaHei",sans-serif; font-size:clamp(1.8rem,3.3vw,2.75rem); line-height:1.22; letter-spacing:-.035em; margin:0 0 .9rem; }
+    h1 { font-family:"Source Sans 3","PingFang SC","Microsoft YaHei",sans-serif; font-size:clamp(1.8rem,3.3vw,2.75rem); line-height:1.22; letter-spacing:-.035em; margin:0; }
     .lede { font-size:1.035rem; line-height:1.85; margin:0 0 1.5rem; }
-    .player { grid-area:player; padding:0 0 .9rem; background:#fff; border:1px solid var(--line); border-radius:1rem; overflow:hidden; }
+    .player { grid-area:player; min-width:0; background:#fff; border:1px solid var(--line); border-radius:1rem; overflow:hidden; }
+    .player.is-playable { position:sticky; top:var(--player-top); z-index:1; }
     .screen { background:#101614; }
-    video { display:block; width:100%; height:min(60vh,34rem); object-fit:contain; }
-    .transport { padding:.9rem 1rem 0; }
+    video { display:block; width:100%; object-fit:contain; }
+    .screen video { height:min(43vh,29rem); }
+    .player-options { border:0; padding:0; max-height:calc(54vh - var(--player-top)); overflow:auto; }
+    .player-options > summary { padding:0 1rem; min-height:2.2rem; line-height:2.2rem; color:var(--green); font-size:.88rem; }
+    .player-options > summary:focus-visible { outline-offset:-3px; }
+    .transport { padding:0 1rem .9rem; }
+    .follow-control { display:flex; align-items:center; gap:.45rem; margin-top:.5rem; font-size:.88rem; color:var(--muted); }
+    .follow-control input { width:1rem; height:1rem; margin:0; accent-color:var(--green); }
     .modes { display:flex; gap:.15rem; background:#edf1ed; border:1px solid #d2dcd5; border-radius:.55rem; padding:.18rem; }
     .modes button { flex:1; border:0; color:var(--muted); border-radius:.36rem; min-height:2.45rem; background:transparent; font-size:.9rem; font-weight:640; }
     .modes button[aria-pressed=true] { color:var(--green); background:#fff; box-shadow:0 1px 3px #092b1617; }
@@ -44,6 +52,15 @@
     .section-title { display:flex; align-items:baseline; justify-content:space-between; gap:1rem; border-top:2px solid var(--ink); padding-top:.85rem; }
     h2 { font-size:1.22rem; line-height:1.4; margin:0; }
     .duration { color:var(--muted); font-size:.89rem; white-space:nowrap; }
+    .personal { margin:0 0 1.5rem; }
+    .personal ol { list-style:none; margin:.55rem 0 0; padding:0; display:grid; gap:.65rem; }
+    .personal li { padding:.8rem .9rem; background:var(--wash); border-radius:.55rem; }
+    .personal-meta { display:flex; flex-wrap:wrap; align-items:baseline; gap:.25rem .75rem; color:var(--muted); font-size:.85rem; }
+    .personal-meta .time { white-space:nowrap; }
+    .personal-play { border:1px solid var(--line); border-radius:.3rem; background:#fff; }
+    .personal h3 { margin:.2rem 0; font-size:1rem; }
+    .personal p { margin:0; }
+    .personal .comparison { margin-top:.3rem; font-size:.85rem; color:var(--muted); }
     .segments { list-style:none; padding:0; margin:.55rem 0 1.5rem; }
     .segment { width:100%; display:grid; grid-template-columns:1.65rem 1fr; gap:.35rem .6rem; text-align:left; color:var(--ink); background:transparent; border:0; border-bottom:1px solid var(--line); padding:.85rem .55rem; }
     .segment[aria-current=true] { border-radius:.4rem; background:var(--wash); }
@@ -52,21 +69,32 @@
     .segment strong { display:block; font-size:1.02rem; line-height:1.55; }
     .time { font-size:.83rem; color:var(--green); }
     .segment .why { grid-column:2; color:var(--muted); line-height:1.55; font-size:.94rem; }
+    .native-hint { color:var(--muted); margin:.75rem 1rem; font-size:.92rem; }
+    .native-segment { padding:.8rem .35rem 1rem; border-bottom:1px solid var(--line); }
+    .native-segment strong { display:block; }
+    .native-segment p { margin:.25rem 0 .65rem; }
+    .native-segment a { display:inline-block; padding:.3rem 0; font-size:.9rem; }
+    video.native-clip { width:100%; height:auto; max-height:18rem; min-height:6rem; background:#101614; }
     details { border-top:1px solid var(--line); border-bottom:1px solid var(--line); padding:.65rem 0; }
     summary { cursor:pointer; font-weight:700; min-height:2.35rem; line-height:2.35rem; }
     details p { margin:.65rem 0 1rem; }
-    noscript { display:block; padding:.65rem 1rem; color:#613c0d; }
+    .transcript-line { margin:.1rem 0; border-radius:.4rem; border-inline-start:3px solid transparent; padding:.65rem .75rem; }
+    .transcript-line[aria-current=true] { background:var(--wash); border-inline-start-color:var(--green); }
+    mark.transcript-emphasis { background:#ffe589; color:#302710; border-radius:.13em; box-decoration-break:clone; -webkit-box-decoration-break:clone; }
+    .transcript-line .time { margin-inline-end:.35rem; white-space:nowrap; }
     @media (max-width:47rem) {
+      :root { --player-top:0px; }
       main { padding-bottom:max(2.5rem,env(safe-area-inset-bottom)); }
-      header { min-height:3rem; }
+      header { position:static; min-height:3rem; }
       .spread { display:flex; flex-direction:column; gap:1rem; margin-top:1rem; }
       .spread > * { width:100%; }
       .meta { margin-bottom:.4rem; }
-      h1 { font-size:clamp(1.6rem,6.8vw,2rem); margin-bottom:.45rem; }
-      .lede { font-size:1rem; line-height:1.65; margin:0; }
-      video { height:36vh; height:clamp(15rem,38svh,23.5rem); }
-      .transport { padding:.65rem .8rem 0; }
-      .player { padding-bottom:.75rem; }
+      h1 { font-size:clamp(1.6rem,6.8vw,2rem); }
+      .lede { font-size:1rem; line-height:1.65; }
+      .screen video { height:min(34vh,23rem); height:min(34svh,23rem); }
+      .player-options { max-height:45vh; }
+      .player-options > summary { padding-inline:.8rem; }
+      .transport { padding:0 .8rem .65rem; }
       .segment { padding:.95rem .35rem; }
     }
   </style>
@@ -78,25 +106,33 @@
     <section class="intro" aria-labelledby="title">
       <p class="meta">{{META}}</p>
       <h1 id="title">{{TITLE}}</h1>
-      <p class="lede">{{SUMMARY}}</p>
     </section>
-    <section class="player" aria-label="视频播放器">
-      <div class="screen"><video id="video" {{VIDEO_ATTRIBUTES}} preload="metadata" controls playsinline webkit-playsinline aria-label="完整原片"></video></div>
-      <noscript>开启 JavaScript 后可使用精华跳播。</noscript>
-      <div class="transport">
-        <div class="modes" role="group" aria-label="播放模式">
-          <button id="highlightsMode" type="button" aria-pressed="true">精华连播 · {{HIGHLIGHT_DURATION}}</button>
-          <button id="fullMode" type="button" aria-pressed="false">完整原片 · {{VIDEO_DURATION}}</button>
+    <section class="player{{PLAYER_CLASS}}" id="player" aria-label="视频播放器">
+      <div class="screen" {{SCREEN_ATTRIBUTES}}><video id="video" {{VIDEO_ATTRIBUTES}} preload="metadata" playsinline webkit-playsinline aria-label="完整原片"></video></div>
+      <p class="native-hint" id="nativeHint">{{NATIVE_HINT}}</p>
+      <details class="player-options" id="playerOptions" open hidden>
+        <summary id="playerOptionsToggle">播放选项</summary>
+        <div class="transport" id="interactiveControls" hidden>
+          <div class="modes" role="group" aria-label="播放模式">
+            <button id="highlightsMode" type="button" aria-pressed="true">精华连播 · {{HIGHLIGHT_DURATION}}</button>
+            <button id="fullMode" type="button" aria-pressed="false">完整原片 · {{VIDEO_DURATION}}</button>
+          </div>
+          <button class="play" id="playToggle" type="button">播放精华</button>
+          <div class="readout"><span id="status" role="status">准备播放第一段</span><span id="modeProgress">0:00 / {{HIGHLIGHT_DURATION}}</span></div>
+          <progress id="modeProgressBar" max="{{HIGHLIGHT_SECONDS}}" value="0" aria-label="当前模式播放进度"></progress>
+          <label class="follow-control" id="followControl" hidden><input id="followTranscript" type="checkbox" checked>逐字稿跟随播放</label>
+          <button id="retry" type="button" hidden>重新加载并继续</button>
         </div>
-        <button class="play" id="playToggle" type="button">播放精华</button>
-        <div class="readout"><span id="status" role="status">准备播放第一段</span><span id="modeProgress">0:00 / {{HIGHLIGHT_DURATION}}</span></div>
-        <progress id="modeProgressBar" max="{{HIGHLIGHT_SECONDS}}" value="0" aria-label="当前模式播放进度"></progress>
-        <button id="retry" type="button" hidden>重新加载视频</button>
-      </div>
+      </details>
     </section>
-    <section class="notes" aria-labelledby="highlights">
+    <section class="notes" aria-label="视频笔记内容">
+      <p class="lede">{{SUMMARY}}</p>
+      {{PERSONAL_POINTS}}
       <div class="section-title"><h2 id="highlights">重点片段</h2><span class="duration">{{SEGMENT_COUNT}} 段 · 原片时间</span></div>
-      <ol class="segments">
+      <ol class="segments" id="nativeSegments">
+        {{NATIVE_SEGMENTS}}
+      </ol>
+      <ol class="segments" id="interactiveSegments" hidden>
         {{SEGMENTS}}
       </ol>
       {{TRANSCRIPT}}

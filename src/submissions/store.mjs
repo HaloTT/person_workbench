@@ -1,0 +1,287 @@
+import { randomUUID } from "node:crypto";
+import { mkdirSync } from "node:fs";
+import { dirname } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { createGoalStore } from "../knowledge/goals.mjs";
+
+const leaseDuration = 60 * 1000;
+
+function fields(object, names) {
+  return Object.fromEntries(names.filter((name) => object[name] !== undefined)
+    .map((name) => [name, object[name]]));
+}
+
+function publicError({ stage, message }) {
+  if (typeof stage !== "string" || typeof message !== "string") throw new Error("处理错误需要阶段和说明。");
+  // A failed media request may include its full, signed playback URL in the error.
+  return JSON.stringify({ stage, message: message.replace(/https?:\/\/[^\s<>"']+/gi, "〔链接〕") });
+}
+
+function fromRow(row) {
+  if (!row) return null;
+  // A ready transcript can be claimed for summarization without changing the stored status.
+  const summarizing = row.status === "ready" && row.lease_token !== null && row.lease_until > Date.now();
+  const interrupted = row.status === "transcribing" && row.lease_until <= Date.now();
+  const task = { id: row.id, shareUrl: row.share_url, status: summarizing ? "summarizing" : row.status };
+  for (const name of ["source", "transcript", "note", "error"]) {
+    if (row[name] != null) task[name] = JSON.parse(row[name]);
+  }
+  if (row.has_transcript !== undefined) task.hasTranscript = Boolean(row.has_transcript);
+  if (interrupted) {
+    task.status = "failed";
+    task.error = { stage: "transcription", message: "电脑上的转录任务已中断，可以重试。" };
+  }
+  return task;
+}
+
+function archiveNote(note, source) {
+  if (note?.source?.platform !== source.platform || note.source.id !== source.id) {
+    throw new Error("笔记来源与投递的原作不一致。");
+  }
+  const saved = fields(note, ["title", "summary", "published_at", "duration_seconds"]);
+  // The source resolver owns this permanent link. Playback locations stay outside the note.
+  saved.source = fields(source, ["platform", "id", "url", "author"]);
+  if (note.tags !== undefined) {
+    if (!Array.isArray(note.tags) || note.tags.some((tag) => typeof tag !== "string")) {
+      throw new Error("笔记标签需要是文字数组。");
+    }
+    saved.tags = note.tags;
+  }
+  saved.highlights = note.highlights.map((entry) => fields(entry, ["start", "end", "title", "summary"]));
+  if (note.transcript !== undefined) {
+    saved.transcript = note.transcript.map((entry) => fields(entry, ["heading", "text"]));
+  }
+  if (note.cleaned_transcript !== undefined) {
+    saved.cleaned_transcript = note.cleaned_transcript.map((entry) => fields(entry, ["start", "end", "text", "emphasis"]));
+  }
+  if (note.personal_points?.length) {
+    saved.personal_points = note.personal_points.map((entry) => ({
+      ...fields(entry, ["goal_id", "goal_title", "start", "end", "title", "reason", "coverage"]),
+      ...(entry.comparison ? { comparison: fields(entry.comparison, ["type", "title", "task_id", "start", "end"]) } : {})
+    }));
+  }
+  return saved;
+}
+
+export function openStore(path) {
+  if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true });
+  const db = new DatabaseSync(path);
+  db.exec(`
+    PRAGMA busy_timeout = 5000;
+    PRAGMA foreign_keys = ON;
+    CREATE TABLE IF NOT EXISTS submissions (
+      id TEXT PRIMARY KEY, share_url TEXT NOT NULL,
+      status TEXT NOT NULL CHECK (status IN ('queued','transcribing','ready','complete','failed')),
+      platform TEXT, source_id TEXT, source TEXT, transcript TEXT, note TEXT, error TEXT,
+      lease_token TEXT, lease_until INTEGER,
+      merged_into TEXT REFERENCES submissions(id),
+      UNIQUE(platform, source_id)
+    );
+    CREATE TABLE IF NOT EXISTS share_urls (
+      url TEXT PRIMARY KEY, submission_id TEXT NOT NULL REFERENCES submissions(id)
+    );
+  `);
+
+  const byId = db.prepare(`
+    SELECT task.* FROM submissions lookup
+    JOIN submissions task ON task.id = COALESCE(lookup.merged_into, lookup.id)
+    WHERE lookup.id = ?`);
+  const byUrl = db.prepare(`
+    SELECT task.* FROM share_urls url
+    JOIN submissions task ON task.id = url.submission_id WHERE url.url = ?`);
+  const bySource = db.prepare("SELECT * FROM submissions WHERE platform = ? AND source_id = ?");
+  const linkUrl = db.prepare(`
+    INSERT INTO share_urls(url, submission_id) VALUES (?, ?)
+    ON CONFLICT(url) DO UPDATE SET submission_id = excluded.submission_id`);
+  const insert = db.prepare("INSERT INTO submissions(id, share_url, status) VALUES (?, ?, ?)");
+
+  function findById(id) { return fromRow(byId.get(id)); }
+  function findByShareUrl(url) { return fromRow(byUrl.get(url)); }
+  function findBySource(platform, id) { return fromRow(bySource.get(platform, id)); }
+
+  const recent = db.prepare(`SELECT id, share_url, status, source, note, error, lease_token, lease_until,
+    transcript IS NOT NULL AS has_transcript FROM submissions WHERE merged_into IS NULL ORDER BY rowid DESC LIMIT ?`);
+  function listRecent(limit = 50) {
+    if (!Number.isSafeInteger(limit) || limit < 0) throw new Error("查询条数必须是非负整数。");
+    return recent.all(limit).map(fromRow);
+  }
+
+  const archivedSources = db.prepare(`SELECT id AS task_id, platform, source_id,
+    json_extract(note, '$.title') AS title FROM submissions
+    WHERE status = 'complete' AND merged_into IS NULL
+      AND instr(lower(coalesce(json_extract(note, '$.title'), '')), lower(?)) > 0
+    ORDER BY rowid DESC LIMIT 50`);
+  function listArchivedSources(title = "") { return archivedSources.all(title.trim()); }
+
+  function transaction(action) {
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const result = action();
+      db.exec("COMMIT");
+      return result;
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  function recordResolutionFailure(shareUrl, error) {
+    return transaction(() => {
+      const existing = findByShareUrl(shareUrl);
+      if (existing?.source) return existing;
+      const id = existing?.id ?? randomUUID();
+      if (!existing) {
+        insert.run(id, shareUrl, "failed");
+        linkUrl.run(shareUrl, id);
+      }
+      db.prepare("UPDATE submissions SET status = 'failed', error = ? WHERE id = ?")
+        .run(publicError(error), id);
+      return findById(id);
+    });
+  }
+
+  function registerSource(shareUrl, input) {
+    const source = fields(input, ["platform", "id", "title", "author", "duration_seconds"]);
+    if (source.platform === "upload") {
+      if (typeof source.id !== "string" || !/^[a-f0-9]{64}$/.test(source.id) || shareUrl !== "upload:" + source.id) {
+        throw new Error("本地上传需要 SHA-256 文件标识和对应的上传记录。");
+      }
+      if (typeof source.title !== "string" || !source.title.trim()) throw new Error("本地上传需要文件标题。");
+      if (input.media_type !== undefined && (typeof input.media_type !== "string" || !input.media_type.trim())) {
+        throw new Error("上传文件的媒体类型无效。");
+      }
+      if (input.size_bytes !== undefined && !(Number.isSafeInteger(input.size_bytes) && input.size_bytes >= 0)) {
+        throw new Error("上传文件的字节数无效。");
+      }
+      Object.assign(source, fields(input, ["media_type", "size_bytes"]));
+    } else if (typeof shareUrl !== "string" || shareUrl.startsWith("upload:") ||
+        ![source.platform, source.id, input.url].every((field) => typeof field === "string" && field.trim())) {
+      throw new Error("原作需要平台、作品 ID 和原作链接。");
+    } else {
+      source.url = input.url;
+    }
+    if ([source.title, source.author].some((field) => field !== undefined && typeof field !== "string") ||
+        (source.duration_seconds !== undefined && !(Number.isFinite(source.duration_seconds) && source.duration_seconds > 0))) {
+      throw new Error("原作的标题、作者或时长无效。");
+    }
+    return transaction(() => {
+      const previous = findByShareUrl(shareUrl);
+      const canonical = findBySource(source.platform, source.id);
+      if (previous?.source && previous.id !== canonical?.id) throw new Error("分享链接已关联其他原作。");
+      if (canonical) {
+        if (previous && previous.id !== canonical.id) {
+          // Receipts issued before resolution keep working after duplicate submissions merge.
+          db.prepare("UPDATE submissions SET merged_into = ? WHERE id = ?").run(canonical.id, previous.id);
+        }
+        linkUrl.run(shareUrl, canonical.id);
+        return canonical;
+      }
+      const id = previous?.id ?? randomUUID();
+      if (!previous) insert.run(id, shareUrl, "queued");
+      db.prepare(`UPDATE submissions SET platform = ?, source_id = ?, source = ?,
+        status = 'queued', error = NULL WHERE id = ?`)
+        .run(source.platform, source.id, JSON.stringify(source), id);
+      linkUrl.run(shareUrl, id);
+      return findById(id);
+    });
+  }
+
+  function claimTranscription(id) {
+    const token = randomUUID();
+    const now = Date.now();
+    const result = db.prepare(`UPDATE submissions SET status = 'transcribing', lease_token = ?, lease_until = ?
+      WHERE id = (SELECT COALESCE(merged_into, id) FROM submissions WHERE id = ?) AND source IS NOT NULL AND
+        (status IN ('queued', 'failed') OR (status = 'transcribing' AND lease_until <= ?))`)
+      .run(token, now + leaseDuration, id, now);
+    return result.changes ? token : null;
+  }
+
+  function renewLease(status, id, token) {
+    const now = Date.now();
+    const result = db.prepare(`UPDATE submissions SET lease_until = ?
+      WHERE id = (SELECT COALESCE(merged_into, id) FROM submissions WHERE id = ?)
+      AND status = ? AND lease_token = ? AND lease_until > ?`)
+      .run(now + leaseDuration, id, status, token, now);
+    return Boolean(result.changes);
+  }
+
+  function renewTranscription(id, token) { return renewLease("transcribing", id, token); }
+  function renewSummary(id, token) { return renewLease("ready", id, token); }
+
+  function finishTranscription(id, token, status, transcript, error) {
+    return transaction(() => {
+      const result = db.prepare(`UPDATE submissions SET status = ?, transcript = ?, error = ?,
+        lease_token = NULL, lease_until = NULL
+        WHERE id = (SELECT COALESCE(merged_into, id) FROM submissions WHERE id = ?)
+          AND status = 'transcribing' AND lease_token = ? AND lease_until > ?`)
+        .run(status, transcript, error, id, token, Date.now());
+      if (!result.changes) throw new Error("转写任务未被当前处理者持有，或领取期限已过。");
+      return findById(id);
+    });
+  }
+
+  function markTranscriptReady(id, token, transcript) {
+    if (!Array.isArray(transcript) || !transcript.length) throw new Error("时间稿为空。");
+    const segments = transcript.map(({ start, end, text }) => {
+      if (!Number.isFinite(start) || start < 0 || !Number.isFinite(end) || end <= start
+        || typeof text !== "string" || !text.trim()) throw new Error("时间稿片段需要有效时间和文字。");
+      return { start, end, text };
+    });
+    return finishTranscription(id, token, "ready", JSON.stringify(segments), null);
+  }
+
+  function markTranscriptionFailed(id, token, error) {
+    return finishTranscription(id, token, "failed", null, publicError(error));
+  }
+
+  function claimSummary(id) {
+    const token = randomUUID();
+    const now = Date.now();
+    const result = db.prepare(`UPDATE submissions SET lease_token = ?, lease_until = ?, error = NULL
+      WHERE id = (SELECT COALESCE(merged_into, id) FROM submissions WHERE id = ?)
+      AND status = 'ready' AND transcript IS NOT NULL AND (lease_token IS NULL OR lease_until <= ?)`)
+      .run(token, now + leaseDuration, id, now);
+    return result.changes ? token : null;
+  }
+
+  function markSummaryFailed(id, token, error) {
+    return transaction(() => {
+      const result = db.prepare(`UPDATE submissions SET error = ?, lease_token = NULL, lease_until = NULL
+        WHERE id = (SELECT COALESCE(merged_into, id) FROM submissions WHERE id = ?)
+        AND status = 'ready' AND lease_token = ? AND lease_until > ?`)
+        .run(publicError(error), id, token, Date.now());
+      if (!result.changes) throw new Error("摘要任务未被当前处理者持有，或领取期限已过。");
+      return findById(id);
+    });
+  }
+
+  function saveNote(id, note, token) {
+    return transaction(() => {
+      const row = byId.get(id);
+      const task = fromRow(row);
+      if (token === undefined && task?.status === "complete") return task;
+      if (token !== undefined) {
+        if (task?.status !== "summarizing" || row.lease_token !== token) {
+          throw new Error("摘要任务未被当前处理者持有，或领取期限已过。");
+        }
+      } else if (task?.status === "summarizing") {
+        throw new Error("另一项任务正在生成摘要。");
+      } else if (task?.status !== "ready") {
+        throw new Error("需要先取得时间稿，才能保存视频笔记。");
+      }
+      const saved = archiveNote(note, task.source);
+      db.prepare(`UPDATE submissions SET status = 'complete', note = ?, error = NULL,
+        lease_token = NULL, lease_until = NULL WHERE id = ?`)
+        .run(JSON.stringify(saved), task.id);
+      return findById(task.id);
+    });
+  }
+
+  return {
+    goals: createGoalStore(db),
+    findByShareUrl, findById, findBySource, listRecent, listArchivedSources, recordResolutionFailure, registerSource,
+    claimTranscription, renewTranscription, markTranscriptReady, markTranscriptionFailed,
+    claimSummary, renewSummary, markSummaryFailed, saveNote,
+    close: () => db.close()
+  };
+}

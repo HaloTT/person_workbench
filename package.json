@@ -4,6 +4,19 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build:demo": "node scripts/build-note.mjs examples/note.json dist/index.html"
+    "build:demo": "node scripts/build-note.mjs examples/note.json dist/index.html",
+    "mcp": "node scripts/mcp-server.mjs",
+    "wechat": "node scripts/workbench-wechat.mjs",
+    "knowledge": "node scripts/workbench-knowledge.mjs",
+    "web": "node scripts/workbench-web.mjs",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.29.0",
+    "qrcode": "^1.5.4",
+    "zod": "^4.1.0"
+  },
+  "optionalDependencies": {
+    "playwright-core": "^1.55.0"
   }
 }
