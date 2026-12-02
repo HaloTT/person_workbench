@@ -110,8 +110,10 @@ export function openStore(path) {
     json_extract(note, '$.title') AS title FROM submissions
     WHERE status = 'complete' AND merged_into IS NULL
       AND instr(lower(coalesce(json_extract(note, '$.title'), '')), lower(?)) > 0
-    ORDER BY rowid DESC LIMIT 50`);
-  function listArchivedSources(title = "") { return archivedSources.all(title.trim()); }
+    ORDER BY rowid DESC LIMIT ? OFFSET ?`);
+  function listArchivedSources(title = "", limit = 50, offset = 0) {
+    return archivedSources.all(title.trim(), limit, offset);
+  }
 
   function transaction(action) {
     db.exec("BEGIN IMMEDIATE");

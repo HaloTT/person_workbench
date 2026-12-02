@@ -197,6 +197,10 @@ export function createWorkbench({ store, dataDirectory, extractShareUrl, resolve
     return Promise.all(store.listRecent().map((task) => taskView(task)));
   }
 
+  function listReadingNotes(limit, offset) {
+    return store.listArchivedSources("", limit, offset);
+  }
+
   async function retryTask(taskId) {
     const task = store.findById(taskId);
     if (!task) throw new Error("找不到这条投递。");
@@ -263,7 +267,7 @@ export function createWorkbench({ store, dataDirectory, extractShareUrl, resolve
     store.close();
   }
 
-  return { submitVideo, submitUpload, getVideoTask, saveVideoNote, readArchivedNote, listTasks, retryTask, summarizeTask,
+  return { submitVideo, submitUpload, getVideoTask, saveVideoNote, readArchivedNote, listTasks, listReadingNotes, retryTask, summarizeTask,
     getTranscript, getUpload, listGoals: store.goals.list, saveGoal: store.goals.save,
     getGoalInterview: goalInterviews?.get, advanceGoalInterview: goalInterviews?.advance, close };
 }

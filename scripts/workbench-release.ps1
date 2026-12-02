@@ -1,12 +1,13 @@
 #Requires -Version 7.4
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)][string]$SourceWorktree,
+    [string]$SourceWorktree,
     [Parameter(Mandatory)][string]$RunWorktree,
     [Parameter(Mandatory)][string]$DataDirectory,
     [Parameter(Mandatory)][string]$NodePath,
     [int]$PreviousWebProcessId,
-    [int]$PreviousWechatProcessId
+    [int]$PreviousWechatProcessId,
+    [switch]$Resume
 )
 
 $ErrorActionPreference = 'Stop'
@@ -121,11 +122,19 @@ function Save-RunningState([string]$Tree, [string]$Revision, $Apps) {
     Write-Output "$Revision 已运行。网页 PID $($state.web.ProcessId)，微信 PID $($state.wechat.ProcessId)。"
 }
 
+if ($Resume) {
+    if ($SourceWorktree -or $PreviousWebProcessId -or $PreviousWechatProcessId) {
+        throw '恢复运行时只需要运行工作树、数据目录和 Node。'
+    }
+    $SourceWorktree = $RunWorktree
+} elseif (!$SourceWorktree) {
+    throw '发布需要指定候选工作树。'
+}
 $SourceWorktree = (Get-Item -LiteralPath $SourceWorktree).FullName
 $RunWorktree = (Get-Item -LiteralPath $RunWorktree).FullName
 $DataDirectory = (Get-Item -LiteralPath $DataDirectory).FullName
 $NodePath = (Get-Item -LiteralPath $NodePath).FullName
-if ($SourceWorktree -ieq $RunWorktree) { throw '开发工作树和运行工作树必须是不同目录。' }
+if (!$Resume -and $SourceWorktree -ieq $RunWorktree) { throw '开发工作树和运行工作树必须是不同目录。' }
 if ([System.IO.Path]::GetFileName($NodePath) -ine 'node.exe') { throw 'NodePath 需要指向 node.exe。' }
 if (!(Test-Path -LiteralPath (Join-Path $RunWorktree 'node_modules') -PathType Container)) { throw '运行工作树需要先安装依赖。' }
 
@@ -195,11 +204,13 @@ try {
         return
     }
 
-    Push-Location -LiteralPath $SourceWorktree
-    try {
-        & $NodePath --test
-        if ($LASTEXITCODE -ne 0) { throw '候选版本测试失败，未切换运行版本。' }
-    } finally { Pop-Location }
+    if (!$Resume) {
+        Push-Location -LiteralPath $SourceWorktree
+        try {
+            & $NodePath --test
+            if ($LASTEXITCODE -ne 0) { throw '候选版本测试失败，未切换运行版本。' }
+        } finally { Pop-Location }
+    }
     Assert-Clean $SourceWorktree
     Assert-Clean $RunWorktree
     if ((Invoke-Git $SourceWorktree @('rev-parse', 'HEAD')) -ne $candidate -or (Invoke-Git $RunWorktree @('rev-parse', 'HEAD')) -ne $previous) {

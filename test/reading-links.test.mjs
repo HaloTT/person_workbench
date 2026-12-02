@@ -142,3 +142,71 @@ test("a signed result opens one note and its own upload without a workbench sess
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+test("the public listener exposes a signed library and permanent per-note links only", async t => {
+  const directory = await mkdtemp(join(tmpdir(), "workbench-public-reading-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const secret = await loadReadingLinkSecret(directory);
+  let now = Date.UTC(2026, 11, 2);
+  const options = { secret, baseUrl: "https://notes.example", now: () => now };
+  const temporaryLinks = createReadingLinks(options);
+  const readingLinks = createReadingLinks({ ...options, permanent: true });
+  const rangePath = join(directory, "video.mp4");
+  const notePath = join(directory, "note.json");
+  const source = { platform: "upload", id: "a".repeat(64) };
+  await writeFile(rangePath, "video-content");
+  await writeFile(notePath, JSON.stringify({
+    title: "录播标题", summary: "视频摘要", source,
+    highlights: [{ start: 1, end: 2, title: "精华", summary: "片段内容" }]
+  }));
+  const workbench = {
+    listReadingNotes(limit, offset) {
+      assert.equal(limit, 51);
+      return offset === 0
+        ? Array.from({ length: 51 }, () => ({ task_id: taskId, title: "<script>片段</script>" }))
+        : [{ task_id: otherId, title: "第二页" }];
+    },
+    getVideoTask: async id => ({ task_id: id, source, note_path: notePath, reading_path: join(directory, "index.html") }),
+    getUpload: () => ({ path: rangePath, type: "video/mp4" })
+  };
+  const server = createWebServer({ workbench, dataDirectory: directory, readingLinks, readingOnly: true });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const request = (url, init) => {
+    const { pathname, search } = new URL(url, origin);
+    return fetch(origin + pathname + search, init);
+  };
+
+  const note = new URL(readingLinks.urlFor(taskId));
+  const olderLink = temporaryLinks.urlFor(taskId);
+  assert.equal((await request(olderLink)).status, 200);
+  now += 7 * 24 * 60 * 60 * 1000;
+  assert.equal((await request(olderLink)).status, 403);
+
+  const library = new URL(readingLinks.libraryUrl());
+  assert.equal(temporaryLinks.verify(taskId, note.searchParams), false);
+  assert.equal((await request(library.pathname)).status, 403);
+  const listing = await request(library);
+  assert.equal(listing.status, 200);
+  assert.equal(listing.headers.get("cache-control"), "no-store");
+  const html = await listing.text();
+  assert.match(html, /&lt;script&gt;片段&lt;\/script&gt;/);
+  assert.doesNotMatch(html, /<script>/);
+  assert.match(html, /rel="next"/);
+  assert.match(await (await request(readingLinks.libraryUrl(2))).text(), /第二页/);
+  assert.equal((await request(note.pathname + library.search)).status, 403);
+  assert.equal((await request(library.pathname + note.search)).status, 403);
+  assert.equal((await request(`/results/${otherId}/` + note.search)).status, 403);
+  assert.equal((await request(note.pathname + "video", { method: "HEAD" })).status, 403);
+  const shared = await request(note);
+  assert.match(await shared.text(), /视频摘要/);
+  const clip = await request(note.pathname + "video" + note.search, { headers: { Range: "bytes=6-12" } });
+  assert.equal(clip.status, 206);
+  assert.equal(await clip.text(), "content");
+  for (const path of ["/", "/api/tasks", "/api/wechat/conversation", `/notes/${taskId}/`, `/uploads/${source.id}`]) {
+    assert.equal((await request(path + library.search)).status, 404);
+  }
+  assert.equal((await request("/api/upload" + library.search, { method: "POST", body: "no" })).status, 404);
+});

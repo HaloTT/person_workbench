@@ -6,6 +6,7 @@ import { networkInterfaces } from "node:os";
 import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { renderVideoNote } from "../video-notes/render.mjs";
+import { renderReadingLibrary } from "./reading-library.mjs";
 import { pluginNavigation } from "./plugin-workspaces.mjs";
 import { renderTimedTranscript } from "./timed-transcript.mjs";
 import { receiveVideo } from "./video-upload.mjs";
@@ -119,16 +120,27 @@ export function workspaceAccess(lanInterfaces = []) {
   };
 }
 
-export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBytes, readingLinks, pluginWorkspaces = [],
+export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBytes, readingLinks, readingOnly = false, pluginWorkspaces = [],
   wechatConversation = createWechatConversationViewer(dataDirectory) }) {
   const canOpenWorkspace = workspaceAccess(lanInterfaces);
   const server = createServer({ requestTimeout: 0 }, async (req, res) => {
     res.setHeader("Referrer-Policy", "no-referrer");
     res.setHeader("X-Content-Type-Options", "nosniff");
     res.setHeader("Cache-Control", "no-store");
+    if (readingOnly) res.setHeader("X-Robots-Tag", "noindex, nofollow");
     try {
       const url = new URL(req.url, "http://localhost");
       const head = req.method === "HEAD";
+      if (url.pathname === "/results/" && req.method === "GET" && (readingOnly || readingLinks?.libraryUrl())) {
+        if (!readingLinks?.verifyLibrary(url.searchParams)) throw error(403, "无法打开视频笔记入口，请使用完整链接。");
+        const pageNumber = url.searchParams.get("page") ?? "1";
+        if (!/^[1-9]\d{0,8}$/.test(pageNumber)) throw error(400, "页码无效。");
+        const page = Number(pageNumber);
+        const pageSize = 50;
+        const notes = workbench.listReadingNotes(pageSize + 1, (page - 1) * pageSize);
+        res.setHeader("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'");
+        return response(res, 200, "text/html", renderReadingLibrary(notes, readingLinks, { page, pageSize }));
+      }
       const sharedResult = resultPath.exec(url.pathname);
       if (sharedResult && (req.method === "GET" || (head && sharedResult[2]))) {
         const [, id, video] = sharedResult;
@@ -144,6 +156,7 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
         }
         return response(res, 200, "text/html", await readFile(task.reading_path, "utf8"));
       }
+      if (readingOnly) throw error(404, "找不到此页面。");
       if (!canOpenWorkspace(req)) throw error(403, "请从本机或同一局域网直接打开工作台地址。");
       if (assets.has(url.pathname) && req.method === "GET") {
         const [file, type] = assets.get(url.pathname);

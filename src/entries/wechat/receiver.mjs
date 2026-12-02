@@ -423,13 +423,8 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
 export async function runReceiver({ account, directory, dataDirectory, signal }) {
   const { openLocalWorkbench } = await import("../../local-workbench.mjs");
   const { summarizeWithCodex } = await import("../../video-notes/codex-summary.mjs");
-  let urlFor;
-  if (process.env.WORKBENCH_WECHAT_PUBLIC_BASE_URL) {
-    const { createReadingLinks, loadReadingLinkSecret } = await import("../reading-links.mjs");
-    ({ urlFor } = createReadingLinks({
-      secret: await loadReadingLinkSecret(dataDirectory), baseUrl: process.env.WORKBENCH_WECHAT_PUBLIC_BASE_URL,
-    }));
-  }
+  const { configureReadingLinks } = await import("../reading-links.mjs");
+  const readingLinks = await configureReadingLinks(dataDirectory);
   const dbPath = wechatReceiverDatabasePath(directory, account);
   const db = new DatabaseSync(dbPath);
   const controller = new AbortController();
@@ -441,7 +436,7 @@ export async function runReceiver({ account, directory, dataDirectory, signal })
     ({ workbench } = openLocalWorkbench({ summarize: summarizeWithCodex }));
     await chmod(dbPath, 0o600);
     const transport = createIlink(account);
-    const receiver = createReceiver({ db, account, workbench, transport, dataDirectory, urlFor });
+    const receiver = createReceiver({ db, account, workbench, transport, dataDirectory, urlFor: readingLinks?.urlFor });
     stopPlugins = await startConfiguredPlugins({
       file: process.env.WORKBENCH_PLUGINS_FILE, signal: stop,
       notify: receiver.notify, readArchivedNote: workbench.readArchivedNote,

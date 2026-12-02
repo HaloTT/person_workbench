@@ -29,7 +29,16 @@ export async function loadReadingLinkSecret(directory) {
   return secret;
 }
 
-export function createReadingLinks({ secret, baseUrl, now = Date.now }) {
+export async function configureReadingLinks(directory, env = process.env) {
+  if (!env.WORKBENCH_WECHAT_PUBLIC_BASE_URL) return;
+  return createReadingLinks({
+    secret: await loadReadingLinkSecret(directory),
+    baseUrl: env.WORKBENCH_WECHAT_PUBLIC_BASE_URL,
+    permanent: env.WORKBENCH_WECHAT_PERMANENT_READING_LINKS === "1",
+  });
+}
+
+export function createReadingLinks({ secret, baseUrl, permanent = false, now = Date.now }) {
   if (!secretPattern.test(secret)) throw new Error("结果链接密钥格式无效。");
   const base = new URL(baseUrl);
   if (base.protocol !== "https:" || base.username || base.password || base.pathname !== "/" || base.search || base.hash) {
@@ -37,25 +46,27 @@ export function createReadingLinks({ secret, baseUrl, now = Date.now }) {
   }
   const key = Buffer.from(secret, "hex");
   const timestamp = () => Math.floor(now() / 1000);
-  const sign = (taskId, expires) => createHmac("sha256", key)
-    .update(`video-note\n${taskId}\n${expires}`).digest("hex");
+  const sign = value => createHmac("sha256", key).update(value).digest("hex");
+  const signResult = (taskId, expires) => sign(`video-note\n${taskId}\n${expires}`);
+  const librarySignature = sign("video-note-library");
+  const matches = (actual, expected) => secretPattern.test(actual ?? "") &&
+    timingSafeEqual(Buffer.from(actual, "hex"), Buffer.from(expected, "hex"));
 
   function urlFor(taskId) {
     const canonicalId = taskId.toLowerCase();
     if (!taskIdPattern.test(canonicalId)) throw new Error("结果链接需要有效的任务 ID。");
     const url = new URL(`/results/${canonicalId}/`, base);
-    const expires = String(timestamp() + validitySeconds);
+    const expires = permanent ? "0" : String(timestamp() + validitySeconds);
     url.searchParams.set("expires", expires);
-    url.searchParams.set("signature", sign(canonicalId, expires));
+    url.searchParams.set("signature", signResult(canonicalId, expires));
     return url.href;
   }
 
   function verify(taskId, params) {
     const expires = params.get("expires");
-    const signature = params.get("signature");
     if (!taskIdPattern.test(taskId) || !/^\d{1,12}$/.test(expires ?? "") ||
-        !secretPattern.test(signature ?? "") || Number(expires) <= timestamp()) return false;
-    return timingSafeEqual(Buffer.from(signature, "hex"), Buffer.from(sign(taskId, expires), "hex"));
+        (!(permanent && expires === "0") && Number(expires) <= timestamp())) return false;
+    return matches(params.get("signature"), signResult(taskId, expires));
   }
 
   function videoUrl(taskId, params) {
@@ -64,5 +75,17 @@ export function createReadingLinks({ secret, baseUrl, now = Date.now }) {
     return url.href;
   }
 
-  return { urlFor, verify, videoUrl };
+  function libraryUrl(page = 1) {
+    if (!permanent) return;
+    const url = new URL("/results/", base);
+    url.searchParams.set("signature", librarySignature);
+    if (page > 1) url.searchParams.set("page", String(page));
+    return url.href;
+  }
+
+  function verifyLibrary(params) {
+    return permanent && matches(params.get("signature"), librarySignature);
+  }
+
+  return { urlFor, verify, videoUrl, libraryUrl, verifyLibrary };
 }

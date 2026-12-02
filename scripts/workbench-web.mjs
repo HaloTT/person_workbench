@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { loadPluginWorkspaces } from "../src/entries/plugin-workspaces.mjs";
 import { createWebServer, listLanInterfaces } from "../src/entries/web-server.mjs";
-import { createReadingLinks, loadReadingLinkSecret } from "../src/entries/reading-links.mjs";
+import { configureReadingLinks } from "../src/entries/reading-links.mjs";
 import { openLocalWorkbench } from "../src/local-workbench.mjs";
 import { summarizeWithCodex } from "../src/video-notes/codex-summary.mjs";
 
@@ -12,36 +12,48 @@ const { workbench, dataDirectory } = openLocalWorkbench({ summarize: summarizeWi
 const port = Number(process.env.WORKBENCH_WEB_PORT || 8787);
 const lanInterfaces = values.lan ? listLanInterfaces() : [];
 const host = values.lan ? "0.0.0.0" : "127.0.0.1";
-const resultBase = process.env.WORKBENCH_WECHAT_PUBLIC_BASE_URL;
-const readingLinks = resultBase && createReadingLinks({
-  secret: await loadReadingLinkSecret(dataDirectory), baseUrl: resultBase
-});
+const readingLinks = await configureReadingLinks(dataDirectory);
+const publicPortValue = process.env.WORKBENCH_WECHAT_PUBLIC_PORT;
+const publicPort = Number(publicPortValue);
+if (publicPortValue && (!readingLinks || !/^\d+$/.test(publicPortValue) || publicPort < 1 ||
+    publicPort > 65535 || publicPort === port)) {
+  throw new Error("公网阅读服务需要 HTTPS 站点源地址和独立的端口。");
+}
 const localPlugins = join(dataDirectory, "plugins.json");
 const pluginsFile = process.env.WORKBENCH_PLUGINS_FILE || (existsSync(localPlugins) ? localPlugins : undefined);
 const pluginWorkspaces = await loadPluginWorkspaces({ file: pluginsFile, dataDirectory }).catch(error => {
   console.error(error.message);
   return [];
 });
-const server = createWebServer({ workbench, dataDirectory, lanInterfaces, readingLinks, pluginWorkspaces });
-server.once("error", async (error) => {
-  console.error(error.code === "EADDRINUSE" ? `工作台端口 ${port} 已被使用。` : error.message);
-  process.exitCode = 1;
-  await workbench.close();
-});
-server.listen(port, host, () => {
-  const actualPort = server.address().port;
+const servers = [];
+
+function listen(server, host, port, announce) {
+  servers.push(server);
+  server.once("error", (error) => {
+    console.error(error.code === "EADDRINUSE" ? `工作台端口 ${port} 已被使用。` : error.message);
+    process.exitCode = 1;
+    stop();
+  });
+  server.listen(port, host, () => announce(server.address().port));
+}
+
+listen(createWebServer({ workbench, dataDirectory, lanInterfaces, readingLinks, pluginWorkspaces }), host, port, actualPort => {
   console.log(`电脑  http://127.0.0.1:${actualPort}/`);
   for (const { address } of lanInterfaces) console.log(`局域网  http://${address}:${actualPort}/`);
 });
+if (publicPortValue) {
+  listen(createWebServer({ workbench, dataDirectory, readingLinks, readingOnly: true }), "127.0.0.1", publicPort,
+    actualPort => console.log(`视频阅读转发端口  http://127.0.0.1:${actualPort}/results/`));
+}
 
 let stopping = false;
 function stop() {
   if (stopping) return;
   stopping = true;
-  server.close(() => workbench.close().catch((error) => {
+  Promise.all(servers.map(server => new Promise(resolve => server.close(resolve)))).then(() => workbench.close()).catch(error => {
     console.error(error.message);
     process.exitCode = 1;
-  }));
+  });
 }
 process.once("SIGINT", stop);
 process.once("SIGTERM", stop);
