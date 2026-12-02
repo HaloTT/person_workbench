@@ -8,6 +8,8 @@ import { pipeline } from "node:stream/promises";
 import { renderVideoNote } from "../video-notes/render.mjs";
 import { renderTimedTranscript } from "./timed-transcript.mjs";
 import { receiveVideo } from "./video-upload.mjs";
+import { createWechatConversationViewer } from "./wechat/activity.mjs";
+import { loadWechatCapabilities, saveWechatCapabilities } from "./wechat/capabilities.mjs";
 
 const assets = new Map([
   ["/", [new URL("./web/index.html", import.meta.url), "text/html"]],
@@ -112,7 +114,8 @@ export function workspaceAccess(lanInterfaces = []) {
   };
 }
 
-export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBytes, readingLinks }) {
+export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBytes, readingLinks,
+  wechatConversation = createWechatConversationViewer(dataDirectory) }) {
   const canOpenWorkspace = workspaceAccess(lanInterfaces);
   const server = createServer({ requestTimeout: 0 }, async (req, res) => {
     res.setHeader("Referrer-Policy", "no-referrer");
@@ -141,11 +144,39 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
         const [file, type] = assets.get(url.pathname);
         return response(res, 200, type, await readFile(file, "utf8"));
       }
-      if (["POST", "PUT"].includes(req.method) && (req.headers["sec-fetch-site"] === "cross-site" ||
+      if (["POST", "PUT", "PATCH"].includes(req.method) && (req.headers["sec-fetch-site"] === "cross-site" ||
         (req.headers.origin && req.headers.origin !== `http://${req.headers.host}`))) {
         throw error(403, "请在工作台页面发起此请求。");
       }
       const pathname = url.pathname;
+      if (pathname === "/api/wechat/capabilities" && ["GET", "PATCH"].includes(req.method)) {
+        if (url.search) throw error(400, "微信助手的能力设置不接收查询参数。");
+        const settings = req.method === "GET" ? await loadWechatCapabilities(dataDirectory)
+          : await saveWechatCapabilities(dataDirectory, await jsonBody(req));
+        return json(res, settings);
+      }
+      if (pathname === "/api/wechat/conversation" && req.method === "GET") {
+        const summary = url.searchParams.get("summary") === "1";
+        if (url.searchParams.size && (!summary || url.searchParams.size !== 1)) {
+          throw error(400, "微信会话仅支持 summary=1 查询参数。");
+        }
+        return json(res, await wechatConversation.read({ summary }));
+      }
+      if (pathname === "/api/wechat/avatar" && req.method === "GET") {
+        const avatar = await wechatConversation.avatar();
+        if (!avatar) throw error(404, "尚未设置工作台头像。");
+        res.writeHead(200, { "Content-Type": "image/png", "Content-Length": avatar.length,
+          "Cross-Origin-Resource-Policy": "same-origin", "Cache-Control": "private, max-age=300" });
+        return res.end(avatar);
+      }
+      if (pathname === "/api/wechat/conversation/seen" && req.method === "POST") {
+        const body = await jsonBody(req);
+        if (url.search || !body || Array.isArray(body) || typeof body !== "object" || Object.keys(body).length !== 1 ||
+            !Number.isSafeInteger(body.through) || body.through < 0) {
+          throw error(400, "无法识别这次的已读位置。");
+        }
+        return json(res, await wechatConversation.markSeen(body.through));
+      }
       if (pathname === "/api/goals") {
         if (req.method === "GET") return json(res, { goals: await workbench.listGoals() });
         if (req.method === "POST") return json(res, { goal: await workbench.saveGoal(await jsonBody(req)) }, 201);

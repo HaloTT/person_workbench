@@ -13,9 +13,35 @@
   <header class="masthead">
     <div class="bar">
       <a class="brand" href="#top"><span class="brand-mark" aria-hidden="true"></span>个人工作台</a>
-      <nav class="page-nav" aria-label="页内导航"><a class="nav-link" href="#goals">我的目标</a><a class="nav-link" href="#history">最近任务 <span aria-hidden="true">↓</span></a></nav>
+      <nav class="page-nav" aria-label="页内导航">
+        <a class="nav-link" href="#goals">我的目标</a><a class="nav-link" href="#history">最近任务 <span aria-hidden="true">↓</span></a>
+        <button id="wechat-bell" class="wechat-bell" type="button" aria-label="微信会话" aria-haspopup="dialog" aria-controls="wechat-panel" aria-expanded="false" title="微信会话">
+          <span class="bell-symbol" aria-hidden="true"></span><span id="wechat-unread" class="unread-count" aria-hidden="true" hidden></span>
+        </button>
+      </nav>
     </div>
   </header>
+  <dialog id="wechat-panel" class="wechat-panel" aria-labelledby="wechat-title">
+    <header id="wechat-head" class="wechat-head">
+      <button id="wechat-settings-toggle" class="wechat-settings-toggle" type="button" aria-label="微信助手设置" aria-controls="wechat-settings" aria-expanded="false" title="微信助手设置"><span aria-hidden="true">⚙︎</span></button>
+      <h2 id="wechat-title">微信会话</h2>
+      <button id="wechat-close" class="wechat-close" type="button" aria-label="关闭微信会话" autofocus>×</button>
+    </header>
+    <section id="wechat-settings" class="wechat-settings" aria-labelledby="wechat-settings-title" hidden>
+      <h3 id="wechat-settings-title">微信助手能力</h3>
+      <label class="wechat-capability" for="wechat-web-search">
+        <span><strong id="wechat-web-search-label">联网搜索</strong><small id="wechat-web-search-description">查询公开网页上的最新信息，并附上来源。</small></span>
+        <input id="wechat-web-search" type="checkbox" role="switch" aria-labelledby="wechat-web-search-label" aria-describedby="wechat-web-search-description" disabled>
+      </label>
+      <p id="wechat-settings-status" class="wechat-settings-status" role="status" hidden></p>
+      <button id="wechat-settings-retry" class="text-btn" type="button" hidden>重新读取设置</button>
+    </section>
+    <div id="wechat-scroll" class="wechat-scroll">
+      <p id="wechat-notice" class="wechat-notice" role="status">正在读取会话…</p>
+      <button id="wechat-retry" class="text-btn" type="button" hidden>重新读取</button>
+      <ol id="wechat-entries" class="wechat-entries" aria-label="微信消息和回复"></ol>
+    </div>
+  </dialog>
   <main id="top">
     <div class="intro">
       <h1>视频工作台</h1>
