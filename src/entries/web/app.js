@@ -44,6 +44,7 @@ function controls() {
 }
 
 function requestError(code, data) {
+  if (code === 401) location.replace("/");
   const detail = typeof data?.error === "string" ? data.error : data?.error?.message ?? data?.message;
   return Object.assign(new Error(typeof detail === "string" && detail ? detail : `请求失败（HTTP ${code}）。`), { status: code });
 }
@@ -603,6 +604,7 @@ loadGoals();
 refreshTasks();
 
 function enableWechatPanelDrag(panel, handle) {
+  const compact = window.matchMedia("(max-width: 46rem)");
   const viewportMargin = 8;
   let drag;
 
@@ -617,13 +619,17 @@ function enableWechatPanelDrag(panel, handle) {
   }
 
   function keepInView() {
+    if (compact.matches) {
+      for (const side of ["left", "top", "right"]) panel.style.removeProperty(side);
+      return;
+    }
     if (!panel.open || !panel.style.left) return;
     const { left, top } = panel.getBoundingClientRect();
     position(left, top);
   }
 
   handle.addEventListener("pointerdown", event => {
-    if (drag || !event.isPrimary || event.button !== 0 || event.target.closest("button")) return;
+    if (compact.matches || drag || !event.isPrimary || event.button !== 0 || event.target.closest("button")) return;
     const { left, top } = panel.getBoundingClientRect();
     drag = { id: event.pointerId, x: event.clientX - left, y: event.clientY - top };
     handle.setPointerCapture(event.pointerId);
@@ -631,7 +637,7 @@ function enableWechatPanelDrag(panel, handle) {
     event.preventDefault();
   });
   handle.addEventListener("pointermove", event => {
-    if (drag?.id === event.pointerId) position(event.clientX - drag.x, event.clientY - drag.y);
+    if (!compact.matches && drag?.id === event.pointerId) position(event.clientX - drag.x, event.clientY - drag.y);
   });
   handle.addEventListener("lostpointercapture", event => {
     if (drag?.id !== event.pointerId) return;
@@ -639,7 +645,7 @@ function enableWechatPanelDrag(panel, handle) {
     handle.classList.remove("is-dragging");
   });
   window.addEventListener("resize", keepInView);
-  new ResizeObserver(keepInView).observe(panel);
+  if ("ResizeObserver" in window) new ResizeObserver(keepInView).observe(panel);
 }
 
 function setupWechatPanel() {

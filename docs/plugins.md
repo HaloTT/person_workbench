@@ -33,4 +33,6 @@
 
 每个页面声明 `{ id, title, render }`。页面 ID 只用小写英文字母、数字和连接号。调用 `render({ searchParams, workspacePath })` 返回单文件 HTML，可异步。日期等筛选参数通过 `URLSearchParams` 读取。插件可使用 GET 表单以及指向 `workspacePath` 下其他页面的链接。页面在受限框架里显示，可使用内联 CSS，站点结构、导航与访问限制由主体管理。历史数据和业务查询由插件负责。没有提供子页面的已安装插件仍出现在菜单中。
 
+插件页面在桌面和手机使用同一个地址。页面声明视口，筛选和菜单支持触摸操作，宽表格使用自己的横向滚动区。开发和发布时按[桌面与手机验收](agents/engineering.md#桌面与手机验收)检查受影响的流程。
+
 网页加载可选的页面接口。微信接收器继续调用原有的 `start` 接口。可运行的合成示例见 [local-notice-plugin.mjs](../examples/local-notice-plugin.mjs)。

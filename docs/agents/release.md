@@ -22,4 +22,4 @@ $node = (Get-Command node.exe).Source
 
 首次迁移先为运行工作树安装依赖，并从候选工作树调用发布脚本。若旧网页和收件器已在运行，追加 `-PreviousWebProcessId` 和 `-PreviousWechatProcessId`，填写现场核对的两项旧进程编号。后续发布会读取保存在共享数据目录的运行进程记录。
 
-电脑重新登录时，可以用 `-Resume -RunWorktree $run -DataDirectory $data -NodePath $node` 启动已发布的网页和微信收件器。配置了独立视频阅读端口且使用 zrok 时，把固定名称连接到 `http://127.0.0.1:8788`。用匿名请求确认目录返回 403、工作台接口返回 404，再用签名链接验证阅读页和原片的区间请求。
+电脑重新登录时，可以用 `-Resume -RunWorktree $run -DataDirectory $data -NodePath $node` 启动已发布的网页和微信收件器。使用 zrok 时，把固定名称连接到独立的公网转发端口 `http://127.0.0.1:8788`。用匿名请求确认视频目录返回 403、工作台接口需要登录，再用签名链接验证阅读页和原片的区间请求。启用完整工作台时，另核对微信验证码只能使用一次，退出后会话随即失效。

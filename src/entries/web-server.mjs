@@ -28,6 +28,7 @@ const resultPath = new RegExp(`^/results/(${uuid})/(video)?$`);
 const pluginRoute = /^\/plugins\/([^/]+)(?:\/([a-z0-9-]+))?\/?$/u;
 const pluginFrameRoute = /^\/api\/plugins\/([^/]+)\/pages\/([a-z0-9-]+)$/u;
 const pluginShell = new URL("./web/plugin.html", import.meta.url);
+const signInPage = new URL("./web/sign-in.html", import.meta.url);
 
 function response(res, code, type, body) {
   res.writeHead(code, { "Content-Type": type + "; charset=utf-8" });
@@ -38,15 +39,20 @@ function json(res, body, code = 200) { response(res, code, "application/json", J
 
 function error(statusCode, message) { return Object.assign(new Error(message), { statusCode }); }
 
-async function jsonBody(req) {
+async function textBody(req, limit) {
   const chunks = [];
   let bytes = 0;
   for await (const chunk of req.iterator({ destroyOnReturn: false })) {
     bytes += chunk.length;
-    if (bytes > 32_768) throw error(413, "提交的内容过长。");
+    if (bytes > limit) throw error(413, "提交的内容过长。");
     chunks.push(chunk);
   }
-  try { return JSON.parse(Buffer.concat(chunks).toString("utf8")); }
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+async function jsonBody(req) {
+  const body = await textBody(req, 32_768);
+  try { return JSON.parse(body); }
   catch { throw error(400, "无法读取提交内容。"); }
 }
 
@@ -120,7 +126,7 @@ export function workspaceAccess(lanInterfaces = []) {
   };
 }
 
-export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBytes, readingLinks, readingOnly = false, pluginWorkspaces = [],
+export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBytes, readingLinks, readingOnly = false, remoteWorkspace, pluginWorkspaces = [],
   wechatConversation = createWechatConversationViewer(dataDirectory) }) {
   const canOpenWorkspace = workspaceAccess(lanInterfaces);
   const server = createServer({ requestTimeout: 0 }, async (req, res) => {
@@ -128,6 +134,7 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
     res.setHeader("X-Content-Type-Options", "nosniff");
     res.setHeader("Cache-Control", "no-store");
     if (readingOnly) res.setHeader("X-Robots-Tag", "noindex, nofollow");
+    if (remoteWorkspace) res.setHeader("X-Frame-Options", "SAMEORIGIN");
     try {
       const url = new URL(req.url, "http://localhost");
       const head = req.method === "HEAD";
@@ -139,7 +146,7 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
         const pageSize = 50;
         const notes = workbench.listReadingNotes(pageSize + 1, (page - 1) * pageSize);
         res.setHeader("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'");
-        return response(res, 200, "text/html", renderReadingLibrary(notes, readingLinks, { page, pageSize }));
+        return response(res, 200, "text/html", renderReadingLibrary(notes, readingLinks, { page, pageSize, remoteWorkspace }));
       }
       const sharedResult = resultPath.exec(url.pathname);
       if (sharedResult && (req.method === "GET" || (head && sharedResult[2]))) {
@@ -156,19 +163,53 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
         }
         return response(res, 200, "text/html", await readFile(task.reading_path, "utf8"));
       }
-      if (readingOnly) throw error(404, "找不到此页面。");
-      if (!canOpenWorkspace(req)) throw error(403, "请从本机或同一局域网直接打开工作台地址。");
+      const pathname = url.pathname;
+      const mutation = !["GET", "HEAD"].includes(req.method);
+      const fromWorkspace = req.headers["sec-fetch-site"] !== "cross-site" &&
+        (remoteWorkspace ? req.headers.origin === remoteWorkspace.origin :
+          !req.headers.origin || req.headers.origin === `http://${req.headers.host}`);
+      if (readingOnly && !remoteWorkspace) throw error(404, "找不到此页面。");
+      if (remoteWorkspace) {
+        const signedIn = remoteWorkspace.hasSession(req);
+        const loggingIn = pathname === "/session/login" && req.method === "POST";
+        if (mutation && !fromWorkspace) throw error(403, "请在工作台页面发起此请求。");
+        if (loggingIn || (!signedIn && pathname === "/" && req.method === "GET")) {
+          let feedback = "";
+          if (loggingIn) {
+            if (req.headers["content-type"]?.split(";", 1)[0] !== "application/x-www-form-urlencoded") {
+              throw error(415, "请使用登录页面提交验证码。");
+            }
+            const input = new URLSearchParams(await textBody(req, 128));
+            const session = remoteWorkspace.redeemCode(input.get("code"));
+            if (session) {
+              res.writeHead(303, { Location: "/", "Set-Cookie": session });
+              return res.end();
+            }
+            feedback = '<p role="alert">登录码错误、已使用或已过期。请在微信助手里重新发送「工作台登录」。</p>';
+          }
+          res.setHeader("Referrer-Policy", "same-origin");
+          res.setHeader("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
+          const html = (await readFile(signInPage, "utf8")).replace("<!-- SIGN_IN_ERROR -->", feedback);
+          return response(res, feedback ? 401 : 200, "text/html", html);
+        }
+        if (!signedIn) throw error(401, "请先登录个人工作台。");
+        res.setHeader("Referrer-Policy", "same-origin");
+        if (pathname === "/session/logout" && req.method === "POST") {
+          res.writeHead(303, { Location: "/", "Set-Cookie": remoteWorkspace.logout(req) });
+          return res.end();
+        }
+      } else if (!canOpenWorkspace(req)) {
+        throw error(403, "请从本机或同一局域网直接打开工作台地址。");
+      }
       if (assets.has(url.pathname) && req.method === "GET") {
         const [file, type] = assets.get(url.pathname);
         return response(res, 200, type, await readFile(file, "utf8"));
       }
-      if (["POST", "PUT", "PATCH"].includes(req.method) && (req.headers["sec-fetch-site"] === "cross-site" ||
-        (req.headers.origin && req.headers.origin !== `http://${req.headers.host}`))) {
+      if (mutation && !fromWorkspace) {
         throw error(403, "请在工作台页面发起此请求。");
       }
-      const pathname = url.pathname;
       if (req.method === "GET" && pathname === "/api/workbench/plugins") {
-        return json(res, { plugins: pluginNavigation(pluginWorkspaces) });
+        return json(res, { plugins: pluginNavigation(pluginWorkspaces), ...(remoteWorkspace && { remoteSession: true }) });
       }
       const frame = req.method === "GET" && pluginFrameRoute.exec(pathname);
       const plugin = req.method === "GET" && pluginRoute.exec(pathname);
@@ -256,7 +297,7 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
           if (!transcript) throw error(404, "时间稿尚未生成。");
           return response(res, 200, "text/html", renderTimedTranscript(transcript));
         }
-        const result = await workbench.getVideoTask(id);
+        const result = await workbench.getVideoTask(id, undefined, { refreshPlayback: Boolean(remoteWorkspace) });
         if (!result.reading_path) throw error(404, "阅读页尚未生成。");
         return response(res, 200, "text/html", await readFile(result.reading_path, "utf8"));
       }

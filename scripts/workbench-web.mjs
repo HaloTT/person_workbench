@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { loadPluginWorkspaces } from "../src/entries/plugin-workspaces.mjs";
 import { createWebServer, listLanInterfaces } from "../src/entries/web-server.mjs";
 import { configureReadingLinks } from "../src/entries/reading-links.mjs";
+import { configureRemoteWorkspace } from "../src/entries/remote-workspace.mjs";
 import { openLocalWorkbench } from "../src/local-workbench.mjs";
 import { summarizeWithCodex } from "../src/video-notes/codex-summary.mjs";
 
@@ -19,6 +20,7 @@ if (publicPortValue && (!readingLinks || !/^\d+$/.test(publicPortValue) || publi
     publicPort > 65535 || publicPort === port)) {
   throw new Error("公网阅读服务需要 HTTPS 站点源地址和独立的端口。");
 }
+const remoteWorkspace = await configureRemoteWorkspace(dataDirectory);
 const localPlugins = join(dataDirectory, "plugins.json");
 const pluginsFile = process.env.WORKBENCH_PLUGINS_FILE || (existsSync(localPlugins) ? localPlugins : undefined);
 const pluginWorkspaces = await loadPluginWorkspaces({ file: pluginsFile, dataDirectory }).catch(error => {
@@ -42,15 +44,18 @@ listen(createWebServer({ workbench, dataDirectory, lanInterfaces, readingLinks, 
   for (const { address } of lanInterfaces) console.log(`局域网  http://${address}:${actualPort}/`);
 });
 if (publicPortValue) {
-  listen(createWebServer({ workbench, dataDirectory, readingLinks, readingOnly: true }), "127.0.0.1", publicPort,
-    actualPort => console.log(`视频阅读转发端口  http://127.0.0.1:${actualPort}/results/`));
+  listen(createWebServer({ workbench, dataDirectory, readingLinks, readingOnly: true, remoteWorkspace, pluginWorkspaces }), "127.0.0.1", publicPort,
+    actualPort => console.log(`公网转发端口  http://127.0.0.1:${actualPort}/`));
 }
 
 let stopping = false;
 function stop() {
   if (stopping) return;
   stopping = true;
-  Promise.all(servers.map(server => new Promise(resolve => server.close(resolve)))).then(() => workbench.close()).catch(error => {
+  Promise.all(servers.map(server => new Promise(resolve => server.close(resolve)))).then(async () => {
+    remoteWorkspace?.close();
+    await workbench.close();
+  }).catch(error => {
     console.error(error.message);
     process.exitCode = 1;
   });

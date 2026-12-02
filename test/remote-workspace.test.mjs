@@ -1,0 +1,105 @@
+import assert from "node:assert/strict";
+import { once } from "node:events";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { test } from "node:test";
+import { createReadingLinks } from "../src/entries/reading-links.mjs";
+import { openRemoteWorkspace } from "../src/entries/remote-workspace.mjs";
+import { createWebServer } from "../src/entries/web-server.mjs";
+import { createReceiver } from "../src/entries/wechat/receiver.mjs";
+
+const account = { bot: "bot", owner: "owner" };
+const origin = "https://workbench.example";
+const id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+
+test("complete external workspace requires a browser session and validates mutation origin", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "workbench-remote-"));
+  const file = join(directory, "remote.sqlite");
+  let time = 1000;
+  const remote = openRemoteWorkspace({ file, account, origin, now: () => time });
+  const issuer = openRemoteWorkspace({ file, account, origin, now: () => time });
+  const readingLinks = createReadingLinks({ secret: "7".repeat(64), baseUrl: origin, permanent: true });
+  const workbench = { listReadingNotes: () => [], listTasks: () => [], saveGoal: value => value };
+  const server = createWebServer({ dataDirectory: directory, workbench, readingLinks, readingOnly: true, remoteWorkspace: remote });
+  try {
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const base = `http://127.0.0.1:${server.address().port}`;
+    const request = (path, init) => fetch(base + path, { redirect: "manual", ...init });
+    const login = (code, headers = { Origin: origin }) => request("/session/login", {
+      method: "POST", headers, body: new URLSearchParams({ code }),
+    });
+
+    assert.match(await (await request("/")).text(), /工作台登录/);
+    const library = new URL(readingLinks.libraryUrl());
+    assert.match(await (await request(library.pathname + library.search)).text(), /打开完整工作台/);
+    assert.equal((await request("/api/tasks" + library.search)).status, 401);
+    assert.equal((await request("/styles.css")).status, 401);
+    assert.equal((await request("/plugins/anything")).status, 401);
+
+    let code = issuer.issueCode();
+    assert.equal((await login(code, { Origin: "https://evil.example" })).status, 403);
+    assert.equal((await login(code, {})).status, 403);
+    assert.equal((await login(code, { Origin: origin, "Sec-Fetch-Site": "cross-site" })).status, 403);
+    const signedIn = await login(code);
+    assert.equal(signedIn.status, 303);
+    const setCookie = signedIn.headers.get("set-cookie");
+    assert.match(setCookie, /^__Host-workbench-session=[a-f0-9]{64}; Path=\/; Max-Age=2592000; Secure; HttpOnly; SameSite=Lax$/);
+    const cookie = setCookie.split(";", 1)[0];
+    assert.equal((await login(code)).status, 401);
+    assert.match(await (await request("/", { headers: { Cookie: cookie } })).text(), /视频工作台/);
+    assert.equal((await request("/api/tasks", { headers: { Cookie: cookie } })).status, 200);
+    const save = headers => request("/api/goals", { method: "POST", headers, body: '{"title":"测试"}' });
+    assert.equal((await save({ Cookie: cookie, Origin: "https://evil.example" })).status, 403);
+    assert.equal((await save({ Cookie: cookie, Origin: origin })).status, 201);
+    const signedOut = await request("/session/logout", { method: "POST", headers: { Cookie: cookie, Origin: origin } });
+    assert.equal(signedOut.status, 303);
+    assert.match(signedOut.headers.get("set-cookie"), /Max-Age=0/);
+    assert.equal((await request("/api/tasks", { headers: { Cookie: cookie } })).status, 401);
+
+    code = issuer.issueCode();
+    time += 10 * 60_000;
+    assert.equal((await login(code)).status, 401);
+    code = issuer.issueCode();
+    const wrong = code === "12345678" ? "87654321" : "12345678";
+    for (let attempt = 0; attempt < 7; attempt++) assert.equal((await login(wrong)).status, 401);
+    assert.equal((await login(code)).status, 401);
+    const later = await login(issuer.issueCode());
+    const laterCookie = later.headers.get("set-cookie").split(";", 1)[0];
+    time += 30 * 24 * 60 * 60_000;
+    assert.equal((await request("/api/tasks", { headers: { Cookie: laterCookie } })).status, 401);
+  } finally {
+    if (server.listening) await new Promise(resolve => server.close(resolve));
+    remote.close();
+    issuer.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("only a direct message from the bound owner issues a code and delivery scrubs it", async () => {
+  const db = new DatabaseSync(":memory:");
+  const messages = [];
+  let issued = 0;
+  const receiver = createReceiver({
+    db, account, workbench: {}, transport: { send: async text => messages.push(text) },
+    remoteWorkspace: { origin, issueCode: () => { issued++; return "12345678"; } },
+  });
+  const message = (message_id, from_user_id, extra = {}) => ({
+    message_id, from_user_id, message_type: 1, to_user_id: account.bot, context_token: "test-context",
+    item_list: [{ type: 1, text_item: { text: "工作台登录" } }], ...extra,
+  });
+  try {
+    receiver.accept({ msgs: [message(id, "other"), message(2, "owner", { group_id: "group" }),
+      message(3, "owner", { forward_msg: {} }), message(4, "owner"), message(4, "owner")] });
+    assert.equal(await receiver.processOne(undefined, "control"), true);
+    assert.equal(await receiver.processOne(undefined, "control"), false);
+    assert.equal(issued, 1);
+    assert.equal(await receiver.deliverOne(), true);
+    assert.match(messages[0], /12345678/);
+    assert.equal(db.prepare("SELECT body FROM outbox WHERE id LIKE 'workspace-code:%'").get().body, "");
+    assert.equal(db.prepare("SELECT count(*) AS total FROM conversation_turns").get().total, 0);
+    assert.doesNotMatch(db.prepare("SELECT result FROM inbox WHERE kind='workspace-login'").get().result, /12345678/);
+  } finally { db.close(); }
+});

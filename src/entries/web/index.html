@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#f5f6f1">
-  <meta name="referrer" content="no-referrer">
+  <meta name="referrer" content="same-origin">
   <title>视频工作台 · 个人工作台</title>
   <link rel="stylesheet" href="/styles.css">
   <script type="module" src="/navigation.js"></script>
@@ -17,10 +17,13 @@
       <nav class="page-nav" aria-label="页内导航">
         <a class="nav-link" href="#goals">我的目标</a><a class="nav-link" href="#history">最近任务 <span aria-hidden="true">↓</span></a>
         <button id="wechat-bell" class="wechat-bell" type="button" aria-label="微信会话" aria-haspopup="dialog" aria-controls="wechat-panel" aria-expanded="false" title="微信会话">
-          <span class="bell-symbol" aria-hidden="true"></span><span id="wechat-unread" class="unread-count" aria-hidden="true" hidden></span>
+          <span class="bell-symbol" aria-hidden="true"></span><span class="wechat-label" aria-hidden="true">微信会话</span><span id="wechat-unread" class="unread-count" aria-hidden="true" hidden></span>
         </button>
       </nav>
-      <button class="rail-toggle" type="button" aria-expanded="false" aria-controls="workspace-nav">菜单</button>
+      <div class="header-actions">
+        <form id="remote-logout" method="post" action="/session/logout" hidden><button class="text-btn" type="submit">退出</button></form>
+        <button class="rail-toggle" type="button" aria-expanded="false" aria-controls="workspace-nav">菜单</button>
+      </div>
     </div>
   </header>
   <dialog id="wechat-panel" class="wechat-panel" aria-labelledby="wechat-title">
@@ -94,7 +97,7 @@
         <div class="card-heading"><span class="section-mark" aria-hidden="true"></span><h2 id="upload-title">上传视频</h2></div>
         <div id="drop-zone" class="drop-zone">
           <div class="media-icon" aria-hidden="true"><span></span></div>
-          <p class="drop-label">选择或拖入一个视频</p>
+          <p class="drop-label">选择<span class="drop-desktop">或拖入</span>一个视频</p>
           <p class="drop-hint">从设备文件或相册选择，选好即上传。</p>
           <input type="file" id="file-input" accept="video/*,.mp4,.mov,.m4v,.webm,.mkv,.avi,.mpeg,.mpg,.3gp,.wmv" hidden>
           <button id="choose-file" class="btn primary" type="button"><span aria-hidden="true">＋</span> 选择视频</button>

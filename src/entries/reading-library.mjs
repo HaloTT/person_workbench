@@ -2,7 +2,7 @@ function escape(value) {
   return String(value).replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
 }
 
-export function renderReadingLibrary(notes, readingLinks, { page, pageSize }) {
+export function renderReadingLibrary(notes, readingLinks, { page, pageSize, remoteWorkspace }) {
   const entries = notes.slice(0, pageSize).map(({ task_id, title }) =>
     `<li><a href="${escape(readingLinks.urlFor(task_id))}">${escape(title || "未命名视频笔记")}</a></li>`).join("");
   const previous = page > 1 ? `<a rel="prev" href="${escape(readingLinks.libraryUrl(page - 1))}">上一页</a>` : "";
@@ -27,6 +27,7 @@ export function renderReadingLibrary(notes, readingLinks, { page, pageSize }) {
 </head>
 <body><main>
   <h1>工作台视频笔记</h1>
+  ${remoteWorkspace ? '<p><a href="/">打开完整工作台</a></p>' : ""}
   ${entries ? `<ul>${entries}</ul>` : "<p>这一页没有已完成的视频笔记。</p>"}
   ${previous || next ? `<nav aria-label="分页">${previous}${next}</nav>` : ""}
 </main></body>

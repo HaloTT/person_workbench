@@ -13,6 +13,7 @@ import { assistantRequest, runAssistantTask } from "./assistant.mjs";
 import { createWechatActivity, receiptDeliveryLabel } from "./activity.mjs";
 import { loadWechatCapabilities } from "./capabilities.mjs";
 import { searchWechatWeb } from "./web-search.mjs";
+import { configureRemoteWorkspace } from "../remote-workspace.mjs";
 
 const decisions = { reply: "直接回复这条消息", answer: "依据已核对的资料作答", result: "领取指定的视频笔记",
   goals: "查询当前目标", assistant_status: "查询助手任务进度", development: "将开发请求交给开发助手",
@@ -50,11 +51,12 @@ function actions(message) {
   if (!text) return [{ kind: "help", display: "收到其他类型的微信消息" }];
   const direct = items.length === 1 && items[0]?.type === 1 && ![message, items[0], items[0].text_item]
     .some(item => item?.ref_msg || item?.quoted_item || item?.forward_msg);
+  if (direct && text === "工作台登录") return [{ kind: "workspace-login", display: text }];
   const job = direct ? assistantRequest(text) : null;
   return [job?.mode === "development" ? { ...job, display: text } : { kind: "conversation", text: text.slice(0, 6000), direct }];
 }
 
-export function createReceiver({ db, account, workbench, transport, dataDirectory, urlFor,
+export function createReceiver({ db, account, workbench, transport, dataDirectory, urlFor, remoteWorkspace,
   readResult = buildResultAttachment, generate, runAssistant = runAssistantTask, searchWeb = searchWechatWeb }) {
   const { enqueue: queue, notify } = createWechatOutbox(db);
   db.exec(`PRAGMA busy_timeout=3000; PRAGMA secure_delete=ON;
@@ -233,10 +235,27 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
   }
 
   async function processOne(signal, lane = "all") {
-    const kinds = { control: "AND kind IN ('query','assistant-query','help')", video: "AND kind IN ('url','media')",
+    const kinds = { control: "AND kind IN ('query','assistant-query','help','workspace-login')", video: "AND kind IN ('url','media')",
       conversation: "AND kind='conversation'", assistant: "AND kind='assistant'" }[lane] || "";
     const row = db.prepare(`SELECT * FROM inbox WHERE (state='new' OR (state='tracking' AND next_check<=?)) ${kinds} ORDER BY next_check,ticket LIMIT 1`).get(Date.now());
     if (!row) return false;
+    if (row.kind === "workspace-login") {
+      if (!remoteWorkspace) {
+        finish(row, "当前未开启外网工作台登录。", null, false);
+      } else {
+        try {
+          const code = remoteWorkspace.issueCode();
+          transaction(() => {
+            db.prepare("UPDATE inbox SET state='done',payload=NULL,result=? WHERE ticket=?")
+              .run("已生成一次性工作台登录码。", row.ticket);
+            queue("workspace-code:" + row.ticket, `工作台登录码：${code}\n10 分钟内有效，只能使用一次。请把数字填入登录页。\n${remoteWorkspace.origin}/`);
+          });
+        } catch {
+          finish(row, "暂时无法生成工作台登录码，请稍后重试。", null, false);
+        }
+      }
+      return true;
+    }
     if (row.kind === "assistant") { await processAssistant(row, signal); return true; }
     const needsSettings = ["assistant-query", "help", "query", "conversation"].includes(row.kind);
     const capabilities = needsSettings ? readCapabilities() : null;
@@ -382,6 +401,7 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
     if (!row) return false;
     const ticket = Number(/(?:^|:)(\d+)$/u.exec(row.id)?.[1]);
     const finalReply = row.id === `reply:${ticket}`;
+    const loginCode = row.id.startsWith("workspace-code:");
     // A stable client ID also identifies ambiguous HTTP retries to the upstream.
     const deliveryId = row.note_id ? "html:" + row.id : row.id;
     const clientId = createHash("sha256").update(JSON.stringify([account.bot, account.owner, deliveryId])).digest("hex").slice(0, 32);
@@ -400,8 +420,8 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
         await transport.send(row.body, context, clientId, signal);
       }
       transaction(() => {
-        db.prepare("UPDATE outbox SET state='sent' WHERE id=?").run(row.id);
-        const label = row.note_id ? "微信已确认发送笔记附件" : finalReply ? "微信已确认发送回复"
+        db.prepare("UPDATE outbox SET state='sent',body=CASE WHEN ? THEN '' ELSE body END WHERE id=?").run(Number(loginCode), row.id);
+        const label = loginCode ? "微信已确认发送工作台登录码" : row.note_id ? "微信已确认发送笔记附件" : finalReply ? "微信已确认发送回复"
           : row.id.startsWith("browser:") ? "微信已确认发送阅读链接" : receiptDeliveryLabel;
         record(ticket, "delivery", label, detail, { notify: finalReply });
         if (readingUrl) queue("browser:" + row.id, "在手机上打开网页，可点时间码和连播精华：\n" + readingUrl);
@@ -411,8 +431,8 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
       const attempts = row.attempts + 1;
       const paused = attempts >= 3 || error.apiCode !== undefined;
       record(ticket, "error", paused ? "微信发送未获确认，已暂停" : "微信发送未获确认，等待重试", `第 ${attempts} 次尝试。`);
-      db.prepare("UPDATE outbox SET state=?,attempts=?,next_try=? WHERE id=?")
-        .run(paused ? "undelivered" : "pending", attempts, Date.now() + 5000 * 2 ** attempts, row.id);
+      db.prepare("UPDATE outbox SET state=?,attempts=?,next_try=?,body=CASE WHEN ? THEN '' ELSE body END WHERE id=?")
+        .run(paused ? "undelivered" : "pending", attempts, Date.now() + 5000 * 2 ** attempts, Number(loginCode && paused), row.id);
       console.warn(paused ? "微信回复未获确认，可在该会话发“查结果”重新获取。" : "微信回复暂未获确认，稍后重试。");
     }
     return true;
@@ -432,11 +452,13 @@ export async function runReceiver({ account, directory, dataDirectory, signal })
   const loops = [];
   let workbench;
   let stopPlugins;
+  let remoteWorkspace;
   try {
     ({ workbench } = openLocalWorkbench({ summarize: summarizeWithCodex }));
+    remoteWorkspace = await configureRemoteWorkspace(dataDirectory, account);
     await chmod(dbPath, 0o600);
     const transport = createIlink(account);
-    const receiver = createReceiver({ db, account, workbench, transport, dataDirectory, urlFor: readingLinks?.urlFor });
+    const receiver = createReceiver({ db, account, workbench, transport, dataDirectory, urlFor: readingLinks?.urlFor, remoteWorkspace });
     stopPlugins = await startConfiguredPlugins({
       file: process.env.WORKBENCH_PLUGINS_FILE, signal: stop,
       notify: receiver.notify, readArchivedNote: workbench.readArchivedNote,
@@ -481,7 +503,10 @@ export async function runReceiver({ account, directory, dataDirectory, signal })
       await stopPlugins?.();
     } finally {
       try { await workbench?.close(); }
-      finally { db.close(); }
+      finally {
+        remoteWorkspace?.close();
+        db.close();
+      }
     }
   }
 }

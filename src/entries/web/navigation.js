@@ -3,10 +3,22 @@ const toggle = document.querySelector(".rail-toggle");
 const menus = document.getElementById("plugin-menus");
 const frame = document.getElementById("plugin-frame");
 const pageStatus = document.getElementById("plugin-status");
+const logout = document.getElementById("remote-logout");
 const [, , currentId, currentPage] = location.pathname.split("/");
 
-toggle.addEventListener("click", () => {
-  toggle.setAttribute("aria-expanded", String(rail.classList.toggle("is-open")));
+function setMenu(open) {
+  rail.classList.toggle("is-open", open);
+  toggle.setAttribute("aria-expanded", String(open));
+}
+toggle.addEventListener("click", () => setMenu(toggle.getAttribute("aria-expanded") !== "true"));
+document.addEventListener("keydown", event => {
+  if (event.key === "Escape" && rail.classList.contains("is-open") && toggle.getClientRects().length) {
+    setMenu(false);
+    toggle.focus();
+  }
+});
+rail.addEventListener("click", event => {
+  if (event.target.closest("a")) setMenu(false);
 });
 
 function menuLink(href, title, className) {
@@ -45,8 +57,10 @@ function pluginMenu(plugin) {
 
 try {
   const response = await fetch("/api/workbench/plugins");
+  if (response.status === 401) location.replace("/");
   if (!response.ok) throw new Error();
-  const { plugins } = await response.json();
+  const { plugins, remoteSession } = await response.json();
+  logout.hidden = !remoteSession;
   menus.replaceChildren(...plugins.map(pluginMenu));
   if (frame) {
     const plugin = plugins.find(item => encodeURIComponent(item.id) === currentId);
