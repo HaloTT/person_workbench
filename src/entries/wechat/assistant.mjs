@@ -3,7 +3,7 @@ import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } fro
 import { dirname, join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
-import { runCodex } from "../../video-notes/codex-summary.mjs";
+import { restrictedCodexEnvironment as environment, runCodex } from "../../video-notes/codex-summary.mjs";
 
 const repository = fileURLToPath(new URL("../../../", import.meta.url));
 const sourceDirectories = ["src", "scripts", "docs", "test", "examples"];
@@ -25,11 +25,6 @@ export function assistantRequest(value) {
     return { kind: "assistant", mode: "general", text };
   }
   return null;
-}
-
-function environment() {
-  const allowed = /^(?:path|pathext|systemroot|windir|comspec|programfiles(?:\(x86\))?|programdata|userprofile|home|appdata|localappdata|tmp|temp|tmpdir|lang|lc_all|codex_home)$/i;
-  return Object.fromEntries(Object.entries(process.env).filter(([key]) => allowed.test(key)));
 }
 
 function allowedPath(name) {

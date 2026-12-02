@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { restrictedCodexEnvironment, runCodex } from "../video-notes/codex-summary.mjs";
 
 function isObject(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -64,6 +65,15 @@ export async function startConfiguredPlugins({ file, signal, notify, readArchive
             async readArchivedNote(taskId) {
               lifecycle.throwIfAborted();
               return readArchivedNote(taskId);
+            },
+            async generateStructured({ prompt, schema, signal: taskSignal }) {
+              lifecycle.throwIfAborted();
+              if (typeof prompt !== "string" || !prompt.trim() || prompt.length > 32_000 || !isObject(schema)) {
+                throw new Error("插件分析需要有效的提示和 JSON Schema。");
+              }
+              const runSignal = taskSignal ? AbortSignal.any([lifecycle, taskSignal]) : lifecycle;
+              return runCodex(prompt, schema, runSignal,
+                { disableExtraTools: true, environment: restrictedCodexEnvironment() });
             },
           });
           if (cleanup != null && typeof cleanup !== "function") throw new Error("start 需要返回清理函数。");

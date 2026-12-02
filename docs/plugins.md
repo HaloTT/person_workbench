@@ -22,16 +22,19 @@
 
 ## 插件模块
 
-本机 ES 模块导出 `start({config, signal, notify, readArchivedNote})`。可在其中安排定时任务，并返回可选的清理函数。退出或停用时，主体先触发 `signal`，再等待清理完成。请让启动尽快返回，并让后台请求和等待响应 `signal`。
+本机 ES 模块导出 `start({config, signal, notify, readArchivedNote, generateStructured})`。可在其中安排定时任务，并返回可选的清理函数。退出或停用时，主体先触发 `signal`，再等待清理完成。请让启动尽快返回，并让后台请求和等待响应 `signal`。
 
 - `await notify({id, text})` 接收非空的事件 ID 和文本。成功返回 `{id, status}`，`queued` 表示新增入队，`duplicate` 表示同一插件的事件已存在。重复提交保留首次正文；提交失败时可用原 ID 重试。发送和重试由微信接收器异步执行，未取得本人会话时继续保留待发记录。
 - `await readArchivedNote(taskId)` 读取现有存档里的任务，返回 `{taskId, title, summary, sourceUrl, highlights}`。每个片段有 `title`、`startSeconds` 和 `endSeconds`，没有原作链接时 `sourceUrl` 为 `null`。找不到任务或任务尚未归档时返回 `null`。
+- `await generateStructured({prompt, schema, signal})` 调用工作台配置的 Codex CLI，使用最长 32,000 字符的提示和 JSON Schema，返回解析后的 JSON。该调用限制工具、文件写入和网页搜索。插件负责筛选提示中的材料、校验结果、保存业务状态和决定重试时机。CLI 失败、超时或任一信号取消会抛出错误。
 
 ### 网页菜单与子页面
 
 插件可以额外导出 `createWebWorkspace({ config, dataDirectory })`，返回 `{ title, pages }`。标题是一级菜单名称。子页面按声明的顺序排列，点击一级菜单会打开第一个子页面。
 
 每个页面声明 `{ id, title, render }`。页面 ID 只用小写英文字母、数字和连接号。调用 `render({ searchParams, workspacePath })` 返回单文件 HTML，可异步。日期等筛选参数通过 `URLSearchParams` 读取。插件可使用 GET 表单以及指向 `workspacePath` 下其他页面的链接。页面在受限框架里显示，可使用内联 CSS，站点结构、导航与访问限制由主体管理。历史数据和业务查询由插件负责。没有提供子页面的已安装插件仍出现在菜单中。
+
+有本机表单的页面可声明 `submit({ form })`。主体在通过本机或局域网工作台打开页面时，为 `render` 提供 `formAction: { path, token }`。使用 `method="post"`、`action=path` 及名为 `_workbench_form` 的隐藏字段提交该 token。校验通过后，`submit` 收到移除 token 的 `URLSearchParams`，并返回用于重定向到同一页面的 `URLSearchParams`。主体验证来源、页面凭据和请求体大小，插件验证输入并执行保存。外网插件页继续使用只读视图，此时 `formAction` 为空。
 
 插件页面在桌面和手机使用同一个地址。页面声明视口，筛选和菜单支持触摸操作，宽表格使用自己的横向滚动区。开发和发布时按[桌面与手机验收](agents/engineering.md#桌面与手机验收)检查受影响的流程。
 

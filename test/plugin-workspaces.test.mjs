@@ -21,6 +21,12 @@ test("configured plugin menus and child pages are local, with no configuration e
       return { title: "测试插件", pages: [
         { id: "home", title: "子工作台首页", render: () => "<h1>首页</h1>" },
         { id: "history", title: "记录", render: ({ searchParams }) => searchParams.get("date") + config.label },
+        { id: "edit", title: "编辑", render: ({ searchParams, formAction }) =>
+            (searchParams.get("saved") || "") + ":" + (formAction?.token || ""),
+          submit({ form }) {
+            if (form.has("_workbench_form")) throw new Error("Unexpected credential");
+            return new URLSearchParams({ saved: form.get("body") });
+          } },
       ] };
     }
   `, "utf8");
@@ -35,11 +41,23 @@ test("configured plugin menus and child pages are local, with no configuration e
   assert.match(await (await fetch(base)).text(), /工作台首页/u);
   const menu = await (await fetch(base + "/api/workbench/plugins")).json();
   assert.deepEqual(menu, { plugins: [{ id: "example", title: "测试插件",
-    pages: [{ id: "home", title: "子工作台首页" }, { id: "history", title: "记录" }] }] });
+    pages: [{ id: "home", title: "子工作台首页" }, { id: "history", title: "记录" }, { id: "edit", title: "编辑" }] }] });
   assert.match(await (await fetch(base + "/plugins/example/history")).text(), /plugin-frame/u);
   const body = await fetch(base + "/api/plugins/example/pages/history?date=2026-12-02");
   assert.equal(await body.text(), "2026-12-02合成数据");
   assert.match(body.headers.get("content-security-policy"), /frame-ancestors 'self'/u);
   assert.equal((await fetch(base + "/plugins/example/unknown")).status, 404);
   assert.equal((await fetch(base + "/api/workbench/plugins", { headers: { "X-Forwarded-For": "127.0.0.1" } })).status, 403);
+  const edit = base + "/api/plugins/example/pages/edit";
+  const rendered = await fetch(edit);
+  const token = (await rendered.text()).slice(1);
+  assert.match(token, /^\d{13}\.[a-f0-9]{64}$/u);
+  const submit = (formToken, origin = "null") => fetch(edit, { method: "POST", redirect: "manual",
+    headers: { Origin: origin, "Sec-Fetch-Site": "cross-site" },
+    body: new URLSearchParams({ _workbench_form: formToken, body: "合成表单" }) });
+  assert.equal((await submit("invalid")).status, 403);
+  assert.equal((await submit(token, "https://outside.example")).status, 403);
+  const result = await submit(token);
+  assert.equal(result.status, 303);
+  assert.match(await (await fetch(new URL(result.headers.get("location"), base))).text(), /^合成表单:/u);
 });

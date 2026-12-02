@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { renderVideoNote } from "../video-notes/render.mjs";
 import { renderReadingLibrary } from "./reading-library.mjs";
-import { pluginNavigation } from "./plugin-workspaces.mjs";
+import { pluginForms, pluginNavigation } from "./plugin-workspaces.mjs";
 import { renderTimedTranscript } from "./timed-transcript.mjs";
 import { receiveVideo } from "./video-upload.mjs";
 import { createWechatConversationViewer } from "./wechat/activity.mjs";
@@ -131,6 +131,7 @@ export function workspaceAccess(lanInterfaces = []) {
 export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBytes, readingLinks, readingOnly = false, remoteWorkspace, pluginWorkspaces = [],
   wechatConversation = createWechatConversationViewer(dataDirectory) }) {
   const canOpenWorkspace = workspaceAccess(lanInterfaces);
+  const forms = pluginForms();
   const server = createServer({ requestTimeout: 0 }, async (req, res) => {
     res.setHeader("Referrer-Policy", "no-referrer");
     res.setHeader("X-Content-Type-Options", "nosniff");
@@ -212,7 +213,8 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
         const [file, type] = assets.get(url.pathname);
         return response(res, 200, type, await readFile(file, "utf8"));
       }
-      if (mutation && !fromWorkspace) {
+      const formTarget = !remoteWorkspace && req.method === "POST" && pluginFrameRoute.exec(pathname);
+      if (mutation && !fromWorkspace && !(formTarget && req.headers.origin === "null")) {
         throw error(403, "请在工作台页面发起此请求。");
       }
       if (req.method === "GET" && pathname === "/api/workbench/plugins") {
@@ -223,14 +225,31 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
       const frame = readFrame ? [remoteFrame[0], remoteFrame[2], remoteFrame[3]] :
         req.method === "GET" && pluginFrameRoute.exec(pathname);
       const plugin = req.method === "GET" && pluginRoute.exec(pathname);
-      if (frame || plugin) {
-        const [, encoded, pageId] = frame || plugin;
+      if (frame || plugin || formTarget) {
+        const [, encoded, pageId] = frame || plugin || formTarget;
         const workspace = pluginWorkspaces.find(item => encodeURIComponent(item.id) === encoded);
         if (!workspace) throw error(404, "找不到这个插件。");
         const page = workspace.pages.find(item => item.id === pageId);
         if (pageId && !page) throw error(404, "找不到这个插件页面。");
+        if (formTarget) {
+          if (!page.submit) throw error(404, "这个插件页面没有表单。");
+          if (req.headers["content-type"]?.split(";", 1)[0] !== "application/x-www-form-urlencoded") {
+            throw error(415, "请使用插件页面提交表单。");
+          }
+          const form = new URLSearchParams(await textBody(req, 64_000));
+          if (!forms.verify(req.headers.host, pathname, form.get("_workbench_form"))) {
+            throw error(403, "表单已失效，请刷新页面后重试。");
+          }
+          form.delete("_workbench_form");
+          const next = await page.submit({ form });
+          if (!(next instanceof URLSearchParams)) throw error(500, "插件未返回有效的页面参数。");
+          const search = next.toString();
+          res.writeHead(303, { Location: pathname + (search ? "?" + search : "") });
+          return res.end();
+        }
         if (!frame) return response(res, 200, "text/html", await readFile(pluginShell, "utf8"));
-        const html = await page.render({ searchParams: url.searchParams, workspacePath: workspace.path });
+        const formAction = !remoteWorkspace && page.submit ? forms.issue(req.headers.host, pathname) : undefined;
+        const html = await page.render({ searchParams: url.searchParams, workspacePath: workspace.path, formAction });
         if (typeof html !== "string") throw error(500, "插件页面无法显示。");
         res.setHeader("Referrer-Policy", "no-referrer");
         res.setHeader("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'self'; sandbox allow-forms allow-top-navigation-by-user-activation");

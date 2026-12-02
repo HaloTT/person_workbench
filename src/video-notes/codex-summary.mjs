@@ -42,6 +42,11 @@ function* transcriptChunks(transcript) {
   if (rows.length) yield rows;
 }
 
+export function restrictedCodexEnvironment() {
+  const allowed = /^(?:path|pathext|systemroot|windir|comspec|programfiles(?:\(x86\))?|programdata|userprofile|home|appdata|localappdata|tmp|temp|tmpdir|lang|lc_all|codex_home)$/i;
+  return Object.fromEntries(Object.entries(process.env).filter(([key]) => allowed.test(key)));
+}
+
 export async function runCodex(prompt, outputSchema, signal, { disableExtraTools = false, environment, onWebSearch } = {}) {
   signal?.throwIfAborted();
   const directory = await mkdtemp(join(tmpdir(), "workbench-summary-"));
