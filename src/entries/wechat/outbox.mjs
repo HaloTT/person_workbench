@@ -1,9 +1,8 @@
-import { createHash } from "node:crypto";
 import { join } from "node:path";
+import { wechatReceiverDatabaseName } from "./activity.mjs";
 
-export function wechatReceiverDatabasePath(directory, { bot, owner }) {
-  const key = createHash("sha256").update(JSON.stringify([bot, owner])).digest("hex");
-  return join(directory, `receiver-${key}.sqlite`);
+export function wechatReceiverDatabasePath(directory, account) {
+  return join(directory, wechatReceiverDatabaseName(account));
 }
 
 export function pluginNoticeKey(pluginId, id) {

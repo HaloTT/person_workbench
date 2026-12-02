@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { mkdtemp, readFile, rm, rmdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createInterface } from "node:readline";
 import { exactPhrases } from "./transcript-emphasis.mjs";
 
 const text = { type: "string" };
@@ -41,7 +42,7 @@ function* transcriptChunks(transcript) {
   if (rows.length) yield rows;
 }
 
-export async function runCodex(prompt, outputSchema, signal, { disableExtraTools = false, environment } = {}) {
+export async function runCodex(prompt, outputSchema, signal, { disableExtraTools = false, environment, onWebSearch } = {}) {
   signal?.throwIfAborted();
   const directory = await mkdtemp(join(tmpdir(), "workbench-summary-"));
   const schema = join(directory, "schema.json");
@@ -54,16 +55,23 @@ export async function runCodex(prompt, outputSchema, signal, { disableExtraTools
     const args = [
       "-a", "never", "exec", "--ephemeral", "--skip-git-repo-check", "--ignore-user-config", "--ignore-rules",
       "--disable", "shell_tool", "--disable", "hooks", "--disable", "multi_agent", "--disable", "multi_agent_v2",
-      ...(disableExtraTools ? ["unified_exec", "apps", "plugins", "computer_use", "browser_use", "view_image",
+      ...(disableExtraTools || onWebSearch ? ["unified_exec", "apps", "plugins", "computer_use", "browser_use", "view_image",
         "image_generation", "goals", "sleep_tool", "tool_suggest", "skill_search"].flatMap(name => ["--disable", name]) : []),
-      "-c", "mcp_servers={}", "-c", 'web_search="disabled"', "--sandbox", "read-only",
-      "--output-schema", schema, "-o", output, "-"
+      "-c", "mcp_servers={}", "-c", onWebSearch ? 'web_search="live"' : 'web_search="disabled"', "--sandbox", "read-only",
+      ...(onWebSearch ? ["--json"] : []), "--output-schema", schema, "-o", output, "-"
     ];
     const child = spawn(process.env.WORKBENCH_CODEX || "codex", args, {
-      cwd: directory, env: environment, stdio: ["pipe", "ignore", "ignore"], windowsHide: true, signal: runSignal
+      cwd: directory, env: environment, stdio: ["pipe", onWebSearch ? "pipe" : "ignore", "ignore"], windowsHide: true, signal: runSignal
     });
     let failure;
     child.on("error", (error) => { failure = error; });
+    if (onWebSearch) {
+      createInterface({ input: child.stdout }).on("line", (line) => {
+        let event;
+        try { event = JSON.parse(line); } catch { return; }
+        if (event?.type === "item.completed" && event.item?.type === "web_search") onWebSearch(event.item);
+      });
+    }
     child.stdin.on("error", () => {});
     child.stdin.end(prompt, "utf8");
     const code = await new Promise((resolve) => child.once("close", resolve));

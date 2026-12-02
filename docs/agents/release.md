@@ -1,0 +1,23 @@
+# 工作台本机发布
+
+运行分支为 `codex/run`，固定运行工作树为原仓库下的 `.workbench/worktrees/workbench-run`。网页服务和微信收件器都从运行工作树启动，沿用原仓库的 `.workbench` 数据目录及其中的 `local.env`。工作台使用 8787 端口并保留局域网访问。微信绑定、会话、笔记及发布日志保存在共享数据目录。
+
+金融插件是独立 Git 仓库，其本机运行分支也为 `codex/run`，运行工作树为 `.workbench/worktrees/finance-run`。发布金融功能时，先测试并快进插件运行分支，让共享数据目录的 `plugins.json` 指向对应运行工作树，再走主体发布流程。用户体验使用 8787 的正式入口。开发期间使用的临时预览进程应在完成验收后停止。
+
+1. 从 `codex/run` 开始开发，提交本次要上线的改动。若开发分支与运行分支已经分叉，在干净的开发或发布工作树中先合入 `codex/run`，解决冲突并检查准备发布的提交。
+2. 在发布候选工作树中准备锁定的依赖。核对已提交的变更范围，并等正在处理的投递、助手任务和回复发送结束。
+3. 执行下面的发布命令。它会测试候选版本、快进 `codex/run`，在依赖清单变更时按锁文件安装，然后启动并验证网页与微信收件器。若启动失败，检查命令报告的回退结果和 `.workbench/runtime` 中的日志。
+4. 发布完成后确认命令成功退出，记录运行提交、网页健康检查和微信收件器状态。改动涉及手机端交互时，报告手机实测结果或说明待验场景。
+
+从候选工作树运行以下 PowerShell 命令。
+
+```powershell
+$source = git rev-parse --show-toplevel
+$repository = Split-Path -Parent (git rev-parse --path-format=absolute --git-common-dir)
+$data = Join-Path $repository '.workbench'
+$run = Join-Path $data 'worktrees/workbench-run'
+$node = (Get-Command node.exe).Source
+& (Join-Path $run 'scripts/workbench-release.ps1') -SourceWorktree $source -RunWorktree $run -DataDirectory $data -NodePath $node
+```
+
+首次迁移先为运行工作树安装依赖，并从候选工作树调用发布脚本。若旧网页和收件器已在运行，追加 `-PreviousWebProcessId` 和 `-PreviousWechatProcessId`，填写现场核对的两项旧进程编号。后续发布会读取保存在共享数据目录的运行进程记录。

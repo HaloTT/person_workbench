@@ -14,10 +14,69 @@
   <header class="masthead">
     <div class="bar">
       <a class="brand" href="/"><span class="brand-mark" aria-hidden="true"></span>个人工作台</a>
-      <nav class="page-nav" aria-label="页内导航"><a class="nav-link" href="#goals">我的目标</a><a class="nav-link" href="#history">最近任务 <span aria-hidden="true">↓</span></a></nav>
+      <nav class="page-nav" aria-label="页内导航">
+        <a class="nav-link" href="#goals">我的目标</a><a class="nav-link" href="#history">最近任务 <span aria-hidden="true">↓</span></a>
+        <button id="wechat-bell" class="wechat-bell" type="button" aria-label="微信会话" aria-haspopup="dialog" aria-controls="wechat-panel" aria-expanded="false" title="微信会话">
+          <span class="bell-symbol" aria-hidden="true"></span><span id="wechat-unread" class="unread-count" aria-hidden="true" hidden></span>
+        </button>
+      </nav>
       <button class="rail-toggle" type="button" aria-expanded="false" aria-controls="workspace-nav">菜单</button>
     </div>
   </header>
+  <dialog id="wechat-panel" class="wechat-panel" aria-labelledby="wechat-title">
+    <header id="wechat-head" class="wechat-head">
+      <button id="wechat-settings-toggle" class="wechat-settings-toggle" type="button" aria-label="微信助手设置" aria-controls="wechat-settings" aria-expanded="false" title="微信助手设置"><span aria-hidden="true">⚙︎</span></button>
+      <h2 id="wechat-title">微信会话</h2>
+      <button id="wechat-close" class="wechat-close" type="button" aria-label="关闭微信会话" autofocus>×</button>
+    </header>
+    <section id="wechat-settings" class="wechat-settings" aria-labelledby="wechat-settings-title" hidden>
+      <div class="wechat-settings-heading">
+        <h3 id="wechat-settings-title">微信助手能力</h3>
+        <p>更改会自动保存，对新发给微信助手的消息生效。</p>
+      </div>
+      <fieldset id="wechat-capability-list" class="wechat-capability-list" aria-labelledby="wechat-settings-title" disabled>
+        <label class="wechat-capability" for="wechat-conversation">
+          <span><strong id="wechat-conversation-label">日常对话与文字处理</strong><small id="wechat-conversation-description">聊天、起草、改写、翻译和整理文字。</small></span>
+          <input id="wechat-conversation" name="conversation" type="checkbox" role="switch" aria-labelledby="wechat-conversation-label" aria-describedby="wechat-conversation-description">
+        </label>
+        <label class="wechat-capability" for="wechat-conversation-history">
+          <span><strong id="wechat-conversation-history-label">近期对话记忆</strong><small id="wechat-conversation-history-description">在新消息中参考最近几轮微信对话。</small></span>
+          <input id="wechat-conversation-history" name="conversationHistory" type="checkbox" role="switch" aria-labelledby="wechat-conversation-history-label" aria-describedby="wechat-conversation-history-description">
+        </label>
+        <label class="wechat-capability" for="wechat-web-search">
+          <span><strong id="wechat-web-search-label">联网搜索</strong><small id="wechat-web-search-description">查询公开网页上的最新信息，并附上来源。</small></span>
+          <input id="wechat-web-search" name="webSearch" type="checkbox" role="switch" aria-labelledby="wechat-web-search-label" aria-describedby="wechat-web-search-description">
+        </label>
+        <label class="wechat-capability" for="wechat-video-submission">
+          <span><strong id="wechat-video-submission-label">微信视频投递</strong><small id="wechat-video-submission-description">接收抖音分享链接、录屏和视频文件。</small></span>
+          <input id="wechat-video-submission" name="videoSubmission" type="checkbox" role="switch" aria-labelledby="wechat-video-submission-label" aria-describedby="wechat-video-submission-description">
+        </label>
+        <label class="wechat-capability" for="wechat-video-lookup">
+          <span><strong id="wechat-video-lookup-label">视频笔记与结果查询</strong><small id="wechat-video-lookup-description">查投递进度、笔记摘要和片段时间码，或重新领取附件。</small></span>
+          <input id="wechat-video-lookup" name="videoLookup" type="checkbox" role="switch" aria-labelledby="wechat-video-lookup-label" aria-describedby="wechat-video-lookup-description">
+        </label>
+        <label class="wechat-capability" for="wechat-goal-lookup">
+          <span><strong id="wechat-goal-lookup-label">工作台目标查询</strong><small id="wechat-goal-lookup-description">查看正在关注的目标和已确认的计划。</small></span>
+          <input id="wechat-goal-lookup" name="goalLookup" type="checkbox" role="switch" aria-labelledby="wechat-goal-lookup-label" aria-describedby="wechat-goal-lookup-description">
+        </label>
+        <label class="wechat-capability" for="wechat-assistant-status">
+          <span><strong id="wechat-assistant-status-label">助手任务进度</strong><small id="wechat-assistant-status-description">查询已经提交的助手任务状态和结果。</small></span>
+          <input id="wechat-assistant-status" name="assistantStatus" type="checkbox" role="switch" aria-labelledby="wechat-assistant-status-label" aria-describedby="wechat-assistant-status-description">
+        </label>
+        <label class="wechat-capability" for="wechat-development">
+          <span><strong id="wechat-development-label">开发任务</strong><small id="wechat-development-description">接受明确委托，在隔离的本地源码副本生成开发草案。</small></span>
+          <input id="wechat-development" name="development" type="checkbox" role="switch" aria-labelledby="wechat-development-label" aria-describedby="wechat-development-description">
+        </label>
+      </fieldset>
+      <p id="wechat-settings-status" class="wechat-settings-status" role="status" hidden></p>
+      <button id="wechat-settings-retry" class="text-btn" type="button" hidden>重新读取设置</button>
+    </section>
+    <div id="wechat-scroll" class="wechat-scroll">
+      <p id="wechat-notice" class="wechat-notice" role="status">正在读取会话…</p>
+      <button id="wechat-retry" class="text-btn" type="button" hidden>重新读取</button>
+      <ol id="wechat-entries" class="wechat-entries" aria-label="微信消息和回复"></ol>
+    </div>
+  </dialog>
   <div class="workspace-shell">
     <aside class="workspace-rail" id="workspace-nav">
       <nav aria-label="工作台导航">
