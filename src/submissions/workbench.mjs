@@ -180,6 +180,19 @@ export function createWorkbench({ store, dataDirectory, extractShareUrl, resolve
     return taskView(store.saveNote(taskId, note, token));
   }
 
+  function readArchivedNote(taskId) {
+    if (typeof taskId !== "string" || !taskId.trim()) throw new Error("读取视频笔记需要任务 ID。");
+    const task = store.findById(taskId);
+    if (task?.status !== "complete" || !task.note) return null;
+    const { title, summary, source, highlights = [] } = task.note;
+    return {
+      taskId: task.id, title, summary, sourceUrl: source?.url ?? null,
+      highlights: highlights.map(({ title, start, end }) => ({
+        title, startSeconds: start, endSeconds: end,
+      })),
+    };
+  }
+
   async function listTasks() {
     return Promise.all(store.listRecent().map((task) => taskView(task)));
   }
@@ -250,7 +263,7 @@ export function createWorkbench({ store, dataDirectory, extractShareUrl, resolve
     store.close();
   }
 
-  return { submitVideo, submitUpload, getVideoTask, saveVideoNote, listTasks, retryTask, summarizeTask,
+  return { submitVideo, submitUpload, getVideoTask, saveVideoNote, readArchivedNote, listTasks, retryTask, summarizeTask,
     getTranscript, getUpload, listGoals: store.goals.list, saveGoal: store.goals.save,
     getGoalInterview: goalInterviews?.get, advanceGoalInterview: goalInterviews?.advance, close };
 }

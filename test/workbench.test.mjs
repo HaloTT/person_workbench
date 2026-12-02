@@ -163,6 +163,8 @@ test("redelivering a completed note replaces a stale direct playback URL without
     await workbench.close();
     await rm(root, { recursive: true, force: true });
   });
+  assert.equal(workbench.readArchivedNote("missing-task"), null);
+  assert.equal(workbench.readArchivedNote(task.id), null);
   const note = await workbench.saveVideoNote(task.id, { summary: "保留的摘要。",
     highlights: [{ start: 1, end: 4, title: "条件", summary: "确认适用范围。" }]
   });
@@ -172,8 +174,15 @@ test("redelivering a completed note replaces a stale direct playback URL without
   const fresh = "https://example.test/video.mp4?signed=renewed";
   playback = { ...source, mediaUrl: fresh };
   const archived = await readFile(note.note_path, "utf8");
-  await workbench.getVideoTask(task.id);
+  await unlink(note.note_path);
+  assert.deepEqual(workbench.readArchivedNote(task.id), {
+    taskId: task.id, title: source.title, summary: "保留的摘要。", sourceUrl: original,
+    highlights: [{ title: "条件", startSeconds: 1, endSeconds: 4 }],
+  });
+  await assert.rejects(readFile(note.note_path), { code: "ENOENT" });
   assert.equal(resolves, 1);
+  await workbench.getVideoTask(task.id);
+  assert.equal(resolves, 2);
   await workbench.getVideoTask(task.id, undefined, { refreshPlayback: true });
   const renewed = await readFile(note.reading_path, "utf8");
   assert.ok(renewed.includes(fresh));
@@ -186,7 +195,7 @@ test("redelivering a completed note replaces a stale direct playback URL without
   assert.match(unavailable, /保留的摘要/);
   assert.ok(unavailable.includes(original));
   assert.ok(!unavailable.includes(fresh));
-  assert.equal(resolves, 3);
+  assert.equal(resolves, 4);
 });
 
 test("a live transcription can renew its lease and a stopped worker can be replaced", (t) => {

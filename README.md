@@ -40,6 +40,8 @@ pnpm wechat run
 
 需要手机网页连播或播放较大录屏时，在 `.workbench/local.env` 配置 `WORKBENCH_WECHAT_PUBLIC_BASE_URL=https://notes.example.com`，把该 HTTPS 站点的 `/results/` 转发到本机正在运行的工作台网页服务。微信会在附件之外发出单条笔记的限时阅读链接，有效期为三天。打开网页时工作台会重新取抖音播放地址。公网入口仅转发 `/results/`。手机能否访问取决于实际部署的 HTTPS 站点。
 
+需要通过本机插件读取指定笔记或向绑定的本人会话发送提醒时，见[本机插件接入](docs/plugins.md)。
+
 ## Codex 本地投递
 
 在 Codex 里粘贴公开抖音分享文案，要求用 `person_workbench` 生成视频笔记。工作台识别原作、获取时间稿，Codex 根据时间稿整理内容，工作台将结果保存为 JSON 和可跳播的本地 HTML。同一原作的不同分享链接共用一个任务和笔记。

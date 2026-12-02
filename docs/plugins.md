@@ -1,0 +1,36 @@
+# 本机插件接入
+
+微信接收器加载插件后，可以为插件提供已归档视频笔记读取和微信通知。网页工作台使用同一份配置显示已安装的插件，并加载插件提供的子页面。配置在进程启动时读取，请使用你信任的本机模块。
+
+## 启用插件
+
+在本机的 `.workbench/plugins.json` 写入插件列表。每个插件使用一个稳定、唯一的 `id`。模块路径可以是绝对路径，也可以相对于配置文件。
+
+```json
+{
+  "plugins": [
+    {
+      "id": "example-notice",
+      "module": "../examples/local-notice-plugin.mjs",
+      "config": {}
+    }
+  ]
+}
+```
+
+在工作台根目录设置 `WORKBENCH_PLUGINS_FILE=.workbench/plugins.json` 到本机 `.workbench/local.env`，再运行 `pnpm wechat run`。这份示例启动后会在本人会话产生一条带「插件合成示例」标记的提醒。首次成功发送后，重复启动会沿用同一个出队记录。运行 `pnpm web` 查看网页菜单。未设置路径时，网页会读取工作台数据目录内的 `plugins.json`。空插件数组也可以独立启动主体。
+
+## 插件模块
+
+本机 ES 模块导出 `start({config, signal, notify, readArchivedNote})`。可在其中安排定时任务，并返回可选的清理函数。退出或停用时，主体先触发 `signal`，再等待清理完成。请让启动尽快返回，并让后台请求和等待响应 `signal`。
+
+- `await notify({id, text})` 接收非空的事件 ID 和文本。成功返回 `{id, status}`，`queued` 表示新增入队，`duplicate` 表示同一插件的事件已存在。重复提交保留首次正文；提交失败时可用原 ID 重试。发送和重试由微信接收器异步执行，未取得本人会话时继续保留待发记录。
+- `await readArchivedNote(taskId)` 读取现有存档里的任务，返回 `{taskId, title, summary, sourceUrl, highlights}`。每个片段有 `title`、`startSeconds` 和 `endSeconds`，没有原作链接时 `sourceUrl` 为 `null`。找不到任务或任务尚未归档时返回 `null`。
+
+### 网页菜单与子页面
+
+插件可以额外导出 `createWebWorkspace({ config, dataDirectory })`，返回 `{ title, pages }`。标题是一级菜单名称。子页面按声明的顺序排列，点击一级菜单会打开第一个子页面。
+
+每个页面声明 `{ id, title, render }`。页面 ID 只用小写英文字母、数字和连接号。调用 `render({ searchParams, workspacePath })` 返回单文件 HTML，可异步。日期等筛选参数通过 `URLSearchParams` 读取。插件可使用 GET 表单以及指向 `workspacePath` 下其他页面的链接。页面在受限框架里显示，可使用内联 CSS，站点结构、导航与访问限制由主体管理。历史数据和业务查询由插件负责。没有提供子页面的已安装插件仍出现在菜单中。
+
+网页加载可选的页面接口。微信接收器继续调用原有的 `start` 接口。可运行的合成示例见 [local-notice-plugin.mjs](../examples/local-notice-plugin.mjs)。

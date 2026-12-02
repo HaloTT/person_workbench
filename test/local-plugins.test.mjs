@@ -1,0 +1,155 @@
+import assert from "node:assert/strict";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { startConfiguredPlugins } from "../src/entries/local-plugins.mjs";
+import { pluginNoticeKey, wechatReceiverDatabasePath } from "../src/entries/wechat/outbox.mjs";
+import { createReceiver, runReceiver } from "../src/entries/wechat/receiver.mjs";
+
+test("no plugin configuration requires no plugin lifecycle", async () => {
+  assert.equal(await startConfiguredPlugins({}), undefined);
+});
+
+test("a local plugin stops cleanly and its notices survive restart, deduplicate, and retry", async t => {
+  const directory = await mkdtemp(join(tmpdir(), "workbench-plugin-test-"));
+  const account = { bot: "synthetic-bot", owner: "synthetic-owner" };
+  const databasePath = wechatReceiverDatabasePath(directory, account);
+  const file = join(directory, "plugins.json");
+  const attempts = [];
+  const transport = {
+    async send(text, context, clientId) {
+      attempts.push({ text, context, clientId });
+      if (attempts.length === 1) throw new Error("synthetic network error");
+    },
+  };
+  let db;
+  let stop;
+  t.after(async () => {
+    await stop?.();
+    db?.close();
+    await rm(directory, { recursive: true, force: true });
+  });
+  function openReceiver() {
+    db = new DatabaseSync(databasePath);
+    return createReceiver({ db, account, workbench: {}, transport, dataDirectory: directory });
+  }
+
+  await writeFile(join(directory, "fixture.mjs"), [
+    'import { writeFile } from "node:fs/promises";',
+    'export async function start({ config, notify, readArchivedNote, signal }) {',
+    '  const note = await readArchivedNote(config.taskId);',
+    '  const first = await notify({ id: "edition-001", text: note.summary });',
+    '  if (first.status !== "queued") throw new Error("expected a new notice");',
+    '  const duplicate = await notify({ id: "edition-001", text: "另一份正文" });',
+    '  if (duplicate.status !== "duplicate") throw new Error("expected a duplicate");',
+    '  return async () => {',
+    '    if (!signal.aborted) throw new Error("expected stop signal before cleanup");',
+    '    await writeFile(new URL("./stopped.txt", import.meta.url), "stopped", { flag: "wx" });',
+    '  };',
+    '}',
+  ].join("\n"), "utf8");
+  await writeFile(file, JSON.stringify({
+    plugins: [{ id: "fixture", module: "./fixture.mjs", config: { taskId: "synthetic-note" } }],
+  }), "utf8");
+
+  let receiver = openReceiver();
+  stop = await startConfiguredPlugins({
+    file,
+    notify: receiver.notify,
+    async readArchivedNote(id) {
+      assert.equal(id, "synthetic-note");
+      return { title: "示例笔记", summary: "合成早报摘要。" };
+    },
+  });
+  assert.equal(await receiver.deliverOne(), false);
+  await stop();
+  assert.equal(await readFile(join(directory, "stopped.txt"), "utf8"), "stopped");
+  db.close();
+  receiver = openReceiver();
+  assert.deepEqual(receiver.notify("fixture", { id: "edition-001", text: "不改写首次内容" }),
+    { id: "edition-001", status: "duplicate" });
+  assert.equal(db.prepare("SELECT count(*) AS total FROM outbox").get().total, 1);
+  receiver.accept({ msgs: [{
+    message_id: "intro", from_user_id: account.owner, to_user_id: account.bot,
+    message_type: 1, context_token: "synthetic-context",
+    item_list: [{ type: 1, text_item: { text: "你好" } }],
+  }] });
+  const key = pluginNoticeKey("fixture", "edition-001");
+  const state = db.prepare("SELECT state, attempts FROM outbox WHERE id=?");
+  assert.equal(await receiver.deliverOne(), true);
+  assert.equal(state.get(key).state, "pending");
+  assert.equal(state.get(key).attempts, 1);
+  db.prepare("UPDATE outbox SET next_try=0 WHERE id=?").run(key);
+  assert.equal(await receiver.deliverOne(), true);
+  assert.equal(state.get(key).state, "sent");
+  assert.deepEqual(attempts[0], attempts[1]);
+  assert.equal(attempts[1].text, "合成早报摘要。");
+  assert.equal(attempts[1].context, "synthetic-context");
+  assert.equal(await receiver.deliverOne(), false);
+});
+
+test("the WeChat receiver loads the documented plugin and sends its notice through the bound transport", async t => {
+  const directory = await mkdtemp(join(tmpdir(), "workbench-plugin-receiver-test-"));
+  const account = {
+    bot: "synthetic-bot", owner: "synthetic-owner",
+    origin: "https://ilinkai.weixin.qq.com", token: "synthetic",
+  };
+  const file = join(directory, "plugins.json");
+  const dbPath = wechatReceiverDatabasePath(directory, account);
+  const controller = new AbortController();
+  const env = {
+    WORKBENCH_PLUGINS_FILE: file, WORKBENCH_DATA_DIR: directory, WORKBENCH_WECHAT_PUBLIC_BASE_URL: "",
+  };
+  const previous = Object.fromEntries(Object.keys(env).map(key => [key, process.env[key]]));
+  Object.assign(process.env, env);
+  t.after(async () => {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    await rm(directory, { recursive: true, force: true });
+  });
+
+  const seed = new DatabaseSync(dbPath);
+  try {
+    seed.exec(`CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+      INSERT INTO meta VALUES('context','synthetic-context');`);
+  } finally {
+    seed.close();
+  }
+  await writeFile(file, JSON.stringify({ plugins: [{
+    id: "example-notice", module: fileURLToPath(new URL("../examples/local-notice-plugin.mjs", import.meta.url)),
+  }] }), "utf8");
+
+  const messages = [];
+  t.mock.method(globalThis, "fetch", async (address, request) => {
+    const url = new URL(address);
+    assert.equal(url.origin, account.origin);
+    if (url.pathname === "/ilink/bot/getupdates") return Response.json({ msgs: [] });
+    assert.equal(url.pathname, "/ilink/bot/sendmessage");
+    messages.push(JSON.parse(request.body).msg);
+    setImmediate(() => controller.abort());
+    return Response.json({ ret: 0 });
+  });
+  const watchdog = setTimeout(() => controller.abort(), 4000);
+  try {
+    await runReceiver({ account, directory, dataDirectory: directory, signal: controller.signal })
+      .catch(error => { if (error.name !== "AbortError") throw error; });
+  } finally {
+    clearTimeout(watchdog);
+  }
+  assert.equal(messages.length, 1);
+  assert.equal(messages[0].to_user_id, account.owner);
+  assert.equal(messages[0].context_token, "synthetic-context");
+  assert.match(messages[0].item_list[0].text_item.text, /插件合成示例/);
+  const sent = new DatabaseSync(dbPath, { readOnly: true });
+  try {
+    assert.equal(sent.prepare("SELECT state FROM outbox WHERE id=?")
+      .get(pluginNoticeKey("example-notice", "synthetic-example")).state, "sent");
+  } finally {
+    sent.close();
+  }
+});

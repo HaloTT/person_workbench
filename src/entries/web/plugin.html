@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="referrer" content="no-referrer">
+  <title>个人工作台</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script type="module" src="/navigation.js"></script>
+</head>
+<body>
+  <header class="masthead">
+    <div class="bar">
+      <a class="brand" href="/"><span class="brand-mark" aria-hidden="true"></span>个人工作台</a>
+      <button class="rail-toggle" type="button" aria-expanded="false" aria-controls="workspace-nav">菜单</button>
+    </div>
+  </header>
+  <div class="workspace-shell">
+    <aside class="workspace-rail" id="workspace-nav">
+      <nav aria-label="工作台导航">
+        <a class="rail-link" href="/"><span class="rail-icon" aria-hidden="true">⌂</span>工作台首页</a>
+        <div id="plugin-menus"></div>
+      </nav>
+    </aside>
+    <main class="plugin-workspace">
+      <p id="plugin-status" role="status">正在读取插件页面…</p>
+      <iframe id="plugin-frame" class="plugin-frame" title="插件页面" sandbox="allow-forms allow-top-navigation-by-user-activation" hidden></iframe>
+    </main>
+  </div>
+</body>
+</html>

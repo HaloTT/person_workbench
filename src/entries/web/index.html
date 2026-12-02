@@ -7,15 +7,24 @@
   <meta name="referrer" content="no-referrer">
   <title>视频工作台 · 个人工作台</title>
   <link rel="stylesheet" href="/styles.css">
+  <script type="module" src="/navigation.js"></script>
   <script src="/app.js" defer></script>
 </head>
 <body>
   <header class="masthead">
     <div class="bar">
-      <a class="brand" href="#top"><span class="brand-mark" aria-hidden="true"></span>个人工作台</a>
+      <a class="brand" href="/"><span class="brand-mark" aria-hidden="true"></span>个人工作台</a>
       <nav class="page-nav" aria-label="页内导航"><a class="nav-link" href="#goals">我的目标</a><a class="nav-link" href="#history">最近任务 <span aria-hidden="true">↓</span></a></nav>
+      <button class="rail-toggle" type="button" aria-expanded="false" aria-controls="workspace-nav">菜单</button>
     </div>
   </header>
+  <div class="workspace-shell">
+    <aside class="workspace-rail" id="workspace-nav">
+      <nav aria-label="工作台导航">
+        <a class="rail-link" href="/" aria-current="page"><span class="rail-icon" aria-hidden="true">⌂</span>工作台首页</a>
+        <div id="plugin-menus"></div>
+      </nav>
+    </aside>
   <main id="top">
     <div class="intro">
       <h1>视频工作台</h1>
@@ -92,5 +101,6 @@
       <ul class="tasks" id="tasks" aria-label="投递任务"></ul>
     </section>
   </main>
+  </div>
 </body>
 </html>

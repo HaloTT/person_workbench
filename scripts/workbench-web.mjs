@@ -1,4 +1,7 @@
 import { parseArgs } from "node:util";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import { loadPluginWorkspaces } from "../src/entries/plugin-workspaces.mjs";
 import { createWebServer, listLanInterfaces } from "../src/entries/web-server.mjs";
 import { createReadingLinks, loadReadingLinkSecret } from "../src/entries/reading-links.mjs";
 import { openLocalWorkbench } from "../src/local-workbench.mjs";
@@ -13,7 +16,13 @@ const resultBase = process.env.WORKBENCH_WECHAT_PUBLIC_BASE_URL;
 const readingLinks = resultBase && createReadingLinks({
   secret: await loadReadingLinkSecret(dataDirectory), baseUrl: resultBase
 });
-const server = createWebServer({ workbench, dataDirectory, lanInterfaces, readingLinks });
+const localPlugins = join(dataDirectory, "plugins.json");
+const pluginsFile = process.env.WORKBENCH_PLUGINS_FILE || (existsSync(localPlugins) ? localPlugins : undefined);
+const pluginWorkspaces = await loadPluginWorkspaces({ file: pluginsFile, dataDirectory }).catch(error => {
+  console.error(error.message);
+  return [];
+});
+const server = createWebServer({ workbench, dataDirectory, lanInterfaces, readingLinks, pluginWorkspaces });
 server.once("error", async (error) => {
   console.error(error.code === "EADDRINUSE" ? `工作台端口 ${port} 已被使用。` : error.message);
   process.exitCode = 1;

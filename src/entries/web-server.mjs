@@ -6,12 +6,14 @@ import { networkInterfaces } from "node:os";
 import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { renderVideoNote } from "../video-notes/render.mjs";
+import { pluginNavigation } from "./plugin-workspaces.mjs";
 import { renderTimedTranscript } from "./timed-transcript.mjs";
 import { receiveVideo } from "./video-upload.mjs";
 
 const assets = new Map([
   ["/", [new URL("./web/index.html", import.meta.url), "text/html"]],
   ["/styles.css", [new URL("./web/styles.css", import.meta.url), "text/css"]],
+  ["/navigation.js", [new URL("./web/navigation.js", import.meta.url), "text/javascript"]],
   ["/app.js", [new URL("./web/app.js", import.meta.url), "text/javascript"]]
 ]);
 const uuid = "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}";
@@ -20,6 +22,9 @@ const goalPath = new RegExp(`^/api/goals/(${uuid})(/interview)?$`, "i");
 const readingPath = new RegExp(`^/(notes|transcripts)/(${uuid})/$`, "i");
 const mediaPath = /^\/uploads\/([0-9a-f]{64})$/;
 const resultPath = new RegExp(`^/results/(${uuid})/(video)?$`);
+const pluginRoute = /^\/plugins\/([^/]+)(?:\/([a-z0-9-]+))?\/?$/u;
+const pluginFrameRoute = /^\/api\/plugins\/([^/]+)\/pages\/([a-z0-9-]+)$/u;
+const pluginShell = new URL("./web/plugin.html", import.meta.url);
 
 function response(res, code, type, body) {
   res.writeHead(code, { "Content-Type": type + "; charset=utf-8" });
@@ -112,7 +117,7 @@ export function workspaceAccess(lanInterfaces = []) {
   };
 }
 
-export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBytes, readingLinks }) {
+export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBytes, readingLinks, pluginWorkspaces = [] }) {
   const canOpenWorkspace = workspaceAccess(lanInterfaces);
   const server = createServer({ requestTimeout: 0 }, async (req, res) => {
     res.setHeader("Referrer-Policy", "no-referrer");
@@ -146,6 +151,23 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
         throw error(403, "请在工作台页面发起此请求。");
       }
       const pathname = url.pathname;
+      if (req.method === "GET" && pathname === "/api/workbench/plugins") {
+        return json(res, { plugins: pluginNavigation(pluginWorkspaces) });
+      }
+      const frame = req.method === "GET" && pluginFrameRoute.exec(pathname);
+      const plugin = req.method === "GET" && pluginRoute.exec(pathname);
+      if (frame || plugin) {
+        const [, encoded, pageId] = frame || plugin;
+        const workspace = pluginWorkspaces.find(item => encodeURIComponent(item.id) === encoded);
+        if (!workspace) throw error(404, "找不到这个插件。");
+        const page = workspace.pages.find(item => item.id === pageId);
+        if (pageId && !page) throw error(404, "找不到这个插件页面。");
+        if (!frame) return response(res, 200, "text/html", await readFile(pluginShell, "utf8"));
+        const html = await page.render({ searchParams: url.searchParams, workspacePath: workspace.path });
+        if (typeof html !== "string") throw error(500, "插件页面无法显示。");
+        res.setHeader("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'self'; sandbox allow-forms allow-top-navigation-by-user-activation");
+        return response(res, 200, "text/html", html);
+      }
       if (pathname === "/api/goals") {
         if (req.method === "GET") return json(res, { goals: await workbench.listGoals() });
         if (req.method === "POST") return json(res, { goal: await workbench.saveGoal(await jsonBody(req)) }, 201);

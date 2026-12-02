@@ -3,6 +3,7 @@
 /.workbench/
 /.codex/config.toml
 /node_modules/
+/plugins/finance/
 /.edgeone/
 /.wrangler/
 .env*

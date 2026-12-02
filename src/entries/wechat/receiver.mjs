@@ -4,8 +4,10 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as sleep } from "node:timers/promises";
 import { extractShareUrl } from "../../submissions/douyin.mjs";
+import { startConfiguredPlugins } from "../local-plugins.mjs";
 import { instructions, interpretWechatMessage } from "./conversation.mjs";
 import { createIlink } from "./ilink.mjs";
+import { createWechatOutbox, wechatReceiverDatabasePath } from "./outbox.mjs";
 import { buildResultAttachment } from "./result-attachment.mjs";
 import { assistantRequest, runAssistantTask } from "./assistant.mjs";
 
@@ -39,16 +41,13 @@ function actions(message) {
 
 export function createReceiver({ db, account, workbench, transport, dataDirectory, urlFor,
   readResult = buildResultAttachment, generate, runAssistant = runAssistantTask }) {
+  const { enqueue: queue, notify } = createWechatOutbox(db);
   db.exec(`PRAGMA secure_delete=ON;
     CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS inbox(
       ticket INTEGER PRIMARY KEY, message_key TEXT UNIQUE NOT NULL, kind TEXT NOT NULL,
       payload TEXT, state TEXT NOT NULL DEFAULT 'new', task TEXT, result TEXT, next_check INTEGER NOT NULL DEFAULT 0,
       summary_started INTEGER NOT NULL DEFAULT 0
-    );
-    CREATE TABLE IF NOT EXISTS outbox(
-      id TEXT PRIMARY KEY, body TEXT NOT NULL, note_id TEXT, state TEXT NOT NULL DEFAULT 'pending',
-      attempts INTEGER NOT NULL DEFAULT 0, next_try INTEGER NOT NULL DEFAULT 0
     );`);
   if (!db.prepare("PRAGMA table_info(inbox)").all().some(column => column.name === "summary_started")) {
     db.exec("ALTER TABLE inbox ADD COLUMN summary_started INTEGER NOT NULL DEFAULT 0");
@@ -56,8 +55,6 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
   const recovering = new Set(db.prepare("SELECT task FROM inbox WHERE state='tracking' AND task IS NOT NULL").all().map(row => row.task));
   const getMeta = key => db.prepare("SELECT value FROM meta WHERE key=?").get(key)?.value ?? "";
   const setMeta = (key, value) => db.prepare("INSERT OR REPLACE INTO meta VALUES(?,?)").run(key, value);
-  const queue = (id, body, noteId = null) =>
-    db.prepare("INSERT OR IGNORE INTO outbox(id,body,note_id) VALUES(?,?,?)").run(id, body, noteId);
   function transaction(fn) {
     db.exec("BEGIN IMMEDIATE");
     try { const result = fn(); db.exec("COMMIT"); return result; }
@@ -253,7 +250,7 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
     }
     return true;
   }
-  return { accept, processOne, deliverOne, cursor: () => getMeta("cursor") };
+  return { accept, processOne, deliverOne, notify, cursor: () => getMeta("cursor") };
 }
 
 export async function runReceiver({ account, directory, dataDirectory, signal }) {
@@ -266,17 +263,22 @@ export async function runReceiver({ account, directory, dataDirectory, signal })
       secret: await loadReadingLinkSecret(dataDirectory), baseUrl: process.env.WORKBENCH_WECHAT_PUBLIC_BASE_URL,
     }));
   }
-  const accountKey = createHash("sha256").update(JSON.stringify([account.bot, account.owner])).digest("hex");
-  const dbPath = join(directory, "receiver-" + accountKey + ".sqlite");
+  const dbPath = wechatReceiverDatabasePath(directory, account);
   const db = new DatabaseSync(dbPath);
-  const { workbench } = openLocalWorkbench({ summarize: summarizeWithCodex });
   const controller = new AbortController();
   const stop = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
   const loops = [];
+  let workbench;
+  let stopPlugins;
   try {
+    ({ workbench } = openLocalWorkbench({ summarize: summarizeWithCodex }));
     await chmod(dbPath, 0o600);
     const transport = createIlink(account);
     const receiver = createReceiver({ db, account, workbench, transport, dataDirectory, urlFor });
+    stopPlugins = await startConfiguredPlugins({
+      file: process.env.WORKBENCH_PLUGINS_FILE, signal: stop,
+      notify: receiver.notify, readArchivedNote: workbench.readArchivedNote,
+    });
     async function poll() {
       let delay = 1000;
       while (!stop.aborted) {
@@ -308,7 +310,11 @@ export async function runReceiver({ account, directory, dataDirectory, signal })
   } finally {
     controller.abort();
     await Promise.allSettled(loops);
-    await workbench.close();
-    db.close();
+    try {
+      await stopPlugins?.();
+    } finally {
+      try { await workbench?.close(); }
+      finally { db.close(); }
+    }
   }
 }

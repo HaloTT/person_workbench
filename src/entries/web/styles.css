@@ -130,3 +130,32 @@ progress::-webkit-progress-value { background: var(--green); }
 @media (max-width: 26rem) {
   .bar, main { padding-inline: max(1rem, env(safe-area-inset-left)) max(1rem, env(safe-area-inset-right)); }
 }
+
+.workspace-shell { max-width: 94rem; margin: 0 auto; display: grid; grid-template-columns: 13.25rem minmax(0, 1fr); }
+.workspace-shell > main { width: 100%; min-width: 0; }
+.workspace-rail { padding: 1.4rem .9rem; border-inline-end: 1px solid var(--line); }
+.workspace-rail nav { position: sticky; top: 1rem; }
+.rail-link, .rail-sublink { display: flex; align-items: center; padding: .6rem .7rem; border-radius: 8px; color: var(--ink); text-decoration: none; }
+.rail-link { gap: .55rem; min-height: 2.7rem; font-size: .93rem; font-weight: 670; }
+.rail-icon { display: inline-flex; justify-content: center; width: 1.2rem; color: var(--green); font-size: 1.05rem; }
+.rail-group { margin-top: .38rem; }
+.rail-submenu { margin: .16rem 0 .3rem 1.27rem; padding-inline-start: .32rem; border-inline-start: 1px solid var(--line); }
+.rail-sublink { min-height: 2.4rem; font-size: .87rem; color: var(--muted); }
+.rail-link:hover, .rail-sublink:hover, .rail-link.is-active { background: #eaf0e8; color: var(--green); }
+.rail-link[aria-current="page"], .rail-sublink[aria-current="page"] { background: #e0ebdf; color: #164a35; font-weight: 760; }
+.rail-toggle { display: none; padding: .45rem .75rem; border: 1px solid var(--line); border-radius: 7px; background: #fff; color: var(--green); }
+.plugin-workspace { max-width: none; padding: 0; }
+.plugin-workspace > p { padding: 2rem; color: var(--muted); }
+.plugin-frame { display: block; width: 100%; height: calc(100dvh - 4.2rem); border: 0; }
+@media (max-width: 55rem) {
+  .workspace-shell { display: block; }
+  .rail-toggle { display: inline-block; }
+  .workspace-rail { display: none; border-inline-end: 0; border-bottom: 1px solid var(--line); padding: .65rem 1rem; }
+  .workspace-rail.is-open { display: block; }
+  .workspace-rail nav { position: static; }
+  .bar { gap: .65rem; }
+  .plugin-frame { height: calc(100dvh - 3.6rem); }
+}
+@media (max-width: 34rem) {
+  .masthead .page-nav { display: none; }
+}
