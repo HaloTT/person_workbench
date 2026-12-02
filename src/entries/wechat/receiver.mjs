@@ -244,11 +244,11 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
         finish(row, "当前未开启外网工作台登录。", null, false);
       } else {
         try {
-          const code = remoteWorkspace.issueCode();
+          const { url, code } = remoteWorkspace.issueSignIn();
           transaction(() => {
             db.prepare("UPDATE inbox SET state='done',payload=NULL,result=? WHERE ticket=?")
               .run("已生成一次性工作台登录码。", row.ticket);
-            queue("workspace-code:" + row.ticket, `工作台登录码：${code}\n10 分钟内有效，只能使用一次。请把数字填入登录页。\n${remoteWorkspace.origin}/`);
+            queue("workspace-code:" + row.ticket, `点开即登录个人工作台（10 分钟内有效，仅限一次）\n${url}\n如果打不开，备用登录码：${code}`);
           });
         } catch {
           finish(row, "暂时无法生成工作台登录码，请稍后重试。", null, false);

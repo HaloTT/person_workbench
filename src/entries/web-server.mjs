@@ -30,6 +30,7 @@ const pluginFrameRoute = /^\/api\/plugins\/([^/]+)\/pages\/([a-z0-9-]+)$/u;
 const remoteFrameRoute = /^\/plugin-frame\/([a-f0-9]{64})\/plugins\/([^/]+)\/pages\/([a-z0-9-]+)$/u;
 const pluginShell = new URL("./web/plugin.html", import.meta.url);
 const signInPage = new URL("./web/sign-in.html", import.meta.url);
+const signInScript = new URL("./web/sign-in.js", import.meta.url);
 
 function response(res, code, type, body) {
   res.writeHead(code, { "Content-Type": type + "; charset=utf-8" });
@@ -176,22 +177,25 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
         const signedIn = remoteWorkspace.hasSession(req);
         const loggingIn = pathname === "/session/login" && req.method === "POST";
         if (mutation && !fromWorkspace) throw error(403, "请在工作台页面发起此请求。");
-        if (loggingIn || (!signedIn && pathname === "/" && req.method === "GET")) {
+        if (pathname === "/session/sign-in.js" && req.method === "GET") {
+          return response(res, 200, "text/javascript", await readFile(signInScript, "utf8"));
+        }
+        if (loggingIn || (req.method === "GET" && (pathname === "/session/open" || (!signedIn && pathname === "/")))) {
           let feedback = "";
           if (loggingIn) {
             if (req.headers["content-type"]?.split(";", 1)[0] !== "application/x-www-form-urlencoded") {
               throw error(415, "请使用登录页面提交验证码。");
             }
             const input = new URLSearchParams(await textBody(req, 128));
-            const session = remoteWorkspace.redeemCode(input.get("code"));
+            const session = input.size === 1 ? remoteWorkspace.redeemSignIn({ code: input.get("code"), ticket: input.get("ticket") }) : undefined;
             if (session) {
               res.writeHead(303, { Location: "/", "Set-Cookie": session });
               return res.end();
             }
-            feedback = '<p role="alert">登录码错误、已使用或已过期。请在微信助手里重新发送「工作台登录」。</p>';
+            feedback = '<p role="alert">这次登录未完成。请在微信助手里重新发送「工作台登录」。</p>';
           }
           res.setHeader("Referrer-Policy", "same-origin");
-          res.setHeader("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
+          res.setHeader("Content-Security-Policy", "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
           const html = (await readFile(signInPage, "utf8")).replace("<!-- SIGN_IN_ERROR -->", feedback);
           return response(res, feedback ? 401 : 200, "text/html", html);
         }

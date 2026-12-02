@@ -1,7 +1,8 @@
-import { createHash, randomBytes, randomInt } from "node:crypto";
+import { createHash, createHmac, randomBytes, randomInt, timingSafeEqual } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { loadReadingLinkSecret } from "./reading-links.mjs";
 import { validateAccount } from "./wechat/ilink.mjs";
 
 const codeLifetime = 10 * 60_000;
@@ -18,8 +19,10 @@ function sessionToken(req) {
   return match?.[1];
 }
 
-export function openRemoteWorkspace({ file, account, origin, now = Date.now }) {
+export function openRemoteWorkspace({ file, account, origin, signInKey, now = Date.now }) {
   const scope = digest(account.bot, account.owner, origin);
+  const signTicket = ({ salt, digest: codeDigest, expires }) => createHmac("sha256", signInKey)
+    .update(JSON.stringify(["workspace-sign-in-v1", scope, salt, codeDigest, expires])).digest("hex");
   const db = new DatabaseSync(file);
   db.exec(`PRAGMA busy_timeout=5000; PRAGMA secure_delete=ON;
     CREATE TABLE IF NOT EXISTS sign_in_codes (
@@ -37,29 +40,36 @@ export function openRemoteWorkspace({ file, account, origin, now = Date.now }) {
   const revoke = db.prepare("DELETE FROM browser_sessions WHERE digest=? AND scope=?");
   const prune = db.prepare("DELETE FROM browser_sessions WHERE expires<=?");
 
-  function issueCode() {
+  function issueSignIn() {
     const code = String(randomInt(100_000_000)).padStart(8, "0");
     const salt = randomBytes(16).toString("hex");
+    const record = { salt, digest: digest(scope, salt, code), expires: now() + codeLifetime };
     db.prepare("INSERT OR REPLACE INTO sign_in_codes VALUES(?,?,?,?,0)")
-      .run(scope, salt, digest(scope, salt, code), now() + codeLifetime);
-    return code;
+      .run(scope, salt, record.digest, record.expires);
+    const url = new URL("/session/open", origin);
+    url.hash = "login=" + signTicket(record);
+    return { code, url: url.href };
   }
 
-  function redeemCode(code) {
+  function redeemSignIn({ code, ticket }) {
+    const withCode = /^\d{8}$/.test(code ?? "");
+    const withTicket = /^[a-f0-9]{64}$/.test(ticket ?? "");
+    if (withCode === withTicket) return;
     db.exec("BEGIN IMMEDIATE");
     try {
       const time = now();
       const record = pending.get(scope);
       let token;
       if (record) {
-        if (record.expires <= time || record.attempts >= 7) {
+        if (record.expires <= time) {
           discard.run(scope);
-        } else if (/^\d{8}$/.test(code) && record.digest === digest(scope, record.salt, code)) {
+        } else if (withTicket ? timingSafeEqual(Buffer.from(ticket, "hex"), Buffer.from(signTicket(record), "hex")) :
+          record.attempts < 7 && record.digest === digest(scope, record.salt, code)) {
           discard.run(scope);
           prune.run(time);
           token = randomBytes(32).toString("hex");
           grant.run(digest(token), scope, time + sessionLifetime, digest(digest("plugin-frame", token)));
-        } else {
+        } else if (withCode && record.attempts < 7) {
           failedAttempt.run(scope);
         }
       }
@@ -86,7 +96,7 @@ export function openRemoteWorkspace({ file, account, origin, now = Date.now }) {
   function frameKey(req) { return digest("plugin-frame", sessionToken(req)); }
   function canReadFrame(key) { return Boolean(checkFrame.get(digest(key), scope, now())); }
 
-  return { origin, issueCode, redeemCode, hasSession, logout, frameKey, canReadFrame, close: () => db.close() };
+  return { origin, issueSignIn, redeemSignIn, hasSession, logout, frameKey, canReadFrame, close: () => db.close() };
 }
 
 export async function configureRemoteWorkspace(dataDirectory, account) {
@@ -97,5 +107,6 @@ export async function configureRemoteWorkspace(dataDirectory, account) {
   }
   const directory = join(dataDirectory, "wechat");
   const bound = account ?? validateAccount(JSON.parse(await readFile(join(directory, "account.json"), "utf8")));
-  return openRemoteWorkspace({ file: join(directory, "remote-workspace.sqlite"), account: bound, origin: base.origin });
+  const signInKey = Buffer.from(await loadReadingLinkSecret(dataDirectory), "hex");
+  return openRemoteWorkspace({ file: join(directory, "remote-workspace.sqlite"), account: bound, origin: base.origin, signInKey });
 }

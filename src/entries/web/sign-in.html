@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#f5f6f1">
   <title>登录个人工作台</title>
+  <script src="/session/sign-in.js" defer></script>
   <style>
     :root { font: 1rem/1.55 system-ui, sans-serif; background: #f5f6f1; color: #182b22; }
     * { box-sizing: border-box; }
@@ -24,8 +25,9 @@
   <main>
     <form method="post" action="/session/login">
       <h1>登录个人工作台</h1>
-      <p>在你和微信助手的私聊发送「<strong>工作台登录</strong>」，把收到的 8 位登录码填在这里。</p>
-      <label for="code">微信登录码</label>
+      <p>在微信助手私聊发送「<strong>工作台登录</strong>」，点开回复里的登录链接。</p>
+      <p id="automatic-sign-in" role="status" hidden></p>
+      <label for="code">备用登录码</label>
       <input id="code" name="code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="8" pattern="[0-9]{8}" required>
       <button type="submit">登录</button>
       <!-- SIGN_IN_ERROR -->

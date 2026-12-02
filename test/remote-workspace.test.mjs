@@ -13,13 +13,15 @@ import { createReceiver } from "../src/entries/wechat/receiver.mjs";
 const account = { bot: "bot", owner: "owner" };
 const origin = "https://workbench.example";
 const id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+const signInKey = Buffer.alloc(32, 3);
+const ticketFor = ({ url }) => new URL(url).hash.slice("#login=".length);
 
 test("complete external workspace requires a browser session and validates mutation origin", async () => {
   const directory = await mkdtemp(join(tmpdir(), "workbench-remote-"));
   const file = join(directory, "remote.sqlite");
   let time = 1000;
-  const remote = openRemoteWorkspace({ file, account, origin, now: () => time });
-  const issuer = openRemoteWorkspace({ file, account, origin, now: () => time });
+  const remote = openRemoteWorkspace({ file, account, origin, signInKey, now: () => time });
+  const issuer = openRemoteWorkspace({ file, account, origin, signInKey, now: () => time });
   const readingLinks = createReadingLinks({ secret: "7".repeat(64), baseUrl: origin, permanent: true });
   const workbench = { listReadingNotes: () => [], listTasks: () => [], saveGoal: value => value };
   const pluginWorkspaces = [{ id: "sample", path: "/plugins/sample", title: "测试", pages: [{
@@ -31,9 +33,10 @@ test("complete external workspace requires a browser session and validates mutat
     await once(server, "listening");
     const base = `http://127.0.0.1:${server.address().port}`;
     const request = (path, init) => fetch(base + path, { redirect: "manual", ...init });
-    const login = (code, headers = { Origin: origin }) => request("/session/login", {
-      method: "POST", headers, body: new URLSearchParams({ code }),
+    const exchange = (fields, headers = { Origin: origin }) => request("/session/login", {
+      method: "POST", headers, body: new URLSearchParams(fields),
     });
+    const login = (code, headers) => exchange({ code }, headers);
 
     assert.match(await (await request("/")).text(), /工作台登录/);
     const library = new URL(readingLinks.libraryUrl());
@@ -42,7 +45,7 @@ test("complete external workspace requires a browser session and validates mutat
     assert.equal((await request("/styles.css")).status, 401);
     assert.equal((await request("/plugins/anything")).status, 401);
 
-    let code = issuer.issueCode();
+    let code = issuer.issueSignIn().code;
     assert.equal((await login(code, { Origin: "https://evil.example" })).status, 403);
     assert.equal((await login(code, {})).status, 403);
     assert.equal((await login(code, { Origin: origin, "Sec-Fetch-Site": "cross-site" })).status, 403);
@@ -71,14 +74,27 @@ test("complete external workspace requires a browser session and validates mutat
     assert.equal((await request("/api/tasks", { headers: { Cookie: cookie } })).status, 401);
     assert.equal((await request(frame)).status, 401);
 
-    code = issuer.issueCode();
+    code = issuer.issueSignIn().code;
     time += 10 * 60_000;
     assert.equal((await login(code)).status, 401);
-    code = issuer.issueCode();
+    const limited = issuer.issueSignIn();
+    code = limited.code;
     const wrong = code === "12345678" ? "87654321" : "12345678";
     for (let attempt = 0; attempt < 7; attempt++) assert.equal((await login(wrong)).status, 401);
     assert.equal((await login(code)).status, 401);
-    const later = await login(issuer.issueCode());
+    assert.equal((await exchange({ ticket: ticketFor(limited) })).status, 303);
+    const superseded = issuer.issueSignIn();
+    const current = issuer.issueSignIn();
+    assert.equal((await exchange({ ticket: ticketFor(superseded) })).status, 401);
+    assert.match(await (await request("/session/open")).text(), /\/session\/sign-in\.js/);
+    assert.equal((await request("/api/tasks")).status, 401);
+    const ticket = ticketFor(current);
+    assert.match(ticket, /^[a-f0-9]{64}$/);
+    assert.equal((await exchange({ ticket }, { Origin: "https://evil.example" })).status, 403);
+    const later = await exchange({ ticket });
+    assert.equal(later.status, 303);
+    assert.equal((await exchange({ ticket })).status, 401);
+    assert.equal((await login(current.code)).status, 401);
     const laterCookie = later.headers.get("set-cookie").split(";", 1)[0];
     time += 30 * 24 * 60 * 60_000;
     assert.equal((await request("/api/tasks", { headers: { Cookie: laterCookie } })).status, 401);
@@ -96,7 +112,10 @@ test("only a direct message from the bound owner issues a code and delivery scru
   let issued = 0;
   const receiver = createReceiver({
     db, account, workbench: {}, transport: { send: async text => messages.push(text) },
-    remoteWorkspace: { origin, issueCode: () => { issued++; return "12345678"; } },
+    remoteWorkspace: { issueSignIn: () => {
+      issued++;
+      return { url: origin + "/session/open#login=" + "2".repeat(64), code: "12345678" };
+    } },
   });
   const message = (message_id, from_user_id, extra = {}) => ({
     message_id, from_user_id, message_type: 1, to_user_id: account.bot, context_token: "test-context",
@@ -109,6 +128,7 @@ test("only a direct message from the bound owner issues a code and delivery scru
     assert.equal(await receiver.processOne(undefined, "control"), false);
     assert.equal(issued, 1);
     assert.equal(await receiver.deliverOne(), true);
+    assert.match(messages[0], /\/session\/open#login=2{64}/);
     assert.match(messages[0], /12345678/);
     assert.equal(db.prepare("SELECT body FROM outbox WHERE id LIKE 'workspace-code:%'").get().body, "");
     assert.equal(db.prepare("SELECT count(*) AS total FROM conversation_turns").get().total, 0);
