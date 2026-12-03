@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>工作台首页原型</title>
+  <link rel="icon" href="data:,">
+  <!-- prototype stylesheet -->
+</head>
+<body>
+  <a class="skip" href="#main">跳到任务区</a>
+  <div id="surface"></div>
+  <p class="sr-only" id="announcement" role="status" aria-live="polite"></p>
+
+  <dialog id="sheet" class="sheet" aria-labelledby="sheet-title">
+    <div class="sheet-head">
+      <h2 id="sheet-title"></h2>
+      <button class="icon-button" data-action="close-sheet" aria-label="关闭" autofocus>×</button>
+    </div>
+    <div id="sheet-content" class="sheet-content"></div>
+  </dialog>
+
+  <dialog id="composer" class="composer" aria-labelledby="composer-title">
+    <div class="sheet-head">
+      <h2 id="composer-title">新建投递</h2>
+      <button class="icon-button" data-action="close-composer" aria-label="关闭">×</button>
+    </div>
+    <form id="submission" class="composition">
+      <fieldset>
+        <legend>选择投递方式</legend>
+        <label class="mode"><input type="radio" name="kind" value="link" checked> 抖音链接</label>
+        <label class="mode"><input type="radio" name="kind" value="video"> 上传视频</label>
+      </fieldset>
+      <label id="link-field" class="input-field">分享链接或文案
+        <textarea name="source" maxlength="4096" rows="3" required placeholder="粘贴分享链接，也可以用下方样例"></textarea>
+      </label>
+      <label id="video-field" class="input-field" hidden>从设备选择视频
+        <input name="video" type="file" accept="video/*">
+      </label>
+      <p class="demo-help">交互原型 · 投递使用样例数据</p>
+      <div class="form-actions">
+        <button type="button" class="button secondary" data-action="example">填入样例</button>
+        <button type="submit" class="button primary">模拟投递</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div class="prototype-switch" role="group" aria-label="比较首页原型">
+    <button class="switch-arrow" data-action="cycle" aria-label="上一版" title="上一版（左方向键）">‹</button>
+    <div class="switch-label">
+      <span class="prototype-tag">原型</span>
+      <span id="variant-label"></span>
+      <button id="auto-theme" class="switch-auto" data-action="auto" aria-pressed="true"
+        title="北京时间 06:00–17:59 浅色，18:00–05:59 深色">自动</button>
+    </div>
+    <button class="switch-arrow" data-action="cycle" aria-label="下一版" title="下一版（右方向键）">›</button>
+  </div>
+  <!-- prototype script -->
+</body>
+</html>
