@@ -32,7 +32,7 @@ export async function readConfiguredPlugins(file) {
   return plugins.map(entry => ({ ...entry, url: pathToFileURL(resolve(dirname(file), entry.module)).href }));
 }
 
-export async function startConfiguredPlugins({ file, signal, notify, readArchivedNote, publishReadingPage }) {
+export async function startConfiguredPlugins({ file, signal, notify, readArchivedNote, publishReadingPage, registerWechatCommand }) {
   const plugins = await readConfiguredPlugins(file);
   if (!plugins.length) return;
 
@@ -58,6 +58,10 @@ export async function startConfiguredPlugins({ file, signal, notify, readArchive
           const cleanup = await start({
             config: entry.config ?? {},
             signal: lifecycle,
+            registerWechatCommand: registerWechatCommand && (command => {
+              lifecycle.throwIfAborted();
+              registerWechatCommand(entry.id, command, lifecycle);
+            }),
             async notify(notice) {
               lifecycle.throwIfAborted();
               return notify(entry.id, notice);

@@ -21,7 +21,7 @@ const decisions = { reply: "直接回复这条消息", answer: "依据已核对�
 const intakeCapability = { url: "videoSubmission", media: "videoSubmission", assistant: "development" };
 const settingsUnavailable = "暂时无法读取微信助手的能力设置。可以在工作台微信浮窗左上角查看设置。";
 
-function actions(message) {
+function actions(message, commands) {
   const result = [];
   const plainText = [];
   const items = Array.isArray(message.item_list) ? message.item_list : [];
@@ -53,7 +53,12 @@ function actions(message) {
     .some(item => item?.ref_msg || item?.quoted_item || item?.forward_msg);
   if (direct && text === "工作台登录") return [{ kind: "workspace-login", display: text }];
   const job = direct ? assistantRequest(text) : null;
-  return [job?.mode === "development" ? { ...job, display: text } : { kind: "conversation", text: text.slice(0, 6000), direct }];
+  if (job?.mode === "development") return [{ ...job, display: text }];
+  if (direct && text.length <= 6000) {
+    const pluginIds = [...commands].filter(([, command]) => command.match.test(text)).map(([id]) => id);
+    if (pluginIds.length) return [{ kind: "plugin-command", pluginIds, text, display: text }];
+  }
+  return [{ kind: "conversation", text: text.slice(0, 6000), direct }];
 }
 
 export function createReceiver({ db, account, workbench, transport, dataDirectory, urlFor, remoteWorkspace,
@@ -73,6 +78,14 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
     db.exec("ALTER TABLE inbox ADD COLUMN summary_started INTEGER NOT NULL DEFAULT 0");
   }
   const { record } = createWechatActivity(db);
+  const commands = new Map();
+  function registerWechatCommand(pluginId, { match, handle } = {}, lifecycle) {
+    if (!(match instanceof RegExp) || match.global || match.sticky || typeof handle !== "function" || commands.has(pluginId)) {
+      throw new Error("插件可注册一项微信指令，需要无 g、y 标记的正则和处理函数。");
+    }
+    commands.set(pluginId, { match, handle, lifecycle });
+    lifecycle.addEventListener("abort", () => commands.delete(pluginId), { once: true });
+  }
   const recovering = new Set(db.prepare("SELECT task FROM inbox WHERE state='tracking' AND task IS NOT NULL").all().map(row => row.task));
   const observed = new Map();
   function observeVideo(ticket, task) {
@@ -104,7 +117,7 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
             (message.to_user_id && message.to_user_id !== account.bot)) continue;
         const id = message.message_id ?? message.client_id ?? message.seq;
         if (!["string", "number"].includes(typeof id) || !String(id).length || String(id).length > 256) continue;
-        for (const [index, { display, ...action }] of actions(message).entries()) {
+        for (const [index, { display, ...action }] of actions(message, commands).entries()) {
           const key = JSON.stringify([String(id), index]);
           const capability = intakeCapability[action.kind];
           const blocked = capability && !capabilities?.[capability];
@@ -160,6 +173,34 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
   // Work may have modified the repository before an interruption. Never replay that task automatically.
   for (const row of db.prepare("SELECT ticket FROM inbox WHERE kind='assistant' AND state='assistant_running'").all()) {
     finish(row, `助手任务 #${row.ticket} 因本机服务重启而中断。如果是开发任务，请先查看仓库中的已有改动。`, null, false);
+  }
+
+  // A plugin binds writes to the stable message id and returns the same receipt on replay.
+  db.exec("UPDATE inbox SET state='new' WHERE kind='plugin-command' AND state='plugin_running'");
+  async function processPluginCommand(row, signal) {
+    const { pluginIds, text } = JSON.parse(row.payload);
+    if (pluginIds.length !== 1) {
+      finish(row, "这条消息同时匹配多个插件（" + pluginIds.join("、") + "）。请把要办理的事项分别说清楚。");
+      return;
+    }
+    const [pluginId] = pluginIds;
+    const command = commands.get(pluginId);
+    if (!command) { finish(row, "处理这条消息的插件已停用。", null, false); return; }
+    const claimed = db.prepare("UPDATE inbox SET state='plugin_running' WHERE ticket=? AND state='new'").run(row.ticket);
+    if (!claimed.changes) return;
+    const id = createHash("sha256").update(JSON.stringify([account.bot, account.owner, pluginId, row.message_key])).digest("hex");
+    const stop = signal ? AbortSignal.any([signal, command.lifecycle]) : command.lifecycle;
+    let reply;
+    try {
+      record(row.ticket, "tool", "将本人指令交给插件", pluginId);
+      reply = await command.handle({ id, text, signal: stop });
+      if (typeof reply !== "string" || !reply.trim()) throw new Error("Empty plugin reply");
+    } catch (error) {
+      if (stop.aborted) throw error;
+      finish(row, "插件未能返回处理结果。请查看插件中的记录。", null, false);
+      return;
+    }
+    finish(row, reply.trim().slice(0, 3000));
   }
 
   function assistantStatus(request, before) {
@@ -236,9 +277,10 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
 
   async function processOne(signal, lane = "all") {
     const kinds = { control: "AND kind IN ('query','assistant-query','help','workspace-login')", video: "AND kind IN ('url','media')",
-      conversation: "AND kind='conversation'", assistant: "AND kind='assistant'" }[lane] || "";
+      conversation: "AND kind IN ('conversation','plugin-command')", assistant: "AND kind='assistant'" }[lane] || "";
     const row = db.prepare(`SELECT * FROM inbox WHERE (state='new' OR (state='tracking' AND next_check<=?)) ${kinds} ORDER BY next_check,ticket LIMIT 1`).get(Date.now());
     if (!row) return false;
+    if (row.kind === "plugin-command") { await processPluginCommand(row, signal); return true; }
     if (row.kind === "workspace-login") {
       if (!remoteWorkspace) {
         finish(row, "当前未开启外网工作台登录。", null, false);
@@ -395,16 +437,20 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
     return true;
   }
 
+  const nextDelivery = db.prepare(`SELECT id, body, note_id, result_ticket, state, attempts,
+      image IS NOT NULL AS has_image, CASE WHEN state='pending_image' THEN image END AS image
+    FROM outbox WHERE state IN ('pending','pending_image') AND next_try<=? ORDER BY rowid LIMIT 1`);
+
   async function deliverOne(signal) {
     const context = getMeta("context");
     if (!context) return false;
-    const row = db.prepare("SELECT * FROM outbox WHERE state='pending' AND next_try<=? ORDER BY rowid LIMIT 1").get(Date.now());
+    const row = nextDelivery.get(Date.now());
     if (!row) return false;
     const ticket = Number(/(?:^|:)(\d+)$/u.exec(row.id)?.[1]);
     const finalReply = row.id === `reply:${ticket}`;
     const loginCode = row.id.startsWith("workspace-code:");
     // Keep the original result delivery key so a retry after an upgrade also deduplicates.
-    const deliveryId = row.note_id ? "html:" + row.id : row.id;
+    const deliveryId = row.note_id ? "html:" + row.id : row.state === "pending_image" ? "image:" + row.id : row.id;
     const clientId = createHash("sha256").update(JSON.stringify([account.bot, account.owner, deliveryId])).digest("hex").slice(0, 32);
     try {
       let attachmentLink;
@@ -434,11 +480,17 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
             attachmentLink = text + "\n" + readingUrl;
           }
         }
+      } else if (row.state === "pending_image") {
+        await transport.sendImage({ bytes: row.image, context, clientId, signal });
       } else {
         await transport.send(row.body, context, clientId, signal);
+        if (row.has_image) {
+          db.prepare("UPDATE outbox SET state='pending_image', attempts=0, next_try=0 WHERE id=?").run(row.id);
+          return true;
+        }
       }
       transaction(() => {
-        db.prepare("UPDATE outbox SET state='sent',body=CASE WHEN ? THEN '' ELSE body END WHERE id=?").run(Number(loginCode), row.id);
+        db.prepare("UPDATE outbox SET state='sent',image=NULL,body=CASE WHEN ? THEN '' ELSE body END WHERE id=?").run(Number(loginCode), row.id);
         const label = loginCode ? "微信已确认发送工作台登录码" :
           linkedResult || row.id.startsWith("browser:") ? "微信已确认发送阅读链接" :
           row.note_id ? "微信已确认发送笔记附件" : finalReply ? "微信已确认发送回复" : receiptDeliveryLabel;
@@ -451,12 +503,12 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
       const paused = attempts >= 3 || error.apiCode !== undefined;
       record(ticket, "error", paused ? "微信发送未获确认，已暂停" : "微信发送未获确认，等待重试", `第 ${attempts} 次尝试。`);
       db.prepare("UPDATE outbox SET state=?,attempts=?,next_try=?,body=CASE WHEN ? THEN '' ELSE body END WHERE id=?")
-        .run(paused ? "undelivered" : "pending", attempts, Date.now() + 5000 * 2 ** attempts, Number(loginCode && paused), row.id);
+        .run(paused ? "undelivered" : row.state, attempts, Date.now() + 5000 * 2 ** attempts, Number(loginCode && paused), row.id);
       console.warn(paused ? "微信回复未获确认，可在该会话发“查结果”重新获取。" : "微信回复暂未获确认，稍后重试。");
     }
     return true;
   }
-  return { accept, processOne, deliverOne, notify, cursor: () => getMeta("cursor") };
+  return { accept, processOne, deliverOne, notify, registerWechatCommand, cursor: () => getMeta("cursor") };
 }
 
 export async function runReceiver({ account, directory, dataDirectory, signal }) {
@@ -481,7 +533,7 @@ export async function runReceiver({ account, directory, dataDirectory, signal })
     const receiver = createReceiver({ db, account, workbench, transport, dataDirectory, urlFor: readingLinks?.urlFor, remoteWorkspace });
     stopPlugins = await startConfiguredPlugins({
       file: process.env.WORKBENCH_PLUGINS_FILE, signal: stop,
-      notify: receiver.notify, readArchivedNote: workbench.readArchivedNote,
+      notify: receiver.notify, readArchivedNote: workbench.readArchivedNote, registerWechatCommand: receiver.registerWechatCommand,
       publishReadingPage: readingLinks && process.env.WORKBENCH_WECHAT_PUBLIC_PORT
         ? (pluginId, { id, html } = {}) => publishPluginReadingPage({ dataDirectory, readingLinks, pluginId, id, html })
         : undefined,

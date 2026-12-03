@@ -1,9 +1,18 @@
-export async function start({ config, notify, readArchivedNote, publishReadingPage, signal }) {
+import { readFile } from "node:fs/promises";
+
+export async function start({ config, notify, readArchivedNote, publishReadingPage, registerWechatCommand, signal }) {
+  registerWechatCommand?.({
+    match: /^查看合成示例状态[。？?]?$/u,
+    handle: () => "合成示例已启用。",
+  });
   if (config.readingPage && publishReadingPage) {
-    const id = "synthetic-reading-page";
+    const id = config.image ? "synthetic-reading-page-image" : "synthetic-reading-page";
     const url = await publishReadingPage({ id, html: '<!doctype html><meta charset="utf-8"><h1>插件合成阅读页</h1>' });
     signal.throwIfAborted();
-    await notify({ id, text: "【插件合成示例】\n" + url });
+    const image = config.image ? {
+      mimeType: "image/png", bytes: await readFile(new URL("./notice-chart.png", import.meta.url)),
+    } : undefined;
+    await notify({ id, text: "【插件合成示例】\n" + url, image });
     return;
   }
   const note = config.taskId ? await readArchivedNote(config.taskId) : null;

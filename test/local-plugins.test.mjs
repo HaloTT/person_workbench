@@ -179,3 +179,67 @@ test("the documented plugin publishes a signed page and the WeChat receiver send
   assert.match(page.headers.get("content-security-policy"), /default-src 'none'.*sandbox/u);
   assert.match(await page.text(), /<h1>插件合成阅读页<\/h1>/u);
 });
+
+test("the image example resumes after text confirmation and retries only the original image", async t => {
+  const directory = await mkdtemp(join(tmpdir(), "workbench-plugin-image-"));
+  const account = { bot: "test-bot", owner: "test-owner" };
+  const file = join(directory, "plugins.json");
+  const sqlite = wechatReceiverDatabasePath(directory, account);
+  const png = await readFile(new URL("../examples/notice-chart.png", import.meta.url));
+  const url = "https://reading.example/synthetic-chart";
+  const id = "synthetic-reading-page-image";
+  const key = pluginNoticeKey("example-notice", id);
+  const texts = [];
+  const images = [];
+  const transport = {
+    async send(text, context, clientId) { texts.push({ text, context, clientId }); },
+    async sendImage({ bytes, context, clientId }) {
+      images.push({ bytes: Buffer.from(bytes), context, clientId });
+      if (images.length === 1) throw new Error("synthetic upload error");
+    },
+  };
+  let db = new DatabaseSync(sqlite);
+  t.after(async () => { db.close(); await rm(directory, { recursive: true, force: true }); });
+  // Upgrade an existing text-only queue. The sent event still occupies its original ID.
+  db.exec(`CREATE TABLE outbox(id TEXT PRIMARY KEY, body TEXT NOT NULL, note_id TEXT, state TEXT NOT NULL DEFAULT 'pending',
+    attempts INTEGER NOT NULL DEFAULT 0, next_try INTEGER NOT NULL DEFAULT 0);
+    CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+    INSERT INTO meta VALUES('context','image-test-context');`);
+  db.prepare("INSERT INTO outbox(id,body,state) VALUES(?,?,'sent')").run(pluginNoticeKey("example-notice", "legacy"), "旧提醒");
+  const openReceiver = () => createReceiver({ db, account, transport, workbench: {}, dataDirectory: directory });
+  let receiver = openReceiver();
+  const image = { bytes: png, mimeType: "image/png" };
+  assert.equal(receiver.notify("example-notice", { id: "legacy", text: "新正文", image }).status, "duplicate");
+  for (const invalid of [null, { ...image, bytes: "chart.png" }, { ...image, bytes: Buffer.from("other") },
+    { ...image, mimeType: "image/jpeg" }]) {
+    assert.throws(() => receiver.notify("example-notice", { id, text: "invalid", image: invalid }), /PNG/);
+  }
+  await writeFile(file, JSON.stringify({ plugins: [{
+    id: "example-notice", module: fileURLToPath(new URL("../examples/local-notice-plugin.mjs", import.meta.url)),
+    config: { readingPage: true, image: true },
+  }] }));
+  const stop = await startConfiguredPlugins({ file, notify: receiver.notify, publishReadingPage: () => url });
+  await stop();
+  assert.equal(await receiver.deliverOne(), true);
+  assert.deepEqual(texts.map(x => x.text), ["【插件合成示例】\n" + url]);
+  assert.equal(images.length, 0);
+
+  db.close();
+  db = new DatabaseSync(sqlite);
+  receiver = openReceiver();
+  assert.equal(receiver.notify("example-notice", { id, text: "变更主体" }).status, "duplicate");
+  assert.equal(await receiver.deliverOne(), true);
+  assert.equal(await receiver.deliverOne(), false);
+  db.prepare("UPDATE outbox SET next_try=0 WHERE id=?").run(key);
+  assert.equal(await receiver.deliverOne(), true);
+  assert.equal(await receiver.deliverOne(), false);
+  assert.equal(texts.length, 1);
+  assert.equal(images.length, 2);
+  assert.deepEqual(images[1], images[0]);
+  assert.deepEqual(images[0].bytes, png);
+  assert.equal(images[0].context, texts[0].context);
+  assert.notEqual(images[0].clientId, texts[0].clientId);
+  const sent = db.prepare("SELECT state, image FROM outbox WHERE id=?").get(key);
+  assert.equal(sent.state, "sent");
+  assert.equal(sent.image, null);
+});

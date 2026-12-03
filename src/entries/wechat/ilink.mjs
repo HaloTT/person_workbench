@@ -124,13 +124,13 @@ export function createIlink(account, { fetcher = fetch } = {}) {
     message_type: 2, message_state: 2, item_list: [item],
   } }, signal, 64 * 1024);
 
-  async function sendFile({ bytes, filename, context, clientId, signal }) {
+  async function sendMedia({ bytes, filename, context, clientId, signal }, mediaType) {
     signal?.throwIfAborted();
     if (!(bytes instanceof Uint8Array) || !bytes.byteLength || bytes.byteLength > maxMediaBytes) {
       throw new Error("微信文件需要 1 字节至 100 MiB 的文件内容。");
     }
-    if (typeof filename !== "string" || !filename.trim() || Buffer.byteLength(filename) > 255 ||
-        /[<>:"/\\|?*\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/.test(filename) || /^\.+$/.test(filename)) {
+    if (mediaType === 3 && (typeof filename !== "string" || !filename.trim() || Buffer.byteLength(filename) > 255 ||
+        /[<>:"/\\|?*\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/.test(filename) || /^\.+$/.test(filename))) {
       throw new Error("微信附件需要有效的单个文件名。");
     }
     if (typeof context !== "string" || !context || context.length > 8192 ||
@@ -142,7 +142,7 @@ export function createIlink(account, { fetcher = fetch } = {}) {
     const cipher = createCipheriv("aes-128-ecb", key, null);
     const ciphertext = Buffer.concat([cipher.update(bytes), cipher.final()]);
     const ticket = await post("getuploadurl", {
-      filekey, media_type: 3, to_user_id: owner, rawsize,
+      filekey, media_type: mediaType, to_user_id: owner, rawsize,
       rawfilemd5: createHash("md5").update(bytes).digest("hex"), filesize: ciphertext.length,
       no_need_thumb: true, aeskey: key.toString("hex"),
     }, signal, 64 * 1024);
@@ -169,20 +169,22 @@ export function createIlink(account, { fetcher = fetch } = {}) {
     await response.body?.cancel().catch(() => {});
     if (response.status !== 200) throw new Error(`微信附件上传失败（HTTP ${response.status}）。`);
     if (!downloadParam || downloadParam.length > 16_384) throw new Error("微信附件缺少有效的上传回执。");
-    return sendItem({ type: 4, file_item: {
-      file_name: filename, len: String(rawsize),
-      media: {
-        encrypt_query_param: downloadParam,
-        // The wire field is base64 of the 32 ASCII hex characters, not base64 of the raw key.
-        aes_key: Buffer.from(key.toString("hex"), "ascii").toString("base64"), encrypt_type: 1,
-      },
-    } }, context, clientId, signal);
+    const media = {
+      encrypt_query_param: downloadParam,
+      // The wire field is base64 of the 32 ASCII hex characters, not base64 of the raw key.
+      aes_key: Buffer.from(key.toString("hex"), "ascii").toString("base64"), encrypt_type: 1,
+    };
+    const item = mediaType === 1
+      ? { type: 2, image_item: { media, mid_size: ciphertext.length } }
+      : { type: 4, file_item: { media, file_name: filename, len: String(rawsize) } };
+    return sendItem(item, context, clientId, signal);
   }
 
   return {
     updates: (cursor, signal) => post("getupdates", { get_updates_buf: cursor }, signal),
     send: (text, context, clientId, signal) => sendItem({ type: 1, text_item: { text } }, context, clientId, signal),
-    sendFile,
+    sendFile: attachment => sendMedia(attachment, 3),
+    sendImage: attachment => sendMedia(attachment, 1),
     download: (item, directory, signal) => downloadMedia(item, directory, { signal, fetcher }),
   };
 }

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { createDecipheriv, createHash } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { createIlink, maxMediaBytes } from "../src/entries/wechat/ilink.mjs";
 
@@ -96,4 +97,36 @@ test("sendFile accepts bytes and a filename only and never reads local paths", a
     { bytes: Buffer.allocUnsafe(maxMediaBytes + 1) }, { context: "" }, { clientId: "" }, { signal: AbortSignal.abort() },
   ]) await assert.rejects(transport.sendFile({ ...attachment, ...bad }));
   assert.equal(requests, 0);
+});
+
+test("a native IMAGE message points to the encrypted PNG with the ciphertext size", async () => {
+  const bytes = await readFile(new URL("../examples/notice-chart.png", import.meta.url));
+  let upload;
+  let ciphertext;
+  let message;
+  const fetcher = async (target, request) => {
+    switch (new URL(target).pathname) {
+      case "/ilink/bot/getuploadurl":
+        upload = JSON.parse(request.body);
+        return Response.json({ upload_param: "synthetic" });
+      case "/c2c/upload":
+        ciphertext = Buffer.from(request.body);
+        return new Response(null, { headers: { "x-encrypted-param": "png-receipt" } });
+      case "/ilink/bot/sendmessage":
+        message = JSON.parse(request.body).msg;
+        return Response.json({ ret: 0 });
+      default: throw new Error("unexpected endpoint");
+    }
+  };
+  await createIlink(account, { fetcher }).sendImage({ bytes, clientId: "chart", context: "context" });
+  assert.equal(upload.media_type, 1);
+  assert.equal(upload.to_user_id, account.owner);
+  assert.equal(upload.rawsize, bytes.length);
+  assert.equal(upload.no_need_thumb, true);
+  const media = { encrypt_query_param: "png-receipt", aes_key: Buffer.from(upload.aeskey, "ascii").toString("base64"), encrypt_type: 1 };
+  assert.deepEqual(message.item_list, [{ type: 2, image_item: { media, mid_size: ciphertext.length } }]);
+  assert.equal(message.context_token, "context");
+  assert.equal(message.client_id, "chart");
+  const decipher = createDecipheriv("aes-128-ecb", Buffer.from(upload.aeskey, "hex"), null);
+  assert.deepEqual(Buffer.concat([decipher.update(ciphertext), decipher.final()]), bytes);
 });

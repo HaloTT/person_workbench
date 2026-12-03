@@ -22,14 +22,27 @@
 
 ## 插件模块
 
-本机 ES 模块导出 `start({config, signal, notify, readArchivedNote, generateStructured, publishReadingPage})`。可在其中安排定时任务，并返回可选的清理函数。退出或停用时，主体先触发 `signal`，再等待清理完成。请让启动尽快返回，并让后台请求和等待响应 `signal`。
+本机 ES 模块导出 `start({config, signal, notify, readArchivedNote, generateStructured, publishReadingPage, registerWechatCommand})`。可在其中安排定时任务，并返回可选的清理函数。退出或停用时，主体先触发 `signal`，再等待清理完成。请让启动尽快返回，并让后台请求和等待响应 `signal`。
 
-- `await notify({id, text})` 接收非空的事件 ID 和文本。成功返回 `{id, status}`，`queued` 表示新增入队，`duplicate` 表示同一插件的事件已存在。重复提交保留首次正文；提交失败时可用原 ID 重试。发送和重试由微信接收器异步执行，未取得本人会话时继续保留待发记录。
+- `await notify({id, text, image?})` 接收非空的事件 ID 和正文。正文可包含完整的 HTTPS 链接。需要配图时传入 `image: {bytes, mimeType: "image/png"}`，其中 `bytes` 是最多 100 MiB 的 PNG 文件内容（`Uint8Array` 或 Node.js `Buffer`）。正文和图片一起入队。微信确认正文后，接收器再向本人会话发送一条可直接查看的图片消息。
+- 通知返回 `{id, status}`，其中 `queued` 表示已入队，`duplicate` 表示同一插件已使用过该 ID。重复提交保留首次的正文和配图。输入无效或入队失败会抛错，修正后可用原 ID 重试。未取得本人会话时，接收器保留待发内容。发送失败沿用微信接收器的重试机制，服务拒绝请求或同一步骤连续三次失败后暂停。图片重试及进程重启均从上次已确认的步骤继续。
 - `await readArchivedNote(taskId)` 读取现有存档里的任务，返回 `{taskId, title, summary, sourceUrl, highlights}`。每个片段有 `title`、`startSeconds` 和 `endSeconds`，没有原作链接时 `sourceUrl` 为 `null`。找不到任务或任务尚未归档时返回 `null`。
 - `await generateStructured({prompt, schema, signal})` 调用工作台配置的 Codex CLI，使用最长 32,000 字符的提示和 JSON Schema，返回解析后的 JSON。该调用限制工具、文件写入和网页搜索。插件负责筛选提示中的材料、校验结果、保存业务状态和决定重试时机。CLI 失败、超时或任一信号取消会抛出错误。
 - `await publishReadingPage({id, html})` 归档一份单文件 HTML，返回 HTTPS 签名链接字符串。填写最长 200 个字符的页面 ID 和最多 2 MiB 的 UTF-8 HTML。同一插件使用相同 ID 重试会保留第一次成功归档的正文。归档后可将链接交给 `notify`，发送及其重试由通知队列处理。无效输入或归档失败会抛出错误。
 
 只有配置 `WORKBENCH_WECHAT_PUBLIC_BASE_URL` 和 `WORKBENCH_WECHAT_PUBLIC_PORT` 的主体才提供 `publishReadingPage`。在合成示例的 `config` 中启用 `"readingPage": true` 可验证发布和通知。读取不需要工作台会话，持有完整链接即可查看对应页面。链接沿用工作台已有的有效期配置，默认三天。页面允许内联样式和用户点击跳转，浏览器禁用脚本、表单和外部资源加载。已有仅调用 `notify` 的插件沿用原接口。
+
+图片参数在包含图片通知扩展的 0.1.0 开发版中可用。原有 `notify({id, text})` 调用和升级前已入队的文字通知可继续使用。在合成示例同时设置 `"readingPage": true` 和 `"image": true`，即可用独立的示例 ID 验证带链接的正文与 PNG 图片。
+
+### 本人微信指令
+
+本版微信接收器提供 `registerWechatCommand({ match, handle })`。每个插件可在启动时注册一个处理函数。`match` 使用不带 `g`、`y` 的正则，可覆盖多种自然语句。无效或重复注册会抛出错误。支持旧版主体时用可选调用 `registerWechatCommand?.(...)`。原有插件可以继续只使用通知等服务。
+
+接收器只匹配绑定人私聊中单独发送的纯文本，去除首尾空白，最多 6,000 个 UTF-16 代码单元。包含引用、转发、附件、支持的视频链接，或已被主体识别为进度查询、工作台登录、显式开发指令的消息均沿既有流程处理。多个插件同时匹配时，主体回复请用户澄清。匹配唯一时，接收器调用 `await handle({ id, text, signal })`，传入当前消息的稳定 ID、原文和取消信号。插件负责从原文区分请求执行、讨论和否定，并校验、保存自己的业务数据。
+
+处理函数返回非空字符串。主体取去除首尾空白后的前 3,000 个 UTF-16 代码单元，作为这条微信的回执排队发送。插件可以直接返回补充参数或澄清问题。同一条微信重复到达会复用收件记录。接收器中断后可能用同一个 `id` 再次调用处理函数，涉及写入时应将该 ID、操作结果和回执一同持久化，重放时返回原回执。抛出错误时，主体记录失败并发送未取得结果的回执。插件停用时撤销注册。
+
+启用上面的合成示例后，在本人私聊发送“查看合成示例状态”，会收到“合成示例已启用。”。
 
 ### 网页菜单与子页面
 
