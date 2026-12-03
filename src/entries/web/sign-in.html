@@ -31,7 +31,7 @@
   <main>
     <form class="wb-glass" method="post" action="/session/login">
       <h1>登录个人工作台</h1>
-      <p>在微信助手私聊发送「<strong>工作台登录</strong>」，点开回复里的登录链接。</p>
+      <p id="sign-in-hint">在微信助手私聊发送「<strong>工作台登录</strong>」，点开回复里的登录链接。</p>
       <p id="automatic-sign-in" role="status" hidden></p>
       <label for="code">备用登录码</label>
       <input id="code" name="code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="8" pattern="[0-9]{8}" required>

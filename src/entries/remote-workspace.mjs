@@ -10,6 +10,8 @@ const linkLifetime = 24 * 60 * 60_000;
 const sessionLifetime = 30 * 24 * 60 * 60_000;
 const compactTicketPattern = /^[A-Za-z0-9_-]{21}[AQgw]$/;
 const reusableTicketPattern = /^([1-9]\d{0,14})\.([a-f0-9]{32})\.([a-f0-9]{64})$/;
+const permanentTicketPattern = /^[A-Za-z0-9_-]{43}$/;
+const permanentCodePattern = /^\d{6}$/;
 const cookieName = "__Host-workbench-session";
 const digest = (...parts) => createHash("sha256").update(JSON.stringify(parts)).digest("hex");
 
@@ -30,6 +32,8 @@ export function openRemoteWorkspace({ file, account, origin, signInKey, now = Da
     .update(JSON.stringify(["workspace-sign-in-v2", scope, expires, nonce])).digest("hex");
   const compactTicketDigest = ticket => createHmac("sha256", signInKey)
     .update(JSON.stringify(["workspace-sign-in-v3", scope, ticket])).digest("hex");
+  const permanentDigest = (ticket, code) => createHmac("sha256", signInKey)
+    .update(JSON.stringify(["workspace-permanent-sign-in", scope, ticket, code])).digest("hex");
   const sameSignature = (actual, expected) => timingSafeEqual(Buffer.from(actual, "hex"), Buffer.from(expected, "hex"));
   const db = new DatabaseSync(file);
   db.exec(`PRAGMA busy_timeout=5000; PRAGMA secure_delete=ON;
@@ -40,6 +44,10 @@ export function openRemoteWorkspace({ file, account, origin, signInKey, now = Da
       digest TEXT PRIMARY KEY, scope TEXT NOT NULL, expires INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS sign_in_links_expiry ON sign_in_links(expires);
+    CREATE TABLE IF NOT EXISTS permanent_sign_in (
+      scope TEXT PRIMARY KEY, ticket_digest TEXT NOT NULL, code_digest TEXT NOT NULL,
+      attempts INTEGER NOT NULL DEFAULT 0, locked_until INTEGER NOT NULL DEFAULT 0
+    );
     CREATE TABLE IF NOT EXISTS browser_sessions (
       digest TEXT PRIMARY KEY, scope TEXT NOT NULL, expires INTEGER NOT NULL, frame_digest TEXT NOT NULL UNIQUE
     );`);
@@ -48,6 +56,10 @@ export function openRemoteWorkspace({ file, account, origin, signInKey, now = Da
   const saveLink = db.prepare("INSERT INTO sign_in_links(digest,scope,expires) VALUES(?,?,?)");
   const checkLink = db.prepare("SELECT 1 FROM sign_in_links WHERE digest=? AND scope=? AND expires>?");
   const pruneLinks = db.prepare("DELETE FROM sign_in_links WHERE expires<=?");
+  const savePermanent = db.prepare("INSERT OR REPLACE INTO permanent_sign_in(scope,ticket_digest,code_digest) VALUES(?,?,?)");
+  const checkPermanent = db.prepare("SELECT code_digest,attempts,locked_until FROM permanent_sign_in WHERE scope=? AND ticket_digest=?");
+  const updatePermanent = db.prepare("UPDATE permanent_sign_in SET attempts=?,locked_until=? WHERE scope=? AND ticket_digest=?");
+  const discardPermanent = db.prepare("DELETE FROM permanent_sign_in WHERE scope=?");
   const discard = db.prepare("DELETE FROM sign_in_codes WHERE scope=?");
   const failedAttempt = db.prepare("UPDATE sign_in_codes SET attempts=attempts+1 WHERE scope=?");
   const grant = db.prepare("INSERT INTO browser_sessions(digest,scope,expires,frame_digest) VALUES(?,?,?,?)");
@@ -83,6 +95,49 @@ export function openRemoteWorkspace({ file, account, origin, signInKey, now = Da
     return cookie(token, sessionLifetime / 1000);
   }
 
+  function reuseOrCreateSession(req, time) {
+    const token = req && sessionToken(req);
+    const active = token && check.get(digest(token), scope, time);
+    return active ? cookie(token, Math.ceil((active.expires - time) / 1000)) : createSession(time);
+  }
+
+  function issuePermanentSignIn(code) {
+    if (typeof code !== "string" || !permanentCodePattern.test(code)) throw new Error("固定登录码需要六位数字。");
+    const ticket = randomBytes(32).toString("base64url");
+    savePermanent.run(scope, permanentDigest(ticket), permanentDigest(ticket, code));
+    const url = new URL("/session/open", origin);
+    url.hash = "permanent=" + ticket;
+    return url.href;
+  }
+
+  function revokePermanentSignIn() { return Boolean(discardPermanent.run(scope).changes); }
+
+  function redeemPermanentSignIn({ code, ticket }, req) {
+    if (!permanentCodePattern.test(code ?? "") || !permanentTicketPattern.test(ticket ?? "")) return;
+    const ticketDigest = permanentDigest(ticket);
+    if (!checkPermanent.get(scope, ticketDigest)) return;
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const time = now();
+      const record = checkPermanent.get(scope, ticketDigest);
+      let session;
+      if (record && record.locked_until <= time) {
+        if (sameSignature(record.code_digest, permanentDigest(ticket, code))) {
+          updatePermanent.run(0, 0, scope, ticketDigest);
+          session = reuseOrCreateSession(req, time);
+        } else {
+          const attempts = (record.locked_until ? 0 : record.attempts) + 1;
+          updatePermanent.run(attempts, attempts >= 7 ? time + codeLifetime : 0, scope, ticketDigest);
+        }
+      }
+      db.exec("COMMIT");
+      return session;
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
   function redeemSignIn({ code, ticket }, req) {
     const withCode = /^\d{8}$/.test(code ?? "");
     const compact = compactTicketPattern.test(ticket ?? "");
@@ -97,9 +152,7 @@ export function openRemoteWorkspace({ file, account, origin, signInKey, now = Da
         const [, expires, nonce, signature] = reusable;
         if (Number(expires) <= time || !sameSignature(signature, signReusableTicket(expires, nonce))) return;
       }
-      const token = req && sessionToken(req);
-      const active = token && check.get(digest(token), scope, time);
-      return active ? cookie(token, Math.ceil((active.expires - time) / 1000)) : createSession(time);
+      return reuseOrCreateSession(req, time);
     }
     db.exec("BEGIN IMMEDIATE");
     try {
@@ -140,7 +193,10 @@ export function openRemoteWorkspace({ file, account, origin, signInKey, now = Da
   function frameKey(req) { return digest("plugin-frame", sessionToken(req)); }
   function canReadFrame(key) { return Boolean(checkFrame.get(digest(key), scope, now())); }
 
-  return { origin, issueSignIn, redeemSignIn, hasSession, logout, frameKey, canReadFrame, close: () => db.close() };
+  return {
+    origin, issueSignIn, redeemSignIn, issuePermanentSignIn, redeemPermanentSignIn, revokePermanentSignIn,
+    hasSession, logout, frameKey, canReadFrame, close: () => db.close(),
+  };
 }
 
 export async function configureRemoteWorkspace(dataDirectory, account) {

@@ -157,6 +157,61 @@ test("complete external workspace requires a browser session and validates mutat
   }
 });
 
+test("permanent sign-in requires both credentials and limits guesses without expiring the link", async t => {
+  const directory = await mkdtemp(join(tmpdir(), "workbench-permanent-"));
+  const file = join(directory, "remote.sqlite");
+  let time = 1000;
+  const settings = { file, account, origin, signInKey, now: () => time };
+  const issuer = openRemoteWorkspace(settings);
+  const code = "987654";
+  const ticketFrom = url => new URL(url).hash.slice("#permanent=".length);
+  assert.throws(() => issuer.issuePermanentSignIn("12345678"), /六位数字/);
+  const url = issuer.issuePermanentSignIn(code);
+  assert.equal(new URL(url).pathname, "/session/open");
+  const ticket = ticketFrom(url);
+  assert.match(ticket, /^[A-Za-z0-9_-]{43}$/);
+  const remote = openRemoteWorkspace(settings);
+  const server = createWebServer({
+    workbench: { listTasks: () => [] }, dataDirectory: directory, readingOnly: true, remoteWorkspace: remote,
+  });
+  t.after(async () => {
+    await new Promise(resolve => server.close(resolve));
+    remote.close();
+    issuer.close();
+    await rm(directory, { recursive: true, force: true });
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const exchange = (fields, headers = { Origin: origin }) => fetch(base + "/session/login", {
+    method: "POST", headers, body: new URLSearchParams(fields), redirect: "manual",
+  });
+
+  assert.equal((await exchange({ ticket })).status, 401);
+  assert.equal((await exchange({ code })).status, 401);
+  assert.equal((await exchange({ ticket, code }, { Origin: "https://other.example" })).status, 403);
+  assert.equal((await exchange({ ticket: "B".repeat(43), code })).status, 401);
+  for (let count = 0; count < 7; count++) {
+    assert.equal((await exchange({ ticket, code: "111111" })).status, 401);
+  }
+  assert.equal((await exchange({ ticket, code })).status, 401);
+  assert.equal((await exchange({ code: issuer.issueSignIn().code })).status, 303);
+  time += 10 * 60_000;
+  assert.equal((await exchange({ ticket, code })).status, 303);
+
+  time += 365 * day;
+  const login = await exchange({ ticket, code });
+  assert.equal(login.status, 303);
+  const cookie = login.headers.get("set-cookie").split(";", 1)[0];
+  assert.equal((await fetch(base + "/api/tasks", { headers: { Cookie: cookie } })).status, 200);
+
+  const replacement = ticketFrom(issuer.issuePermanentSignIn(code));
+  assert.equal((await exchange({ ticket, code })).status, 401);
+  assert.equal((await exchange({ ticket: replacement, code })).status, 303);
+  assert.equal(issuer.revokePermanentSignIn(), true);
+  assert.equal((await exchange({ ticket: replacement, code })).status, 401);
+});
+
 test("only the owner session that opened an opted-in form can submit it to that page", async t => {
   const directory = await mkdtemp(join(tmpdir(), "workbench-owner-form-"));
   const remote = openRemoteWorkspace({ file:join(directory, "remote.sqlite"), account, origin, signInKey });

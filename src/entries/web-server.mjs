@@ -281,12 +281,18 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
               throw error(415, "请使用登录页面提交验证码。");
             }
             const input = new URLSearchParams(await textBody(req, 128));
-            const session = input.size === 1 ? remoteWorkspace.redeemSignIn({ code: input.get("code"), ticket: input.get("ticket") }, req) : undefined;
+            const credentials = { code: input.get("code"), ticket: input.get("ticket") };
+            const permanent = input.size === 2 && input.has("code") && input.has("ticket");
+            let session;
+            if (permanent) session = remoteWorkspace.redeemPermanentSignIn(credentials, req);
+            else if (input.size === 1) session = remoteWorkspace.redeemSignIn(credentials, req);
             if (session) {
               res.writeHead(303, { Location: "/", "Set-Cookie": session });
               return res.end();
             }
-            feedback = '<p role="alert">这次登录未完成。请在微信助手里重新发送「工作台登录」。</p>';
+            feedback = permanent
+              ? '<p role="alert">这次登录未完成。请重新打开永久登录链接，核对固定登录码。</p>'
+              : '<p role="alert">这次登录未完成。请在微信助手里重新发送「工作台登录」。</p>';
           }
           res.setHeader("Referrer-Policy", "same-origin");
           res.setHeader("Content-Security-Policy", "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
