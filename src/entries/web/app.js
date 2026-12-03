@@ -269,7 +269,7 @@ function setupSubmissionPanel() {
   });
   document.addEventListener("keydown", event => {
     if (event.key.toLowerCase() !== "k" || (!event.ctrlKey && !event.metaKey) || event.altKey || event.repeat) return;
-    if (document.querySelector("dialog[open]")) return;
+    if (document.body.classList.contains("plugin-shell") || document.querySelector("dialog[open]")) return;
     event.preventDefault();
     open();
   });
@@ -862,7 +862,7 @@ $("dashboard").addEventListener("click", event => {
 
 function scheduleRefresh() {
   clearTimeout(timer);
-  if (document.hidden) return;
+  if (document.hidden || document.body.classList.contains("plugin-shell")) return;
   const active = tasks.some(isTaskRunning);
   timer = setTimeout(refreshTasks, active ? 2400 : 16000);
 }
@@ -894,12 +894,14 @@ async function refreshTasks() {
 }
 
 $("refresh").addEventListener("click", refreshTasks);
-document.addEventListener("visibilitychange", () => document.hidden ? clearTimeout(timer) : refreshTasks());
-document.addEventListener("visibilitychange", () => {
-  if (!document.hidden && $("goal-form").hidden && !savingGoal) loadGoals();
-});
-loadGoals();
-refreshTasks();
+function refreshHome() {
+  if (document.hidden || document.body.classList.contains("plugin-shell")) return clearTimeout(timer);
+  if ($("goal-form").hidden && !savingGoal) loadGoals();
+  refreshTasks();
+}
+document.addEventListener("visibilitychange", refreshHome);
+document.addEventListener("workbench:home", refreshHome);
+refreshHome();
 setupSubmissionPanel();
 renderTodayActivity();
 setupWechatPanel({

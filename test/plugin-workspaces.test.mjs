@@ -38,11 +38,15 @@ test("configured plugin menus and child pages are local, with no configuration e
   await once(server, "listening");
   t.after(() => new Promise(resolve => server.close(resolve)));
   const base = "http://127.0.0.1:" + server.address().port;
-  assert.match(await (await fetch(base)).text(), /工作台首页/u);
+  const homeShell = await (await fetch(base)).text();
+  assert.match(homeShell, /工作台首页/u);
+  assert.match(homeShell, /id="plugin-workspace"/u);
   const menu = await (await fetch(base + "/api/workbench/plugins")).json();
   assert.deepEqual(menu, { plugins: [{ id: "example", title: "测试插件",
     pages: [{ id: "home", title: "子工作台首页" }, { id: "history", title: "记录" }, { id: "edit", title: "编辑" }] }] });
-  assert.match(await (await fetch(base + "/plugins/example/history")).text(), /plugin-frame/u);
+  const pluginShell = await (await fetch(base + "/plugins/example/history")).text();
+  assert.match(pluginShell, /<body class="plugin-shell">/u);
+  assert.equal(pluginShell.replace('<body class="plugin-shell">', "<body>"), homeShell);
   const body = await fetch(base + "/api/plugins/example/pages/history?date=2026-12-02");
   assert.equal(await body.text(), "2026-12-02合成数据");
   assert.match(body.headers.get("content-security-policy"), /frame-ancestors 'self'/u);

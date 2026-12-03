@@ -291,12 +291,17 @@ progress::-webkit-progress-value { background: var(--green); }
 .rail-toggle { display: none; padding: .45rem .75rem; border: 1px solid var(--line); border-radius: 7px; background: #fff; color: var(--green); }
 .plugin-shell { display: flex; flex-direction: column; height: 100vh; height: 100dvh; overflow: hidden; }
 .plugin-shell > .masthead { flex: none; }
-.plugin-shell .workspace-shell { width: 100%; min-height: 0; flex: 1; }
+.plugin-shell .bar { max-width: none; }
+.plugin-shell .workspace-shell { width: 100%; max-width: none; min-height: 0; flex: 1; }
 .plugin-shell .workspace-rail { overflow-y: auto; }
 .plugin-shell .workspace-rail nav { position: static; }
-.plugin-workspace { display: flex; flex-direction: column; min-height: 0; max-width: none; padding: 0; }
-.plugin-workspace > p { padding: 2rem; color: var(--muted); }
+.plugin-shell #top { display: none; }
+.plugin-workspace { display: none; position: relative; flex-direction: column; min-height: 0; max-width: none; padding: 0; }
+.plugin-shell .plugin-workspace { display: flex; }
+.plugin-status { display: flex; align-items: center; gap: .75rem; padding: .75rem 1rem; color: var(--muted); }
+.plugin-status > p { margin: 0; }
 .plugin-frame { display: block; width: 100%; min-height: 0; flex: 1; border: 0; }
+.plugin-frame--pending { position: absolute; inset: 0; height: 100%; visibility: hidden; }
 @media (max-width: 55rem) {
   .workspace-shell { display: block; }
   .rail-toggle { display: inline-block; min-height: 44px; }
