@@ -751,8 +751,13 @@ async function loadPluginNavigation() {
     menus.replaceChildren(...pluginNavigation.plugins.map(pluginMenu));
     renderRoute();
   } catch {
-    menus.textContent = "暂时无法读取插件菜单。";
+    const retryMenu = element("button", "text-btn", "重试读取插件菜单");
+    retryMenu.type = "button";
+    retryMenu.addEventListener("click", loadPluginNavigation, { once: true });
+    menus.replaceChildren(retryMenu);
     showStatus("暂时无法读取插件页面。", true);
+  } finally {
+    toggle.disabled = false;
   }
 }
 
