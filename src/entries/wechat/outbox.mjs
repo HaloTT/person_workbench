@@ -32,10 +32,12 @@ export function createWechatOutbox(db) {
     CREATE TABLE IF NOT EXISTS outbox(
       id TEXT PRIMARY KEY, body TEXT NOT NULL, note_id TEXT, state TEXT NOT NULL DEFAULT 'pending',
       attempts INTEGER NOT NULL DEFAULT 0, next_try INTEGER NOT NULL DEFAULT 0, result_ticket INTEGER, image BLOB,
-      image_resume_until INTEGER, result_text TEXT, composed_at INTEGER
+      image_resume_until INTEGER, result_text TEXT, composed_at INTEGER,
+      attachment BLOB, attachment_kind TEXT, attachment_digest TEXT
     );`);
   const columns = () => new Set(db.prepare("PRAGMA table_info(outbox)").all().map(column => column.name));
-  const migrations = { result_ticket: "INTEGER", image: "BLOB", image_resume_until: "INTEGER", result_text: "TEXT", composed_at: "INTEGER" };
+  const migrations = { result_ticket: "INTEGER", image: "BLOB", image_resume_until: "INTEGER", result_text: "TEXT",
+    composed_at: "INTEGER", attachment: "BLOB", attachment_kind: "TEXT", attachment_digest: "TEXT" };
   const existing = columns();
   if (Object.keys(migrations).some(column => !existing.has(column))) {
     db.exec("BEGIN IMMEDIATE");
@@ -51,6 +53,8 @@ export function createWechatOutbox(db) {
     }
   }
   const insert = db.prepare("INSERT OR IGNORE INTO outbox(id,body,note_id,result_ticket,image,composed_at) VALUES(?,?,?,?,?,?)");
+  const insertAttachment = db.prepare(`INSERT INTO outbox(id,body,composed_at,attachment,attachment_kind,attachment_digest)
+    VALUES(?,?,?,?,?,?)`);
   const saveResultText = db.prepare("UPDATE outbox SET result_text=COALESCE(result_text,?) WHERE id=? RETURNING result_text");
 
   function enqueue(id, body, noteId = null, resultTicket = null, image = null, composedAt = null) {
@@ -69,5 +73,9 @@ export function createWechatOutbox(db) {
 
   function rememberResultText(id, text) { return saveResultText.get(text, id).result_text; }
 
-  return { enqueue, notify, rememberResultText };
+  function enqueueAttachment(id, filename, time, { bytes, kind, digest }) {
+    insertAttachment.run(id, filename, time, bytes, kind, digest);
+  }
+
+  return { enqueue, enqueueAttachment, notify, rememberResultText };
 }

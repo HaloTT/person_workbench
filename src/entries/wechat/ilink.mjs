@@ -114,6 +114,11 @@ export async function loginOwner({ displayQr, readPin, previous, signal, fetcher
   }
 }
 
+export function validWechatFilename(filename) {
+  return typeof filename === "string" && Boolean(filename.trim()) && Buffer.byteLength(filename) <= 255 &&
+    !/[<>:"/\\|?*\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/.test(filename) && !/^\.+$/.test(filename);
+}
+
 export function createIlink(account, { fetcher = fetch } = {}) {
   const { token, origin, owner } = validateAccount(account);
   const post = (method, body, signal, responseLimit) => call(fetcher, origin + "/ilink/bot/" + method, {
@@ -129,8 +134,7 @@ export function createIlink(account, { fetcher = fetch } = {}) {
     if (!(bytes instanceof Uint8Array) || !bytes.byteLength || bytes.byteLength > maxMediaBytes) {
       throw new Error("微信文件需要 1 字节至 100 MiB 的文件内容。");
     }
-    if (mediaType === 3 && (typeof filename !== "string" || !filename.trim() || Buffer.byteLength(filename) > 255 ||
-        /[<>:"/\\|?*\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/.test(filename) || /^\.+$/.test(filename))) {
+    if (mediaType === 3 && !validWechatFilename(filename)) {
       throw new Error("微信附件需要有效的单个文件名。");
     }
     if (typeof context !== "string" || !context || context.length > 8192 ||

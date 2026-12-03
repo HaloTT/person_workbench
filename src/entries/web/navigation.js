@@ -1,3 +1,5 @@
+import { setupWechatComposer, wechatComposerMarkup } from "./wechat-compose.js";
+
 export const $ = (id) => document.getElementById(id);
 
 export function message(element, value, error = false) {
@@ -43,9 +45,9 @@ const wechatMarkup = `
   </button>
   <dialog id="wechat-panel" class="wechat-panel wb-glass" aria-labelledby="wechat-title">
     <header id="wechat-head" class="wechat-head">
-      <button id="wechat-settings-toggle" class="wechat-settings-toggle" type="button" aria-label="微信助手设置" aria-controls="wechat-settings" aria-expanded="false" title="微信助手设置"><span aria-hidden="true">⚙︎</span></button>
-      <h2 id="wechat-title">微信会话</h2>
       <button id="wechat-close" class="wechat-close" type="button" aria-label="关闭微信会话" autofocus>×</button>
+      <h2 id="wechat-title">微信会话</h2>
+      <button id="wechat-settings-toggle" class="wechat-settings-toggle" type="button" aria-label="微信助手设置" aria-controls="wechat-settings" aria-expanded="false" title="微信助手设置"><span aria-hidden="true">⚙︎</span></button>
     </header>
     <section id="wechat-settings" class="wechat-settings" aria-labelledby="wechat-settings-title" hidden>
       <div class="wechat-settings-heading">
@@ -94,13 +96,7 @@ const wechatMarkup = `
       <button id="wechat-retry" class="text-btn" type="button" hidden>重新读取</button>
       <ol id="wechat-entries" class="wechat-entries" aria-label="微信消息和回复"></ol>
     </div>
-    <form id="wechat-compose" class="wechat-compose">
-      <div class="wechat-compose-row">
-        <textarea id="wechat-draft" rows="2" maxlength="2000" required placeholder="发送消息到微信…" aria-label="发送到微信的消息"></textarea>
-        <button id="wechat-send" class="btn primary" type="submit" disabled>发送</button>
-      </div>
-      <p id="wechat-send-status" class="form-message" role="status" hidden></p>
-    </form>
+    ${wechatComposerMarkup}
   </dialog>
 `;
 
@@ -210,9 +206,6 @@ export function setupWechatPanel({ onActivity, onActivityUnavailable } = {}) {
   const title = $("wechat-title");
   const endpoint = "/api/wechat/conversation";
   const compose = $("wechat-compose");
-  const draft = $("wechat-draft");
-  const sendButton = $("wechat-send");
-  const sendStatus = $("wechat-send-status");
   const avatarUrl = "/api/wechat/avatar";
   const settingsButton = $("wechat-settings-toggle");
   const settings = $("wechat-settings");
@@ -236,45 +229,20 @@ export function setupWechatPanel({ onActivity, onActivityUnavailable } = {}) {
   let jumpToLatest = false;
   let updatingCapabilities = false;
   let capabilities;
-  let sending = false;
-  let sendRequest;
-
-  function updateSendButton() {
-    sendButton.disabled = sending || !draft.value.trim();
-  }
-
-  draft.addEventListener("input", () => {
-    updateSendButton();
-    if (!sending) message(sendStatus, "");
-  });
-  compose.addEventListener("submit", async event => {
-    event.preventDefault();
-    const text = draft.value.trim();
-    if (sending || !text) return;
-    if (sendRequest?.text !== text) {
-      const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, "0")).join("");
-      sendRequest = { id, text };
-    }
-    sending = true;
-    updateSendButton();
-    draft.readOnly = true;
-    message(sendStatus, "正在提交…");
-    try {
-      const result = await api(endpoint, { method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(sendRequest) });
-      if (result.status !== "queued") throw new Error("未收到发送队列的确认。");
-      draft.value = "";
-      sendRequest = undefined;
-      message(sendStatus, "");
+  const composer = setupWechatComposer(compose, {
+    message,
+    send({ file, source, id, text }) {
+      if (!file) return api(endpoint, { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id, text }) });
+      return api(endpoint + "/attachment", { method: "POST", headers: {
+        "Content-Type": "application/octet-stream", "X-Wechat-Message-Id": id,
+        "X-Wechat-Attachment-Source": source, "X-Wechat-Filename": encodeURIComponent(file.name),
+      }, body: file });
+    },
+    onSent() {
       jumpToLatest = true;
       refresh();
-    } catch (failure) {
-      message(sendStatus, "提交失败。 " + failure.message, true);
-    } finally {
-      sending = false;
-      draft.readOnly = false;
-      updateSendButton();
-    }
+    },
   });
 
   async function syncCapabilities(control) {
@@ -310,6 +278,8 @@ export function setupWechatPanel({ onActivity, onActivityUnavailable } = {}) {
     settings.hidden = !open;
     scroll.hidden = open;
     compose.hidden = open;
+    if (open) composer.suspend();
+    else if (panel.open) composer.update();
     settingsButton.setAttribute("aria-expanded", String(open));
     if (open) {
       capabilityList.scrollTop = 0;
@@ -375,7 +345,8 @@ export function setupWechatPanel({ onActivity, onActivityUnavailable } = {}) {
     }
     for (const item of outgoing.slice().reverse()) {
       const at = messageTime(item.time);
-      messages.push({ entry: {}, id: item.id, kind: "manual", body: item.text, at, orderTime: at ?? anchor, status: item.state });
+      messages.push({ entry: {}, id: item.id, kind: "manual", body: item.text, at, orderTime: at ?? anchor,
+        status: item.state, attachment: item.attachment });
     }
     return messages.sort((a, b) => a.orderTime - b.orderTime ||
       (a.entry.ticket ?? Infinity) - (b.entry.ticket ?? Infinity));
@@ -435,7 +406,12 @@ export function setupWechatPanel({ onActivity, onActivityUnavailable } = {}) {
     const content = element("div", "wechat-message");
     content.setAttribute("role", "group");
     content.setAttribute("aria-label", owner ? appearance?.ownerName || "你" : "工作台");
-    if (body) content.append(kind === "reply" ? replyBubble(body) : element("p", owner ? "wechat-text" : "wechat-reply", body));
+    if (message.attachment) {
+      const label = { image: "照片", file: "文件", voice: "语音录音" }[message.attachment];
+      const bubble = element("p", "wechat-reply wechat-attachment-bubble");
+      bubble.append(element("strong", "", label), element("span", "", body));
+      content.append(bubble);
+    } else if (body) content.append(kind === "reply" ? replyBubble(body) : element("p", owner ? "wechat-text" : "wechat-reply", body));
     if (kind === "manual") {
       const label = { pending: "等待发送到微信", sent: "已发送到微信", undelivered: "发送到微信失败" }[status];
       if (label) content.append(element("span", "wechat-meta", label));
@@ -566,6 +542,7 @@ export function setupWechatPanel({ onActivity, onActivityUnavailable } = {}) {
   enableWechatLauncherDrag(launcher, () => {
     if (panel.open) { panel.close(); return; }
     panel.show();
+    composer.update();
     launcher.setAttribute("aria-expanded", "true");
     jumpToLatest = true;
     refresh();
@@ -578,13 +555,16 @@ export function setupWechatPanel({ onActivity, onActivityUnavailable } = {}) {
   panel.addEventListener("keydown", event => {
     if (event.key !== "Escape") return;
     event.preventDefault();
-    if (settings.hidden) panel.close();
+    if (settings.hidden) {
+      if (!composer.dismissTools()) panel.close();
+    }
     else {
       showSettings(false);
       settingsButton.focus({ preventScroll: true });
     }
   });
   panel.addEventListener("close", () => {
+    composer.suspend();
     showSettings(false);
     launcher.setAttribute("aria-expanded", "false");
     if (document.activeElement === document.body || panel.contains(document.activeElement)) launcher.focus({ preventScroll: true });

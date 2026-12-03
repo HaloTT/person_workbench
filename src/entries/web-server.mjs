@@ -14,6 +14,7 @@ import { renderTimedTranscript } from "./timed-transcript.mjs";
 import { receiveVideo } from "./video-upload.mjs";
 import { createWechatConversationViewer } from "./wechat/activity.mjs";
 import { loadWechatCapabilities, saveWechatCapabilities } from "./wechat/capabilities.mjs";
+import { maxMediaBytes, validWechatFilename } from "./wechat/ilink.mjs";
 
 const appearanceAssets = new Map([
   ["/appearance.css", [new URL("../appearance.css", import.meta.url), "text/css"]],
@@ -25,6 +26,7 @@ const assets = new Map([
   ["/", [new URL("./web/index.html", import.meta.url), "text/html"]],
   ["/styles.css", [new URL("./web/styles.css", import.meta.url), "text/css"]],
   ["/navigation.js", [new URL("./web/navigation.js", import.meta.url), "text/javascript"]],
+  ["/wechat-compose.js", [new URL("./web/wechat-compose.js", import.meta.url), "text/javascript"]],
   ["/app.js", [new URL("./web/app.js", import.meta.url), "text/javascript"]]
 ]);
 const uuid = "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}";
@@ -70,7 +72,8 @@ function readingRequestUrl(req, readingLinks) {
   return url;
 }
 
-async function textBody(req, limit) {
+async function bytesBody(req, limit) {
+  if (Number(req.headers["content-length"]) > limit) throw error(413, "提交的内容过长。");
   const chunks = [];
   let bytes = 0;
   for await (const chunk of req.iterator({ destroyOnReturn: false })) {
@@ -78,7 +81,11 @@ async function textBody(req, limit) {
     if (bytes > limit) throw error(413, "提交的内容过长。");
     chunks.push(chunk);
   }
-  return Buffer.concat(chunks).toString("utf8");
+  return Buffer.concat(chunks, bytes);
+}
+
+async function textBody(req, limit) {
+  return (await bytesBody(req, limit)).toString("utf8");
 }
 
 async function jsonBody(req) {
@@ -220,6 +227,7 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
   wechatConversation = createWechatConversationViewer(dataDirectory) }) {
   const canOpenWorkspace = workspaceAccess(lanInterfaces);
   const forms = pluginForms();
+  let uploadingWechatAttachment = false;
   const server = createServer({ requestTimeout: 0 }, async (req, res) => {
     res.setHeader("Referrer-Policy", "no-referrer");
     res.setHeader("X-Content-Type-Options", "nosniff");
@@ -401,6 +409,31 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
           throw error(400, "无法读取要发送的微信消息。");
         }
         return json(res, await wechatConversation.send(body), 202);
+      }
+      if (pathname === "/api/wechat/conversation/attachment" && req.method === "POST") {
+        if (req.headers["content-type"] !== "application/octet-stream") {
+          throw error(415, "请使用工作台的微信会话发送附件。");
+        }
+        const id = req.headers["x-wechat-message-id"];
+        const source = req.headers["x-wechat-attachment-source"];
+        let filename;
+        try { filename = decodeURIComponent(req.headers["x-wechat-filename"] ?? ""); }
+        catch { throw error(400, "无法读取微信附件名称。"); }
+        if (url.search || typeof id !== "string" || !/^[0-9a-f]{32}$/.test(id) ||
+            !["album", "file", "voice"].includes(source) || !validWechatFilename(filename)) {
+          throw error(400, "无法识别要发送的微信附件。");
+        }
+        if (uploads.draining) throw error(503, "工作台正在更新，请稍后发送附件。");
+        if (uploadingWechatAttachment) throw error(429, "已有微信附件正在上传，请稍后重试。");
+        uploadingWechatAttachment = true;
+        uploads.active++;
+        try {
+          const bytes = await bytesBody(req, maxMediaBytes);
+          return json(res, await wechatConversation.sendAttachment({ id, filename, source, bytes }), 202);
+        } finally {
+          uploads.active--;
+          uploadingWechatAttachment = false;
+        }
       }
       if (pathname === "/api/wechat/avatar" && req.method === "GET") {
         const avatar = await wechatConversation.avatar();

@@ -73,6 +73,15 @@ test("complete external workspace requires a browser session and validates mutat
     const save = headers => request("/api/goals", { method: "POST", headers, body: '{"title":"测试"}' });
     assert.equal((await save({ Cookie: cookie, Origin: "https://evil.example" })).status, 403);
     assert.equal((await save({ Cookie: cookie, Origin: origin })).status, 201);
+    const sendAttachment = (headers, search = "") => request("/api/wechat/conversation/attachment" + search, {
+      method: "POST", headers: { "Content-Type": "application/octet-stream", "X-Wechat-Message-Id": "a".repeat(32),
+        "X-Wechat-Attachment-Source": "file", "X-Wechat-Filename": encodeURIComponent("合成.txt"), ...headers },
+      body: Buffer.from("synthetic attachment"),
+    });
+    assert.equal((await sendAttachment({ Origin: origin })).status, 401);
+    assert.equal((await sendAttachment({ Cookie: cookie, Origin: "https://evil.example" })).status, 403);
+    assert.equal((await sendAttachment({ Cookie: cookie, Origin: origin }, "?owner=other")).status, 400);
+    assert.equal((await sendAttachment({ Cookie: cookie, Origin: origin })).status, 409); // No bound recipient database.
     const signedOut = await request("/session/logout", { method: "POST", headers: { Cookie: cookie, Origin: origin } });
     assert.equal(signedOut.status, 303);
     assert.match(signedOut.headers.get("set-cookie"), /Max-Age=0/);

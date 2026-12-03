@@ -448,7 +448,7 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
   }
 
   const nextDelivery = db.prepare(`SELECT id, body, note_id, result_ticket, result_text, state, attempts, image_resume_until,
-      image IS NOT NULL AS has_image, CASE WHEN state='pending_image' THEN image END AS image
+      image IS NOT NULL AS has_image, CASE WHEN state='pending_image' THEN image END AS image, attachment, attachment_kind
     FROM outbox WHERE state IN ('pending','pending_image') AND next_try<=? ORDER BY rowid LIMIT 1`);
 
   async function resultText(row, task, ownUrl, ticket, signal) {
@@ -495,6 +495,10 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
           await transport.sendFile({ bytes, filename, context, clientId, signal });
           detail = `HTML 附件，${bytes.length} 字节。`;
         }
+      } else if (row.attachment) {
+        const media = { bytes: row.attachment, filename: row.body, context, clientId, signal };
+        if (row.attachment_kind === "image") await transport.sendImage(media);
+        else await transport.sendFile(media);
       } else if (row.state === "pending_image") {
         await transport.sendImage({ bytes: row.image, context, clientId, signal });
       } else {
@@ -505,7 +509,7 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
         }
       }
       transaction(() => {
-        db.prepare("UPDATE outbox SET state='sent',image=NULL,result_text=NULL,body=CASE WHEN ? THEN '' ELSE body END WHERE id=?")
+        db.prepare("UPDATE outbox SET state='sent',image=NULL,attachment=NULL,result_text=NULL,body=CASE WHEN ? THEN '' ELSE body END WHERE id=?")
           .run(Number(loginCode), row.id);
         const label = loginCode ? "微信已确认发送工作台登录码" :
           linkedResult || row.id.startsWith("browser:") ? "微信已确认发送阅读链接" :
@@ -531,9 +535,10 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
       }
       record(ticket, "error", paused ? "微信发送未获确认，已暂停" : "微信发送未获确认，等待重试", `第 ${attempts} 次尝试。`);
       db.prepare(`UPDATE outbox SET state=?,attempts=?,next_try=?,
-        body=CASE WHEN ? THEN '' ELSE body END,result_text=CASE WHEN ? THEN NULL ELSE result_text END WHERE id=?`)
+        body=CASE WHEN ? THEN '' ELSE body END,result_text=CASE WHEN ? THEN NULL ELSE result_text END,
+        attachment=CASE WHEN ? THEN NULL ELSE attachment END WHERE id=?`)
         .run(paused ? "undelivered" : row.state, attempts, Date.now() + 5000 * 2 ** attempts,
-          Number(loginCode && paused), Number(paused), row.id);
+          Number(loginCode && paused), Number(paused), Number(paused), row.id);
       console.warn(manual ? (paused ? "工作台消息未获微信确认，已暂停发送。" : "工作台消息暂未获微信确认，稍后重试。") :
         paused ? "微信回复未获确认，可在该会话发“查结果”重新获取。" : "微信回复暂未获确认，稍后重试。");
     }

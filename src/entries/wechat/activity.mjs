@@ -1,7 +1,9 @@
+import { createHash } from "node:crypto";
 import { readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { createWechatOutbox, wechatReceiverDatabasePath } from "./outbox.mjs";
+import { maxMediaBytes, validWechatFilename } from "./ilink.mjs";
 
 export { wechatReceiverDatabaseName } from "./outbox.mjs";
 
@@ -14,12 +16,17 @@ const receiptDeliveryLabels = ["微信已确认发送受理回执"];
 export const receiptDeliveryLabel = receiptDeliveryLabels.at(-1);
 
 function composedMessages(db) {
-  const columns = db.prepare("PRAGMA table_info(outbox)").all();
-  if (!columns.some(column => column.name === "composed_at")) return [];
-  return db.prepare(`SELECT id,body,state,composed_at AS time FROM outbox
+  const columns = new Set(db.prepare("PRAGMA table_info(outbox)").all().map(column => column.name));
+  if (!columns.has("composed_at")) return [];
+  return db.prepare(`SELECT id,body,state,composed_at AS time,
+    ${columns.has("attachment_kind") ? "attachment_kind" : "NULL"} AS attachment
+    FROM outbox
     WHERE composed_at IS NOT NULL ORDER BY rowid DESC LIMIT ?`).all(recentLimit)
-    .map(({ body, ...row }) => ({ ...row, text: visibleText(body) }));
+    .map(({ body, attachment, ...row }) => ({ ...row, text: visibleText(body), ...(attachment && { attachment }) }));
 }
+
+const pngSignature = Buffer.from("89504e470d0a1a0a", "hex");
+const jpegSignature = Buffer.from("ffd8ff", "hex");
 
 function visibleText(value, limit = 4000) {
   if (typeof value !== "string") return "";
@@ -155,6 +162,32 @@ export function createWechatConversationViewer(dataDirectory) {
     } finally { db.close(); }
   }
 
+  async function enqueueMessage(id, body, attachment) {
+    if (typeof id !== "string" || !/^[0-9a-f]{32}$/.test(id)) {
+      throw Object.assign(new Error("无法识别要发送的消息编号。"), { statusCode: 400 });
+    }
+    const key = "manual:" + id;
+    const result = await withAccount(true, (db, outbox) => {
+      const existing = db.prepare("SELECT body,attachment_kind,attachment_digest FROM outbox WHERE id=?").get(key);
+      if (existing) {
+        if (existing.body !== body || existing.attachment_kind !== (attachment?.kind ?? null) ||
+            existing.attachment_digest !== (attachment?.digest ?? null)) {
+          throw Object.assign(new Error("此消息编号已使用。"), { statusCode: 409 });
+        }
+      } else {
+        const context = db.prepare("SELECT value FROM meta WHERE key='context'").get();
+        if (!context?.value) return null;
+        if (attachment) outbox.enqueueAttachment(key, body, Date.now(), attachment);
+        else outbox.enqueue(key, body, null, null, null, Date.now());
+      }
+      return { id: key, status: "queued" };
+    }, createWechatOutbox);
+    if (!result?.id) {
+      throw Object.assign(new Error("请先从微信给已绑定的助手发一条消息，再回来发送。"), { statusCode: 409 });
+    }
+    return result;
+  }
+
   return {
     read: async ({ summary = false } = {}) => {
       const snapshot = await withAccount(false, db => conversationSnapshot(db, summary));
@@ -165,27 +198,22 @@ export function createWechatConversationViewer(dataDirectory) {
       const bytes = await readFile(avatarPath).catch(() => null);
       return bytes && bytes.length <= maxAvatarBytes && bytes.subarray(0, 8).toString("hex") === "89504e470d0a1a0a" ? bytes : null;
     },
-    send: async ({ id, text } = {}) => {
+    send: ({ id, text } = {}) => {
       const body = typeof text === "string" ? text.trim() : "";
-      if (typeof id !== "string" || !/^[0-9a-f]{32}$/.test(id) || !body || body.length > 2000) {
+      if (!body || body.length > 2000) {
         throw Object.assign(new Error("请输入 1 至 2000 个字符的消息。"), { statusCode: 400 });
       }
-      const key = "manual:" + id;
-      const result = await withAccount(true, (db, outbox) => {
-        const existing = db.prepare("SELECT body FROM outbox WHERE id=?").get(key);
-        if (existing) {
-          if (existing.body !== body) throw Object.assign(new Error("此消息编号已使用。"), { statusCode: 409 });
-          return { id: key, status: "queued" };
-        }
-        const context = db.prepare("SELECT value FROM meta WHERE key='context'").get();
-        if (!context?.value) return null;
-        outbox.enqueue(key, body, null, null, null, Date.now());
-        return { id: key, status: "queued" };
-      }, createWechatOutbox);
-      if (!result?.id) {
-        throw Object.assign(new Error("请先从微信给已绑定的助手发一条消息，再回来发送。"), { statusCode: 409 });
+      return enqueueMessage(id, body);
+    },
+    sendAttachment: ({ id, filename, source, bytes }) => {
+      if (!validWechatFilename(filename) || !["album", "file", "voice"].includes(source) ||
+          !Buffer.isBuffer(bytes) || !bytes.length || bytes.length > maxMediaBytes) {
+        throw Object.assign(new Error("请选择文件名有效、大小在 1 字节至 100 MiB 之间的附件。"), { statusCode: 400 });
       }
-      return result;
+      const photo = source === "album" && (pngSignature.equals(bytes.subarray(0, pngSignature.length)) ||
+        jpegSignature.equals(bytes.subarray(0, jpegSignature.length)));
+      const kind = photo ? "image" : source === "voice" ? "voice" : "file";
+      return enqueueMessage(id, filename, { kind, bytes, digest: createHash("sha256").update(bytes).digest("hex") });
     },
     markSeen: through => {
       if (!Number.isSafeInteger(through) || through < 0) throw Object.assign(new Error("无法识别消息编号。"), { statusCode: 400 });

@@ -50,6 +50,48 @@ test("browser messages use the bound WeChat delivery queue and deduplicate submi
   assert.equal((await viewer.read()).unread, 1);
 });
 
+test("browser photos, recordings and files use the bound recipient and preserve delivery state", async t => {
+  const { db, receiver, viewer, dataDirectory } = await fixture(t);
+  receiver.accept({ msgs: [message("one", "准备测试附件")] });
+  // Before upgrading the receiver, the old outbox has no attachment columns.
+  for (const column of ["attachment", "attachment_kind", "attachment_digest"]) db.exec(`ALTER TABLE outbox DROP COLUMN ${column}`);
+  assert.equal((await viewer.read()).outgoing, undefined);
+
+  const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j/mUAAAAASUVORK5CYII=", "base64");
+  const photo = { id: "1".repeat(32), filename: "照片.png", source: "album", bytes: png };
+  const voice = { id: "2".repeat(32), filename: "录音.webm", source: "voice", bytes: Buffer.from("synthetic audio") };
+  const file = { id: "3".repeat(32), filename: "演示.txt", source: "file", bytes: Buffer.from("synthetic document") };
+  assert.throws(() => viewer.sendAttachment({ ...file, filename: "../local-file" }), { statusCode: 400 });
+  assert.throws(() => viewer.sendAttachment({ ...file, bytes: Buffer.alloc(0) }), { statusCode: 400 });
+  const first = await viewer.sendAttachment(photo);
+  assert.deepEqual(await viewer.sendAttachment(photo), first);
+  await assert.rejects(viewer.sendAttachment({ ...photo, bytes: Buffer.concat([png, Buffer.of(1)]) }), { statusCode: 409 });
+  await viewer.sendAttachment(voice);
+  await viewer.sendAttachment(file);
+  const pending = (await viewer.read()).outgoing;
+  assert.deepEqual(pending.map(({ attachment, state }) => [attachment, state]),
+    [["file", "pending"], ["voice", "pending"], ["image", "pending"]]);
+  assert.equal(Object.hasOwn(pending[0], "bytes"), false);
+
+  const sent = [];
+  const delivery = createReceiver({ db, account, dataDirectory, workbench: {}, transport: {
+    async send() {},
+    async sendImage(media) { sent.push(["image", media]); },
+    async sendFile(media) {
+      sent.push(["file", media]);
+      if (media.filename === file.filename) throw Object.assign(new Error("synthetic rejection"), { apiCode: -1 });
+    },
+  } });
+  while (await delivery.deliverOne()) { /* Drain the test queue. */ }
+  assert.deepEqual(sent.map(([kind, { filename, context, bytes }]) => [kind, filename, context, Buffer.from(bytes)]),
+    [["image", photo.filename, "synthetic-context", png],
+      ["file", voice.filename, "synthetic-context", voice.bytes], ["file", file.filename, "synthetic-context", file.bytes]]);
+  assert.deepEqual((await viewer.read()).outgoing.map(item => item.state), ["undelivered", "sent", "sent"]);
+  assert.equal(db.prepare("SELECT count(*) AS count FROM outbox WHERE attachment IS NOT NULL").get().count, 0);
+  assert.deepEqual(await viewer.sendAttachment(photo), first);
+  assert.equal(await delivery.deliverOne(), false);
+});
+
 test("viewer shows actual incoming messages, outcomes, tool activity and delivery without transport credentials", async (t) => {
   let now = Date.UTC(2026, 5, 1, 2);
   const earlier = now - 20 * 60_000;
