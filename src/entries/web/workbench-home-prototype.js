@@ -1,353 +1,352 @@
-// Compare the dark queue and light workspace at /?variant=dark and /?variant=light.
-const surface = document.querySelector("#surface");
-const sheet = document.querySelector("#sheet");
-const composer = document.querySelector("#composer");
-const form = document.querySelector("#submission");
-const announcements = document.querySelector("#announcement");
-const timeZone = "Asia/Shanghai";
-const hourClock = new Intl.DateTimeFormat("en-GB", { timeZone, hour: "2-digit", hourCycle: "h23" });
-const dateClock = new Intl.DateTimeFormat("zh-CN", { timeZone, month: "long", day: "numeric", weekday: "long" });
-const timeClock = new Intl.DateTimeFormat("en-GB", { timeZone, hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+import { mountDashboard } from "./workbench-home-dashboard.js";
+import { mountPalette } from "./workbench-home-palette.js";
 
-const titles = { dark: "深色控制台", light: "浅色分区工作台" };
-const states = {
-  failed: ["上传失败", "attention"], review: ["待确认", "attention"],
-  upload: ["上传中", "active"], reading: ["整理笔记", "active"], queued: ["排队中", "active"],
-  done: ["已完成", "done"],
+const drawings = {
+  home: '<path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1Z"/><path d="M9 21v-7h6v7"/>',
+  list: '<rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8 9h8M8 15h8"/>',
+  chart: '<path d="M3 3v17h18M7 16v-3m5 3V8m5 8v-5"/>',
+  finance: '<path d="M3 19h18M5 16l5-6 4 2 5-7m-4 0h4v4"/>',
+  video: '<rect x="3" y="5" width="18" height="14" rx="3"/><path d="m10 9 5 3-5 3Z"/>',
+  knowledge: '<path d="M3 5a7 7 0 0 1 9 2 7 7 0 0 1 9-2v14a7 7 0 0 0-9 2 7 7 0 0 0-9-2ZM12 7v14"/>',
+  pending: '<path d="M4 6h16l2 8v5H2v-5Zm-2 8h6l2 2h4l2-2h6"/>',
+  running: '<path d="M2 12h5l3-7 4 14 3-7h5"/>',
+  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  arrow: '<path d="M4 12h15m-6-6 6 6-6 6"/>',
+  chevron: '<path d="m9 5 7 7-7 7"/>',
+  check: '<path d="m5 12 4 4 10-10"/>',
+  send: '<path d="m3 4 18 8-18 8 4-8Zm4 8h14"/>',
+  close: '<path d="m6 6 12 12M18 6 6 18"/>',
+  search: '<circle cx="11" cy="11" r="6"/><path d="m16 16 4 4"/>',
+  sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M19 5l-1.5 1.5m-11 11L5 19"/>',
+  moon: '<path d="M20 16A8 8 0 0 1 8 4a8.5 8.5 0 1 0 12 12Z"/>',
 };
+const icon = name => `<svg class="icon" viewBox="0 0 24 24" aria-hidden="true">${drawings[name]}</svg>`;
+
+const projects = {
+  finance: { label: "金融", icon: "finance" },
+  video: { label: "视频笔记", icon: "video" },
+  knowledge: { label: "知识库", icon: "knowledge" },
+};
+const views = {
+  home: { title: "工作台首页", location: "首页", icon: "home" },
+  tasks: { title: "全部任务", location: "任务", icon: "list", note: "查看投递、处理和已经完成的任务" },
+  dashboard: { title: "图表看板", location: "看板", icon: "chart", note: "查看任务趋势、处理耗时和投递来源" },
+  finance: { title: "金融任务", location: "金融", icon: "finance", note: "查看早报、A 股复盘和行情采集任务" },
+};
+
 const tasks = [
-  { id: "clip-upload", title: "直播案例录屏.mp4", kind: "视频投递", symbol: "▸",
-    state: "failed", time: "08:41", note: "上传时网络中断。你可以重试这份投递。", stage: "上传视频" },
-  { id: "note-review", title: "AI 剪辑工作流复盘", kind: "视频笔记", symbol: "≡",
-    state: "review", time: "09:02", note: "笔记已生成，摘要和 3 个精华片段可以查看。", stage: "校对摘要" },
-  { id: "clip-product", title: "产品演示片段.mp4", kind: "视频投递", symbol: "▸",
-    state: "upload", progress: 64, time: "09:14", note: "示例文件已传输 64%。", stage: "上传视频" },
-  { id: "note-content", title: "一周选题与素材整理", kind: "抖音链接", symbol: "↗",
-    state: "reading", time: "09:08", note: "转录已完成，正在整理摘要和精华片段。", stage: "整理笔记" },
-  { id: "clip-notes", title: "盘后笔记录屏.mp4", kind: "视频投递", symbol: "▸",
-    state: "queued", time: "09:10", note: "等待上一个任务释放处理位置。", stage: "等待处理" },
-  { id: "brief", title: "今日金融早报", kind: "金融插件", symbol: "◫",
-    state: "done", time: "08:25", note: "情绪、政策、消息、外围四部分已归档。", stage: "归档结果" },
-  { id: "note-growth", title: "产品增长案例拆解", kind: "视频笔记", symbol: "≡",
-    state: "done", time: "08:13", note: "摘要和带时间码的精华片段已就绪。", stage: "归档结果" },
+  {
+    id: "review-market", project: "finance", status: "pending", state: "待确认", step: "A 股复盘",
+    title: "核对龙虎榜补采结果", description: "两条席位净买入金额需要确认。确认后将当前复盘加入运行队列。",
+    action: "加入运行队列",
+  },
+  {
+    id: "clip-upload", project: "video", status: "pending", state: "失败待重试", step: "转录任务",
+    title: "处理视频转录失败", description: "本地录屏已完成上传，转录时连接中断。可以用同一段视频重新开始转录。",
+    action: "重试转录",
+  },
+  {
+    id: "verify-note", project: "knowledge", status: "pending", state: "待审核", step: "精华片段",
+    title: "确认 AI 剪辑笔记的精华片段", description: "已经提取三段精华片段。通过后会在演示队列中标记这条笔记等待归档。",
+    action: "确认归档",
+  },
+  {
+    id: "transcribe", project: "video", status: "running", state: "正在转录", step: "抖音链接",
+    title: "整理视频笔记：AI 剪辑工作流", description: "正在生成带时间码的转录，完成后进入笔记整理。",
+    progress: 68,
+  },
+  {
+    id: "morning-brief", project: "finance", status: "running", state: "采集中", step: "金融早报",
+    title: "采集下一期金融早报素材", description: "当前正在收集复盘统计与外围市场摘要。",
+    progress: 32,
+  },
+  {
+    id: "yesterday-review", project: "finance", status: "done", state: "已完成", step: "A 股复盘",
+    title: "补齐上一交易日的行情统计", description: "涨跌分布、连板梯队和涨停明细已经归档。",
+  },
+  {
+    id: "caption-note", project: "video", status: "done", state: "已完成", step: "微信投递",
+    title: "《快速做短视频字幕》笔记", description: "摘要、清理逐字稿和精华片段已经整理完成。",
+  },
 ];
 
-const getTask = id => tasks.find(task => task.id === id);
-function chooseFromUrl() {
-  const value = new URL(location.href).searchParams.get("variant");
-  return Object.hasOwn(titles, value) ? value : "auto";
-}
-function automaticVariant(now = new Date()) {
-  const hour = Number(hourClock.format(now));
-  return hour >= 18 || hour < 6 ? "dark" : "light";
-}
-let preference = chooseFromUrl();
-let variant = preference === "auto" ? automaticVariant() : preference;
-let selected = tasks[0].id;
-let unread = true;
-let nextSubmission = 1;
-
-function safe(value) {
-  return String(value).replace(/[&<>"']/gu, char => ({
-    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
-  })[char]);
-}
-
-function grouped() {
-  return {
-    attention: tasks.filter(task => states[task.state][1] === "attention"),
-    running: tasks.filter(task => states[task.state][1] === "active"),
-    latest: tasks.filter(task => task.state === "done").slice(0, 3),
-  };
-}
-
-const brand = '<span class="brand"><span class="mark" aria-hidden="true"></span>个人工作台</span>';
-const newButton = '<button class="button primary" data-action="compose"><span aria-hidden="true">＋</span>新建投递</button>';
-const destinations = [
-  ["home", "⌂", "首页"], ["video", "▤", "视频笔记"], ["finance", "◫", "金融"], ["goals", "◎", "我的目标"],
+const activities = [
+  { icon: "check", title: "补齐上一交易日统计", detail: "金融 · 涨跌分布与连板梯队", time: "09:42", task: "yesterday-review" },
+  { icon: "note", title: "生成一条视频笔记", detail: "《快速做短视频字幕》", time: "09:18", task: "caption-note" },
+  { icon: "send", title: "发送金融早报", detail: "微信 · 早报链接已送达", time: "08:28", description: "示例早报已通过微信送达，包含上一交易日统计和外围行情摘要。" },
+  { icon: "note", title: "收到一条微信投递", detail: "抖音链接 · 已加入任务队列", time: "08:16", task: "transcribe" },
 ];
 
-function nav() {
-  return `<nav class="nav" aria-label="工作台导航">${destinations.map(([view, icon, name]) =>
-    `<button data-action="navigate" data-view="${view}"${view === "home" ? ' aria-current="page"' : ' aria-haspopup="dialog"'}><span class="nav-icon" aria-hidden="true">${icon}</span>${name}</button>`
-  ).join("")}</nav>`;
+const get = id => document.getElementById(id);
+const themeSelect = get("theme");
+const content = get("view-content");
+const detail = get("task-detail");
+const timeFormatter = new Intl.DateTimeFormat("zh-CN", {
+  timeZone: "Asia/Shanghai", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+});
+const dateFormatter = new Intl.DateTimeFormat("zh-CN", { timeZone: "Asia/Shanghai", month: "long", day: "numeric", weekday: "long" });
+let currentView = "home";
+let filter = "all";
+let dashboardCleanup;
+let attentionTask;
+let toastTimer;
+let submissionCount = 0;
+
+const mode = new URLSearchParams(location.search).get("theme");
+themeSelect.value = ["dark", "light"].includes(mode) ? mode : "auto";
+
+function updateClock() {
+  const now = new Date();
+  const time = timeFormatter.format(now);
+  const hour = Number(time.slice(0, 2));
+  const theme = themeSelect.value === "auto" ? (hour >= 6 && hour < 18 ? "light" : "dark") : themeSelect.value;
+  if (document.documentElement.dataset.theme !== theme) {
+    document.documentElement.dataset.theme = theme;
+    get("theme-icon").innerHTML = icon(theme === "light" ? "sun" : "moon");
+    document.querySelector('meta[name="theme-color"]').content = theme === "light" ? "#f4f5f8" : "#13151b";
+  }
+  const clock = get("beijing-clock");
+  if (clock.dateTime !== time) {
+    clock.dateTime = time;
+    clock.textContent = `北京 ${time}`;
+  }
+  if (currentView === "home") get("view-note").textContent = dateFormatter.format(now);
 }
 
-function wechat() {
-  const badge = unread ? '<span class="chat-indicator" aria-hidden="true"></span><span class="sr-only">有未读</span>' : "";
-  return `<button class="button secondary" data-action="wechat" aria-haspopup="dialog">${badge}微信会话</button>`;
+const htmlEntities = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
+function escapeHtml(value) {
+  return String(value).replace(/[&<>"']/g, match => htmlEntities[match]);
 }
 
-function header(title, total, id) {
-  return `<div class="section-head"><h2 id="${id}">${title}</h2><span class="total">${total} 项</span></div>`;
+function statusMarkup(task) {
+  if (task.status === "running") {
+    return `<span class="progress-meta" aria-label="进度 ${task.progress}%"><span class="progress-track" aria-hidden="true"><span style="width: ${task.progress}%"></span></span><span>${task.progress}%</span></span>`;
+  }
+  const color = task.state === "失败待重试" ? "error" : task.status;
+  return `<span class="status-pill ${color}"><span class="status-dot"></span>${task.state}</span>`;
 }
 
-function status(task) {
-  const [label, tone] = states[task.state];
-  return `<span class="pill ${tone}">${label}</span>`;
+function taskRows(rows, emptyMessage) {
+  if (!rows.length) return `<div class="empty">${emptyMessage}</div>`;
+  return `<ul class="task-list">${rows.map(task => {
+    const project = projects[task.project];
+    return `
+      <li>
+        <button class="task-row" type="button" data-task-id="${task.id}" aria-haspopup="dialog">
+          <span class="task-type" data-project="${task.project}">${icon(project.icon)}</span>
+          <span><span class="task-name">${escapeHtml(task.title)}</span><span class="task-meta">${project.label} · ${escapeHtml(task.step)}${task.status === "running" ? ` · ${task.state}` : ""}</span></span>
+          ${statusMarkup(task)}
+          <span class="task-arrow">${icon("chevron")}</span>
+        </button>
+      </li>`;
+  }).join("")}</ul>`;
 }
 
-function symbol(task) {
-  return `<span class="task-symbol ${states[task.state][1]}" aria-hidden="true">${task.symbol}</span>`;
-}
-
-function meter(task) {
-  return Number.isFinite(task.progress) ? `<span class="meter" role="progressbar" aria-label="上传进度"
-      aria-valuemin="0" aria-valuemax="100" aria-valuenow="${task.progress}"><span style="width:${task.progress}%"></span></span>` : "";
-}
-
-function queueSection(title, list, id) {
-  const rows = list.map(task => `<li class="queue-row${task.id === selected ? " is-selected" : ""}">
-    <button class="queue-trigger" data-action="task" data-task="${task.id}">
-      ${symbol(task)}
-      <span>
-        <span class="task-name">${safe(task.title)}</span><span class="row-meta meta-block">${task.kind}</span>
-        ${meter(task)}
-      </span>
-      <span class="task-tail">${status(task)}<span class="row-time">${task.progress == null ? task.time : task.progress + "%"}</span></span>
-    </button>
-  </li>`);
-  return `<section aria-labelledby="${id}">${header(title, list.length, id)}<ul class="queue">${rows.join("") ||
-    '<li class="empty">当前没有任务</li>'}</ul></section>`;
-}
-
-function lane(title, list, tone, id) {
-  const rows = list.map(task => `<button class="light-task" data-action="task" data-task="${task.id}" aria-haspopup="dialog">
-    ${symbol(task)}
-    <span class="light-task-main">
-      <span class="task-name">${safe(task.title)}</span>
-      <span class="row-meta meta-block">${task.kind} · ${task.time}${task.progress == null ? "" : " · " + task.progress + "%"}</span>
-      ${meter(task)}
-    </span>
-    <span class="task-end">${status(task)}</span>
-  </button>`);
-  return `<section class="lane ${tone}" aria-labelledby="${id}">${header(title, list.length, id)}${rows.join("") ||
-    '<p class="empty">当前没有任务</p>'}</section>`;
-}
-
-function results(items, extraClass) {
-  const rows = items.map(task => `<li><button class="row-link" data-action="task" data-task="${task.id}">
-    ${symbol(task)}<span><span class="task-name">${safe(task.title)}</span><span class="row-meta meta-block">${task.kind} · ${task.time}</span></span>
-    <span class="end-arrow" aria-hidden="true">›</span></button></li>`);
-  return `<section class="${extraClass}" aria-labelledby="latest-title">${header("最近结果", items.length, "latest-title")}
-    <ul class="results">${rows.join("")}</ul></section>`;
-}
-
-function detail(task) {
-  if (!task) return '<p class="empty">从任务列表选择一项查看详情。</p>';
-  const action = {
-    failed: ["retry", "重试投递"], review: ["accept", "确认结果"],
-    upload: ["advance", "模拟上传完成"], reading: ["advance", "模拟整理完成"], queued: ["advance", "模拟开始处理"],
-  }[task.state];
-  return `<div class="detail-body">
-    ${status(task)}<h3>${safe(task.title)}</h3>
-    <dl class="facts">
-      <div><dt>类型</dt><dd>${task.kind}</dd></div>
-      <div><dt>当前环节</dt><dd>${task.stage}</dd></div>
-      <div><dt>最近更新</dt><dd>${task.time}</dd></div>
-    </dl>
-    ${meter(task)}
-    <ol class="timeline"><li>${task.time} · ${safe(task.note)}</li></ol>
-    ${action ? `<div class="detail-actions"><button class="button primary" data-action="${action[0]}" data-task="${task.id}">${action[1]}</button></div>` : ""}
-  </div>`;
-}
-
-function darkConsole({ attention, running, latest }) {
-  return `<div class="console">
-    <aside class="console-rail">${brand}${nav()}</aside>
-    <div class="console-body">
-      <header class="console-top">${brand}<span class="breadcrumb">首页 / 任务概览</span>
-        <div class="utility"><span class="control-date">${dateClock.format(new Date())}</span>${wechat()}
-          <button class="icon-button mobile-menu" data-action="menu" aria-label="导航菜单" aria-haspopup="dialog">≡</button></div>
-      </header>
-      <main class="console-main" id="main" tabindex="-1">
-        <div class="titlebar"><h1>任务概览</h1>${newButton}</div>
-        <dl class="console-summary">
-          <div><dt>待你处理</dt><dd>${attention.length}</dd></div>
-          <div><dt>正在处理</dt><dd>${running.length}</dd></div>
-          <div><dt>今日完成</dt><dd>${tasks.filter(task => task.state === "done").length}</dd></div>
-        </dl>
-        <div class="console-grid">
-          <div class="stack">${queueSection("需要你处理", attention, "attention-title")}
-            ${queueSection("正在处理", running, "running-title")}</div>
-          <div class="stack">
-            <section class="console-inspector" aria-label="任务详情"><p class="inspector-label">任务详情</p>${detail(getTask(selected))}</section>
-            ${results(latest, "console-results")}
-          </div>
+function taskGroup({ status, label, glyph, color, empty }) {
+  const rows = tasks.filter(task => task.status === status);
+  return `
+    <section class="surface" aria-labelledby="${status}-title">
+      <div class="section-header">
+        <div class="heading-group">
+          <span class="heading-icon ${color}">${icon(glyph)}</span>
+          <h2 id="${status}-title">${label}</h2>
+          <span class="count" aria-label="${rows.length}项">${rows.length}</span>
         </div>
-      </main>
+        <button class="text-button" type="button" data-filter-view="${status}" aria-label="查看所有${label}任务">查看全部 ${icon("arrow")}</button>
+      </div>
+      ${taskRows(rows, empty)}
+    </section>`;
+}
+
+function homeMarkup() {
+  return `<div class="home-grid">
+    <div class="task-stack">
+      ${taskGroup({ status: "pending", label: "待处理", glyph: "pending", color: "attention", empty: "当前没有待处理的任务" })}
+      ${taskGroup({ status: "running", label: "正在运行", glyph: "running", color: "active", empty: "当前没有正在运行的任务" })}
     </div>
+    <section class="surface activity-panel" aria-labelledby="activity-title">
+      <div class="section-header">
+        <div class="heading-group">
+          <span class="heading-icon">${icon("clock")}</span><h2 id="activity-title">今天做了什么</h2>
+        </div>
+      </div>
+      <ol class="activity-list">
+        ${activities.map((activity, index) => `
+          <li>
+            <button class="activity-entry" type="button" data-activity="${index}" aria-haspopup="dialog">
+              <span class="activity-mark ${activity.icon}">${icon(activity.icon === "note" ? "knowledge" : activity.icon)}</span>
+              <span>
+                <span class="activity-name">${escapeHtml(activity.title)}</span>
+                <span class="activity-desc">${escapeHtml(activity.detail)}</span>
+              </span>
+              <time class="activity-time" datetime="${activity.time}">${activity.time}</time>
+            </button>
+          </li>`).join("")}
+      </ol>
+    </section>
   </div>`;
 }
 
-function lightWorkspace({ attention, running, latest }) {
-  return `<header class="light-header"><div class="light-header-inner">${brand}${nav()}${wechat()}</div></header>
-    <main class="light-main" id="main" tabindex="-1">
-      <div class="titlebar"><div><h1>工作台</h1><p>${dateClock.format(new Date())}</p></div>${newButton}</div>
-      <div class="light-grid">${lane("需要你处理", attention, "attention", "attention-title")}
-        ${lane("正在处理", running, "running", "running-title")}</div>
-      ${results(latest, "light-results")}
-    </main>`;
+const filters = { all: "全部", pending: "待处理", running: "正在运行", done: "已完成" };
+
+function taskViewMarkup() {
+  return `<section class="surface" aria-label="任务列表">
+    <div class="task-filters">
+      <div class="filters" role="group" aria-label="任务状态">
+        ${Object.entries(filters).map(([value, label]) => `<button type="button" data-filter="${value}" aria-pressed="${value === filter}">${label}</button>`).join("")}
+      </div>
+      <label class="task-search">${icon("search")}<input id="task-search" autocomplete="off" type="search" placeholder="搜索任务" aria-label="搜索任务"></label>
+    </div>
+    <div id="filtered-rows"></div>
+  </section>`;
 }
 
-function render() {
-  document.documentElement.dataset.variant = variant;
-  document.querySelector("#variant-label").textContent = titles[variant];
-  document.querySelector("#auto-theme").setAttribute("aria-pressed", String(preference === "auto"));
-  surface.innerHTML = variant === "dark" ? darkConsole(grouped()) : lightWorkspace(grouped());
+function showFilteredRows() {
+  const query = get("task-search").value.trim().toLowerCase();
+  const rows = tasks.filter(task =>
+    (currentView !== "finance" || task.project === "finance") &&
+    (filter === "all" || task.status === filter) &&
+    (!query || `${task.title} ${task.step} ${projects[task.project].label}`.toLowerCase().includes(query)));
+  get("filtered-rows").innerHTML = taskRows(rows, "没有符合筛选条件的任务");
 }
 
-function setPreference(next, updateAddress = true) {
-  preference = next;
-  variant = next === "auto" ? automaticVariant() : next;
-  if (updateAddress) {
-    const url = new URL(location.href);
-    if (next === "auto") url.searchParams.delete("variant");
-    else url.searchParams.set("variant", next);
-    try { history.replaceState(null, "", url); } catch { /* Some browsers restrict file URLs. */ }
+function renderView(next = currentView, nextFilter = "all", animate = true) {
+  dashboardCleanup?.();
+  dashboardCleanup = undefined;
+  currentView = next;
+  filter = nextFilter;
+  const view = views[next];
+  get("view-title").textContent = view.title;
+  get("view-note").textContent = view.note ?? "";
+  get("location-label").textContent = view.location;
+  get("location-icon").innerHTML = icon(view.icon);
+  for (const button of document.querySelectorAll("[data-view]")) {
+    if (button.dataset.view === next) button.setAttribute("aria-current", "page");
+    else button.removeAttribute("aria-current");
   }
-  render();
-}
-
-function openSheet(title, contents) {
-  document.querySelector("#sheet-title").textContent = title;
-  document.querySelector("#sheet-content").innerHTML = contents;
-  if (!sheet.open) sheet.showModal();
-}
-
-function focusTask(id) {
-  surface.querySelector(`[data-action="task"][data-task="${id}"]`)?.focus({ preventScroll: true });
-}
-
-function showTask(id) {
-  const task = getTask(id);
-  if (!task) return;
-  selected = id;
-  if (!sheet.open && variant === "dark" && matchMedia("(min-width: 1050px)").matches) {
-    render();
-    focusTask(id);
+  content.classList.remove("view-enter");
+  if (next === "dashboard") {
+    content.replaceChildren();
+    dashboardCleanup = mountDashboard(content);
+  } else if (next === "home") {
+    content.innerHTML = homeMarkup();
   } else {
-    openSheet("任务详情", detail(task));
+    content.innerHTML = taskViewMarkup();
+    showFilteredRows();
   }
+  if (animate) requestAnimationFrame(() => content.classList.add("view-enter"));
+  updateClock();
 }
 
-const updates = {
-  queued: { state: "upload", progress: 12, note: "样例任务已进入上传阶段。", stage: "上传视频" },
-  upload: { state: "reading", note: "上传已完成，正在整理笔记。", stage: "整理笔记" },
-  reading: { state: "review", note: "笔记已经整理好，等待你确认。", stage: "校对摘要" },
-  review: { state: "done", note: "结果已确认，可以从最近结果回看。", stage: "归档结果" },
-};
-const transition = { retry: "queued", accept: "review" };
-
-function applyTask(id, action) {
-  const task = getTask(id);
-  const update = updates[transition[action] ?? task?.state];
-  if (!task || !update) return;
-  delete task.progress;
-  Object.assign(task, update, { time: timeClock.format(new Date()) });
-  if (task.state === "done") {
-    tasks.splice(tasks.indexOf(task), 1);
-    tasks.unshift(task);
-  }
-  if (sheet.open) sheet.close();
-  selected = id;
-  render();
-  announcements.textContent = task.title + " · " + states[task.state][0];
-  focusTask(id);
+function showDetail(kind, markup, item) {
+  attentionTask = item;
+  get("detail-kind").textContent = kind;
+  get("detail-content").innerHTML = markup;
+  detail.showModal();
 }
 
-function showWechat() {
-  unread = false;
-  openSheet("微信会话", `<ol class="chat-log">
-    <li><time>09:02 · 工作台</time>AI 剪辑工作流复盘已生成，可以查看摘要。</li>
-    <li class="owner"><time>09:08 · 你</time>帮我整理一下这段复盘视频。</li>
-    <li><time>09:08 · 工作台</time>已收到，正在整理笔记。</li>
-  </ol>`);
-  sheet.addEventListener("close", () => {
-    render();
-    surface.querySelector('[data-action="wechat"]')?.focus({ preventScroll: true });
-  }, { once: true });
+function showTask(task) {
+  const action = task.status === "running" ? "模拟完成" : task.action;
+  showDetail("任务详情", `
+    <h2 id="detail-title">${escapeHtml(task.title)}</h2>
+    <p>${escapeHtml(task.description)}</p>
+    <dl class="detail-meta">
+      <div><dt>所属模块</dt><dd>${projects[task.project].label}</dd></div>
+      <div><dt>当前状态</dt><dd>${task.state}${task.status === "running" ? ` · ${task.progress}%` : ""}</dd></div>
+    </dl>
+    ${task.status !== "done" && action ? `<div class="detail-footer"><button type="button" class="primary-button" data-task-update>${action}</button></div>` : ""}`, task);
 }
 
-const demoViews = {
-  video: ["视频笔记", "从任务区确认刚完成的笔记，或发起新的投递。", newButton],
-  finance: ["金融", "从最近结果查看今日早报。金融首页还可以进入 A 股复盘。",
-    '<button class="button secondary" data-action="task" data-task="brief">查看早报结果</button>'],
-  goals: ["我的目标", "系统整理视频复盘方法"],
-};
-
-function navigate(view) {
-  if (view === "home") {
-    if (sheet.open) sheet.close();
-    document.querySelector("#main").focus();
+function showActivity(activity) {
+  const task = tasks.find(item => item.id === activity.task);
+  if (task) {
+    showTask(task);
     return;
   }
-  const [title, note, extra] = demoViews[view];
-  openSheet(title, `<p>${note}</p>${extra ? `<div class="detail-actions">${extra}</div>` : ""}`);
+  showDetail("活动详情", `
+    <h2 id="detail-title">${escapeHtml(activity.title)}</h2>
+    <p>${escapeHtml(activity.description)}</p>
+    <dl class="detail-meta"><div><dt>北京时间</dt><dd>${activity.time}</dd></div><div><dt>处理状态</dt><dd>${escapeHtml(activity.detail)}</dd></div></dl>`);
 }
 
-document.addEventListener("click", event => {
-  const button = event.target.closest("[data-action]");
-  if (!button) return;
-  const { action, task, view } = button.dataset;
-  if (action === "cycle") setPreference(variant === "dark" ? "light" : "dark");
-  else if (action === "auto") setPreference("auto");
-  else if (action === "task") showTask(task);
-  else if (["retry", "advance", "accept"].includes(action)) applyTask(task, action);
-  else if (action === "wechat") showWechat();
-  else if (action === "menu") openSheet("导航", nav());
-  else if (action === "navigate") navigate(view);
-  else if (action === "compose") {
-    if (sheet.open) sheet.close();
-    composer.showModal();
-    const field = form.elements.kind.value === "link" ? form.elements.source : form.elements.video;
-    field.focus();
-  } else if (action === "close-sheet") sheet.close();
-  else if (action === "close-composer") composer.close();
-  else if (action === "example") {
-    form.querySelector('[value="link"]').checked = true;
-    updateSubmissionFields();
-    form.elements.source.value = "https://example.com/demo-video";
-    form.elements.source.focus();
-  }
-});
-
-function updateSubmissionFields() {
-  const link = form.elements.kind.value === "link";
-  document.querySelector("#link-field").hidden = !link;
-  document.querySelector("#video-field").hidden = link;
-  form.elements.source.required = link;
+function announce(message) {
+  const toast = get("toast");
+  toast.textContent = message;
+  toast.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { toast.hidden = true; }, 3200);
 }
-form.addEventListener("change", updateSubmissionFields);
-form.addEventListener("submit", event => {
-  event.preventDefault();
-  const link = form.elements.kind.value === "link";
-  if (link && !form.elements.source.value.trim()) return;
-  const filename = form.elements.video.files[0]?.name;
-  const id = "sample-" + nextSubmission++;
-  tasks.unshift({ id, title: link ? "新投递的抖音链接" : filename || "示例视频.mp4",
-    kind: link ? "抖音链接" : "视频投递", symbol: link ? "↗" : "▸",
-    state: "queued", stage: "等待处理", time: timeClock.format(new Date()), note: "样例任务已加入队列。" });
-  form.reset();
-  updateSubmissionFields();
-  composer.close();
-  selected = id;
-  render();
-  focusTask(id);
-  announcements.textContent = "投递已加入正在处理";
+
+function updateTask(task) {
+  const complete = task.status === "running";
+  task.status = complete ? "done" : "running";
+  task.state = complete ? "已完成" : "已入队";
+  task.progress = complete ? 100 : 0;
+  task.description = complete ? "处理完成，已记入今日活动。" : "已加入演示队列，点击任务可模拟处理完成。";
+  activities.unshift({
+    icon: complete ? "check" : "note",
+    title: complete ? "完成一项任务" : "开始处理一项任务",
+    detail: task.title,
+    time: timeFormatter.format(new Date()),
+    task: task.id,
+  });
+  detail.close();
+  renderView(currentView, filter, false);
+  announce(complete ? "已完成，已更新今日活动" : "已加入运行队列");
+}
+
+const palette = mountPalette({
+  onSubmit({ title, source }) {
+    const task = {
+      id: `demo-${++submissionCount}`, project: "video", status: "running", state: "已入队", step: source,
+      title, description: "这条投递已加入演示队列。你可以在这里模拟完成。",
+      progress: 0,
+    };
+    tasks.unshift(task);
+    activities.unshift({ icon: "note", title: "收到一条新投递", detail: source, time: timeFormatter.format(new Date()), task: task.id });
+    renderView("home", "all", false);
+    announce("投递已加入演示队列");
+  },
 });
 
+for (const button of document.querySelectorAll("[data-view]")) {
+  const view = button.dataset.view;
+  button.insertAdjacentHTML("afterbegin", icon(views[view].icon));
+  button.addEventListener("click", () => renderView(view));
+}
+get("compose-icon").innerHTML = icon("plus");
+get("close-detail").innerHTML = icon("close");
+if (/Mac/.test(navigator.userAgent)) get("compose-shortcut").textContent = "⌘ K";
+
+themeSelect.addEventListener("change", updateClock);
+document.addEventListener("visibilitychange", updateClock);
+get("compose-button").addEventListener("click", () => palette.open());
 document.addEventListener("keydown", event => {
-  if (composer.open || sheet.open || event.target.closest("input,textarea,select,[contenteditable]")) return;
-  if (["ArrowLeft", "ArrowRight"].includes(event.key) && !event.altKey && !event.metaKey && !event.ctrlKey) {
-    event.preventDefault();
-    setPreference(variant === "dark" ? "light" : "dark");
+  if (event.key.toLowerCase() !== "k" || (!event.ctrlKey && !event.metaKey) || event.altKey) return;
+  event.preventDefault();
+  if (!document.querySelector("dialog[open]")) palette.open();
+});
+get("close-detail").addEventListener("click", () => detail.close());
+detail.addEventListener("click", event => {
+  if (event.target.closest("[data-task-update]")) updateTask(attentionTask);
+  if (event.target === detail && event.clientX < detail.getBoundingClientRect().left) detail.close();
+});
+content.addEventListener("click", event => {
+  const button = event.target.closest("button");
+  if (!button) return;
+  const { taskId, activity, filterView, filter: status } = button.dataset;
+  if (taskId) showTask(tasks.find(task => task.id === taskId));
+  if (activity !== undefined) showActivity(activities[Number(activity)]);
+  if (filterView) renderView("tasks", filterView);
+  if (status) {
+    filter = status;
+    for (const tab of content.querySelectorAll("[data-filter]")) tab.setAttribute("aria-pressed", String(tab === button));
+    showFilteredRows();
   }
 });
-window.addEventListener("popstate", () => setPreference(chooseFromUrl(), false));
-function updateAutomaticTheme() {
-  if (preference === "auto" && automaticVariant() !== variant) setPreference("auto", false);
-}
-document.addEventListener("visibilitychange", updateAutomaticTheme);
-setInterval(updateAutomaticTheme, 20_000);
-render();
+content.addEventListener("input", event => {
+  if (event.target.id === "task-search") showFilteredRows();
+});
+renderView();
+setInterval(updateClock, 1000);

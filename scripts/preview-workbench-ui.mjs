@@ -3,10 +3,21 @@ import { createServer } from "node:http";
 import { parseArgs } from "node:util";
 
 const { values } = parseArgs({ options: { port: { type: "string", default: "8791" }, output: { type: "string" } } });
-const files = ["html", "css", "js"].map(ext => new URL(`../src/entries/web/workbench-home-prototype.${ext}`, import.meta.url));
-const [template, css, js] = await Promise.all(files.map(file => readFile(file, "utf8")));
+function readAsset(name) {
+  return readFile(new URL(`../src/entries/web/workbench-home-${name}`, import.meta.url), "utf8");
+}
+
+const [template, shellCss, shellJs, dashboardCss, dashboardJs, paletteCss, paletteJs] = await Promise.all([
+  readAsset("prototype.html"), readAsset("prototype.css"), readAsset("prototype.js"),
+  readAsset("dashboard.css"), readAsset("dashboard.js"), readAsset("palette.css"), readAsset("palette.js"),
+]);
+
+const moduleUrl = source => `data:text/javascript;base64,${Buffer.from(source).toString("base64")}`;
+const js = shellJs.replace("./workbench-home-dashboard.js", moduleUrl(dashboardJs))
+  .replace("./workbench-home-palette.js", moduleUrl(paletteJs));
+const css = [shellCss, dashboardCss, paletteCss].join("\n");
 const html = template.replace("<!-- prototype stylesheet -->", () => `<style>\n${css}</style>`)
-  .replace("<!-- prototype script -->", () => `<script>\n${js}</script>`);
+  .replace("<!-- prototype script -->", () => `<script type="module">\n${js}</script>`);
 
 if (values.output) {
   await writeFile(values.output, html);
