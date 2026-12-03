@@ -1,7 +1,21 @@
-/* The atmospheric treatment keeps the same workbench layout and controls. */
+/* Only the glow variant changes the workbench's base and panel materials. */
 .ambient-field,
 .ambient-cursor {
   display: none;
+}
+
+:root[data-variant="glow"] {
+  --bg: #f6f4f8;
+  --header-surface: #fffaf7a6;
+  --glass-fill: color-mix(in srgb, var(--panel) 57%, transparent);
+}
+
+:root[data-variant="glow"][data-theme="dark"] {
+  --bg: #09090b;
+  --surface: #151318;
+  --panel: #221e25;
+  --header-surface: #110e14a3;
+  --glass-fill: color-mix(in srgb, var(--panel) 63%, transparent);
 }
 
 html[data-variant="glow"] .workspace {
@@ -19,64 +33,99 @@ html[data-variant="glow"] .ambient-field {
   position: absolute;
   inset: 0 0 auto;
   z-index: 0;
-  height: min(86vh, 820px);
+  height: min(99vh, 940px);
   overflow: hidden;
   pointer-events: none;
-  mask-image: linear-gradient(#000 0 72%, transparent 100%);
+  mask-image: linear-gradient(#000 0 69%, transparent);
+}
+
+html[data-variant="glow"][data-theme="dark"] .ambient-field {
+  height: min(83vh, 790px);
+  mask-image: linear-gradient(#000 0 48%, #0009 75%, transparent);
 }
 
 html[data-variant="glow"] .ambient-blob {
   position: absolute;
   inset: 0 auto auto 0;
-  width: clamp(470px, 73vw, 1020px);
-  height: clamp(350px, 55vw, 660px);
-  border-radius: 47% 53% 62% 38% / 42% 44% 56% 58%;
+  width: clamp(510px, 81vw, 1140px);
+  height: clamp(370px, 51vw, 670px);
   background:
-    radial-gradient(ellipse 52% 56% at 55% 44%, #ffb49ab0, #ffbe9c66 49%, transparent 97%),
-    radial-gradient(ellipse 49% 55% at 35% 54%, #f7a7bd82, #f8afd13d 50%, transparent 98%),
-    radial-gradient(ellipse 42% 51% at 72% 36%, #ffdc9cb8, #ffe8b93e 55%, transparent 95%);
-  filter: blur(clamp(24px, 3.5vw, 55px));
-  opacity: .88;
-  transform: translate3d(63vw, 115px, 0) translate(-50%, -50%);
+    radial-gradient(ellipse 48% 47% at 43% 37%, #ffab99c9, #ffa5b474 51%, transparent 97%),
+    radial-gradient(ellipse 45% 49% at 65% 48%, #ffbf89c4, #ffd0a273 49%, transparent 97%),
+    radial-gradient(ellipse 36% 36% at 52% 69%, #ef94c6a9, #f4b2d94d 55%, transparent 98%),
+    radial-gradient(ellipse 43% 39% at 68% 68%, #ffe2aab3, #ffd7b354 59%, transparent 98%);
+  filter: blur(clamp(24px, 3.3vw, 48px));
+  opacity: .94;
+  transform: translate3d(64vw, 26vh, 0) translate(-50%, -50%) rotate(-10deg);
   will-change: transform, opacity;
 }
 
 html[data-variant="glow"] .ambient-wash {
-  width: clamp(420px, 64vw, 880px);
-  height: clamp(340px, 53vw, 620px);
-  border-radius: 62% 38% 43% 57% / 50% 64% 36% 50%;
+  width: clamp(470px, 69vw, 1030px);
+  height: clamp(360px, 49vw, 640px);
   background:
-    radial-gradient(ellipse 56% 51% at 39% 48%, #d2bbf4a3, #e2cbf25c 47%, transparent 94%),
-    radial-gradient(ellipse 45% 53% at 67% 33%, #f9b7bd85, #f9d3d449 49%, transparent 94%),
-    radial-gradient(ellipse 49% 46% at 63% 69%, #cbe4fa7d, #d9ebfc36 52%, transparent 96%);
-  opacity: .7;
-  transform: translate3d(23vw, 265px, 0) translate(-50%, -50%);
+    radial-gradient(ellipse 46% 42% at 31% 47%, #bca0edc2, #d7b4ef65 54%, transparent 97%),
+    radial-gradient(ellipse 47% 47% at 55% 28%, #9eb8f7a3, #aec5fa5c 52%, transparent 96%),
+    radial-gradient(ellipse 44% 44% at 67% 59%, #f1a5d6bb, #e7baf26a 48%, transparent 98%);
+  opacity: .9;
+  transform: translate3d(20vw, 26vh, 0) translate(-50%, -50%) rotate(12deg);
+}
+
+html[data-variant="glow"] .ambient-mist {
+  width: clamp(480px, 75vw, 1080px);
+  height: clamp(370px, 50vw, 660px);
+  background:
+    radial-gradient(ellipse 49% 47% at 38% 48%, #85ddc6c4, #a9eddb6b 55%, transparent 96%),
+    radial-gradient(ellipse 45% 42% at 61% 32%, #90caf5b3, #b9e2f765 50%, transparent 99%),
+    radial-gradient(ellipse 41% 45% at 68% 64%, #f8dea7af, #fff0c557 58%, transparent 96%);
+  opacity: .89;
+  transform: translate3d(46vw, 54vh, 0) translate(-50%, -50%) rotate(-14deg);
 }
 
 html[data-variant="glow"][data-theme="dark"] .ambient-blob {
+  width: clamp(470px, 73vw, 1020px);
+  height: clamp(350px, 55vw, 660px);
   background:
-    radial-gradient(ellipse 55% 54% at 55% 41%, #c1715d94, #a24d4d52 44%, transparent 95%),
-    radial-gradient(ellipse 40% 50% at 28% 58%, #764c8e78, #6d487431 45%, transparent 97%),
-    radial-gradient(ellipse 43% 48% at 71% 58%, #b9707852, #904f5c35 44%, transparent 95%);
+    radial-gradient(ellipse 55% 54% at 55% 41%, #c1715dae, #a24d4d62 44%, transparent 95%),
+    radial-gradient(ellipse 40% 50% at 28% 58%, #764c8e86, #6d487438 45%, transparent 97%),
+    radial-gradient(ellipse 43% 48% at 71% 58%, #b970785d, #904f5c35 44%, transparent 95%);
+  transform: translate3d(65vw, 16vh, 0) translate(-50%, -50%);
 }
 
 html[data-variant="glow"][data-theme="dark"] .ambient-wash {
+  width: clamp(420px, 64vw, 880px);
+  height: clamp(340px, 53vw, 620px);
   background:
-    radial-gradient(ellipse 56% 51% at 42% 47%, #69528c8c, #57427547 49%, transparent 98%),
-    radial-gradient(ellipse 47% 50% at 68% 36%, #a84f684d, #7d465624 47%, transparent 96%),
-    radial-gradient(ellipse 49% 44% at 63% 68%, #4a527b70, #3f4a732d 51%, transparent 93%);
+    radial-gradient(ellipse 56% 51% at 42% 47%, #69528c99, #57427553 49%, transparent 98%),
+    radial-gradient(ellipse 47% 50% at 68% 36%, #a84f6852, #7d465624 47%, transparent 96%),
+    radial-gradient(ellipse 49% 44% at 63% 68%, #4a527b75, #3f4a732d 51%, transparent 93%);
+  transform: translate3d(26vw, 35vh, 0) translate(-50%, -50%) rotate(-6deg);
 }
 
-html[data-variant="glow"] .task-stack {
-  background: color-mix(in srgb, var(--panel) 89%, transparent);
+html[data-variant="glow"][data-theme="dark"] .ambient-mist {
+  display: none;
+}
+
+html[data-variant="glow"] .task-stack,
+html[data-variant="glow"] #view-content > .surface,
+html[data-variant="glow"] .wb-dashboard-card {
+  background: var(--glass-fill);
 }
 
 html[data-variant="glow"] .activity-panel {
   background: linear-gradient(
     138deg,
-    color-mix(in srgb, var(--panel) 77%, var(--accent-soft)),
-    color-mix(in srgb, var(--panel) 89%, transparent) 64%
+    color-mix(in srgb, var(--glass-fill) 87%, var(--accent-soft)),
+    var(--glass-fill) 64%
   );
+}
+
+html[data-variant="glow"] .section-header {
+  background: color-mix(in srgb, var(--surface) 20%, transparent);
+}
+
+html[data-variant="glow"] .wb-dashboard-kpi {
+  background: linear-gradient(142deg, color-mix(in srgb, var(--glass-fill) 92%, var(--wb-dashboard-metric)), var(--glass-fill) 72%);
 }
 
 @media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
@@ -93,7 +142,7 @@ html[data-variant="glow"] .activity-panel {
       radial-gradient(circle, #ffab8836 0%, #e1718522 20%, #ca759116 44%, transparent 71%);
     opacity: 0;
     transform: translate3d(-200px, -200px, 0);
-    transition: opacity .25s ease;
+    transition: opacity .13s ease-out;
     mix-blend-mode: screen;
     pointer-events: none;
     will-change: transform, opacity;
@@ -101,20 +150,27 @@ html[data-variant="glow"] .activity-panel {
 
   html[data-variant="glow"][data-theme="dark"] .ambient-cursor.is-visible {
     opacity: .84;
+    transition: none;
   }
 }
 
 @media (max-width: 580px) {
   html[data-variant="glow"] .ambient-field {
+    height: min(89vh, 690px);
+  }
+
+  html[data-variant="glow"][data-theme="dark"] .ambient-field {
     height: min(76vh, 590px);
   }
 
-  html[data-variant="glow"] .ambient-blob {
+  html[data-variant="glow"] .ambient-blob,
+  html[data-variant="glow"][data-theme="dark"] .ambient-blob {
     width: max(460px, 120vw);
     height: 440px;
   }
 
-  html[data-variant="glow"] .ambient-wash {
+  html[data-variant="glow"] .ambient-wash,
+  html[data-variant="glow"][data-theme="dark"] .ambient-wash {
     width: max(380px, 107vw);
     height: 390px;
   }
@@ -122,13 +178,6 @@ html[data-variant="glow"] .activity-panel {
 
 @media (prefers-reduced-motion: reduce) {
   html[data-variant="glow"] .ambient-blob {
-    transform: translate3d(63vw, 115px, 0) translate(-50%, -50%) !important;
-    opacity: .83 !important;
     will-change: auto;
-  }
-
-  html[data-variant="glow"] .ambient-wash {
-    transform: translate3d(23vw, 265px, 0) translate(-50%, -50%) !important;
-    opacity: .64 !important;
   }
 }

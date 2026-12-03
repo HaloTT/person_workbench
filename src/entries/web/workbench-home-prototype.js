@@ -126,6 +126,11 @@ function selectVariant(variant) {
   updateCompareButtons();
   if (currentView !== "dashboard") refreshTaskView();
   updateClock();
+  updateThemeColor();
+}
+
+function updateThemeColor() {
+  document.querySelector('meta[name="theme-color"]').content = getComputedStyle(root).getPropertyValue("--bg").trim();
 }
 
 function updateClock() {
@@ -136,11 +141,8 @@ function updateClock() {
   if (document.documentElement.dataset.theme !== theme) {
     document.documentElement.dataset.theme = theme;
     get("theme-icon").innerHTML = icon(theme === "light" ? "sun" : "moon");
+    updateThemeColor();
   }
-  const themeColor = root.dataset.treatment === "command"
-    ? (theme === "light" ? "#f6f1ed" : "#171518")
-    : (theme === "light" ? "#f4f5f8" : "#13151b");
-  document.querySelector('meta[name="theme-color"]').content = themeColor;
   const clock = get("beijing-clock");
   if (clock.dateTime !== time) {
     clock.dateTime = time;

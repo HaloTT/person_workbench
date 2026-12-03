@@ -8,13 +8,14 @@ function nextPoint(previous) {
     x: tooClose ? (previous.x > .55 ? randomBetween(.15, .33) : randomBetween(.72, .97)) : x,
     y,
     scale: randomBetween(.85, 1.18),
-    opacity: randomBetween(.66, 1),
+    angle: randomBetween(-14, 14),
+    opacity: randomBetween(.73, 1),
   };
 }
 
 function driftFrame(point, width, height) {
   return {
-    transform: `translate3d(${width * point.x}px, ${height * point.y}px, 0) translate(-50%, -50%) scale(${point.scale})`,
+    transform: `translate3d(${width * point.x}px, ${height * point.y}px, 0) translate(-50%, -50%) rotate(${point.angle}deg) scale(${point.scale})`,
     opacity: point.opacity,
     easing: "cubic-bezier(.46, .08, .42, .96)",
   };
@@ -31,9 +32,6 @@ export function mountAmbient() {
   let sceneWidth = 0;
   let sceneHeight = 0;
   let followFrame = 0;
-  let lastFrameAt = 0;
-  let x = 0;
-  let y = 0;
   let targetX = 0;
   let targetY = 0;
 
@@ -41,7 +39,7 @@ export function mountAmbient() {
     const passage = [from];
     for (let count = 0; count < 3; count++) passage.push(nextPoint(passage.at(-1)));
     const animation = blob.element.animate(passage.map(point => driftFrame(point, sceneWidth, sceneHeight)), {
-      duration: scene === "dark" ? randomBetween(42000, 57000) : randomBetween(61000, 79000),
+      duration: scene === "dark" ? randomBetween(42000, 57000) : randomBetween(40000, 56000),
       fill: "both",
     });
     blob.animation = animation;
@@ -57,7 +55,6 @@ export function mountAmbient() {
     cursor.classList.remove("is-visible");
     cancelAnimationFrame(followFrame);
     followFrame = 0;
-    lastFrameAt = 0;
   }
 
   function syncScene() {
@@ -74,46 +71,28 @@ export function mountAmbient() {
       blob.animation = null;
     }
     if (!scene || !width || !height) return;
-    const starts = [
-      { x: .82, y: .15, scale: 1, opacity: .93 },
-      { x: .36, y: .38, scale: 1, opacity: .77 },
+    const starts = scene === "dark" ? [
+      { x: .81, y: .19, scale: 1, angle: 0, opacity: .93 },
+      { x: .33, y: .47, scale: .92, angle: -6, opacity: .80 },
+    ] : [
+      { x: .82, y: .28, scale: 1.05, angle: -10, opacity: .94 },
+      { x: .24, y: .28, scale: 1.04, angle: 12, opacity: .90 },
+      { x: .54, y: .62, scale: .98, angle: -14, opacity: .89 },
     ];
-    blobs.forEach((blob, index) => wander(blob, starts[index]));
+    starts.forEach((point, index) => wander(blobs[index], point));
   }
 
   function placeCursor() {
-    cursor.style.transform = `translate3d(${x}px, ${y}px, 0) translate(-50%, -50%)`;
-  }
-
-  function followPointer(frameAt) {
-    const elapsed = frameAt - (lastFrameAt || frameAt - 16);
-    const easing = 1 - Math.exp(-elapsed / 85);
-    lastFrameAt = frameAt;
-    x += (targetX - x) * easing;
-    y += (targetY - y) * easing;
-    if (Math.hypot(targetX - x, targetY - y) < .6) {
-      x = targetX;
-      y = targetY;
-      followFrame = 0;
-      lastFrameAt = 0;
-    } else {
-      followFrame = requestAnimationFrame(followPointer);
-    }
-    placeCursor();
+    followFrame = 0;
+    cursor.style.transform = `translate3d(${targetX}px, ${targetY}px, 0) translate(-50%, -50%)`;
+    cursor.classList.add("is-visible");
   }
 
   window.addEventListener("pointermove", event => {
     if (scene !== "dark" || !mouse.matches || event.pointerType !== "mouse") return;
     targetX = event.clientX;
     targetY = event.clientY;
-    if (!cursor.classList.contains("is-visible")) {
-      x = targetX;
-      y = targetY;
-      placeCursor();
-      cursor.classList.add("is-visible");
-    } else if (!followFrame) {
-      followFrame = requestAnimationFrame(followPointer);
-    }
+    if (!followFrame) followFrame = requestAnimationFrame(placeCursor);
   }, { passive: true });
   window.addEventListener("pointerout", event => {
     if (!event.relatedTarget) hideCursor();
