@@ -7,15 +7,16 @@ function readAsset(name) {
   return readFile(new URL(`../src/entries/web/workbench-home-${name}`, import.meta.url), "utf8");
 }
 
-const [template, shellCss, shellJs, dashboardCss, dashboardJs, paletteCss, paletteJs] = await Promise.all([
-  readAsset("prototype.html"), readAsset("prototype.css"), readAsset("prototype.js"),
-  readAsset("dashboard.css"), readAsset("dashboard.js"), readAsset("palette.css"), readAsset("palette.js"),
+const [template, shellCss, shellJs, commandCss, dashboardCss, dashboardCommandCss, dashboardJs, paletteCss, paletteJs] = await Promise.all([
+  readAsset("prototype.html"), readAsset("prototype.css"), readAsset("prototype.js"), readAsset("command.css"),
+  readAsset("dashboard.css"), readAsset("dashboard-command.css"), readAsset("dashboard.js"),
+  readAsset("palette.css"), readAsset("palette.js"),
 ]);
 
 const moduleUrl = source => `data:text/javascript;base64,${Buffer.from(source).toString("base64")}`;
 const js = shellJs.replace("./workbench-home-dashboard.js", moduleUrl(dashboardJs))
   .replace("./workbench-home-palette.js", moduleUrl(paletteJs));
-const css = [shellCss, dashboardCss, paletteCss].join("\n");
+const css = [shellCss, commandCss, dashboardCss, dashboardCommandCss, paletteCss].join("\n");
 const html = template.replace("<!-- prototype stylesheet -->", () => `<style>\n${css}</style>`)
   .replace("<!-- prototype script -->", () => `<script type="module">\n${js}</script>`);
 

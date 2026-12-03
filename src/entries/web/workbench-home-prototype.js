@@ -17,6 +17,8 @@ const drawings = {
   check: '<path d="m5 12 4 4 10-10"/>',
   send: '<path d="m3 4 18 8-18 8 4-8Zm4 8h14"/>',
   close: '<path d="m6 6 12 12M18 6 6 18"/>',
+  more: '<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',
+  pin: '<path d="M15 3h-6l1 6-4 4v2h12v-2l-4-4ZM12 15v6"/>',
   search: '<circle cx="11" cy="11" r="6"/><path d="m16 16 4 4"/>',
   sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M19 5l-1.5 1.5m-11 11L5 19"/>',
   moon: '<path d="M20 16A8 8 0 0 1 8 4a8.5 8.5 0 1 0 12 12Z"/>',
@@ -82,6 +84,7 @@ const get = id => document.getElementById(id);
 const themeSelect = get("theme");
 const content = get("view-content");
 const detail = get("task-detail");
+const rowMenu = get("row-menu");
 const timeFormatter = new Intl.DateTimeFormat("zh-CN", {
   timeZone: "Asia/Shanghai", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
 });
@@ -92,9 +95,31 @@ let dashboardCleanup;
 let attentionTask;
 let toastTimer;
 let submissionCount = 0;
+let menuTrigger;
 
-const mode = new URLSearchParams(location.search).get("theme");
+const params = new URLSearchParams(location.search);
+const mode = params.get("theme");
 themeSelect.value = ["dark", "light"].includes(mode) ? mode : "auto";
+const root = document.documentElement;
+root.dataset.variant = params.get("variant") === "inbox" ? "inbox" : "command";
+const compareButtons = document.querySelectorAll("[data-preview-variant]");
+
+function updateCompareButtons() {
+  for (const button of compareButtons) {
+    button.setAttribute("aria-pressed", String(button.dataset.previewVariant === root.dataset.variant));
+  }
+}
+
+function selectVariant(variant) {
+  if (root.dataset.variant === variant) return;
+  root.dataset.variant = variant;
+  const url = new URL(location.href);
+  url.searchParams.set("variant", variant);
+  history.replaceState(null, "", url);
+  updateCompareButtons();
+  if (currentView !== "dashboard") refreshTaskView();
+  updateClock();
+}
 
 function updateClock() {
   const now = new Date();
@@ -104,8 +129,11 @@ function updateClock() {
   if (document.documentElement.dataset.theme !== theme) {
     document.documentElement.dataset.theme = theme;
     get("theme-icon").innerHTML = icon(theme === "light" ? "sun" : "moon");
-    document.querySelector('meta[name="theme-color"]').content = theme === "light" ? "#f4f5f8" : "#13151b";
   }
+  const themeColor = root.dataset.variant === "command"
+    ? (theme === "light" ? "#f6f1ed" : "#171518")
+    : (theme === "light" ? "#f4f5f8" : "#13151b");
+  document.querySelector('meta[name="theme-color"]').content = themeColor;
   const clock = get("beijing-clock");
   if (clock.dateTime !== time) {
     clock.dateTime = time;
@@ -129,16 +157,19 @@ function statusMarkup(task) {
 
 function taskRows(rows, emptyMessage) {
   if (!rows.length) return `<div class="empty">${emptyMessage}</div>`;
-  return `<ul class="task-list">${rows.map(task => {
+  const command = root.dataset.variant === "command";
+  const orderedRows = command ? rows.toSorted((left, right) => Number(!!right.pinned) - Number(!!left.pinned)) : rows;
+  return `<ul class="task-list">${orderedRows.map(task => {
     const project = projects[task.project];
     return `
-      <li>
+      <li${command ? ' class="command-row"' : ""}>
         <button class="task-row" type="button" data-task-id="${task.id}" aria-haspopup="dialog">
           <span class="task-type" data-project="${task.project}">${icon(project.icon)}</span>
-          <span><span class="task-name">${escapeHtml(task.title)}</span><span class="task-meta">${project.label} · ${escapeHtml(task.step)}${task.status === "running" ? ` · ${task.state}` : ""}</span></span>
+          <span><span class="task-name">${command && task.pinned ? `<span class="pin-marker" title="已置顶">${icon("pin")}<span class="sr-only">已置顶</span></span>` : ""}${escapeHtml(task.title)}</span><span class="task-meta">${project.label} · ${escapeHtml(task.step)}${task.status === "running" ? ` · ${task.state}` : ""}</span></span>
           ${statusMarkup(task)}
-          <span class="task-arrow">${icon("chevron")}</span>
+          ${command ? "" : `<span class="task-arrow">${icon("chevron")}</span>`}
         </button>
+        ${command ? `<button type="button" class="row-more" data-row-menu="${task.id}" popovertarget="row-menu" aria-label="${escapeHtml(task.title)}的行内操作" aria-haspopup="menu" aria-expanded="false" aria-controls="row-menu" title="任务操作">${icon("more")}</button>` : ""}
       </li>`;
   }).join("")}</ul>`;
 }
@@ -212,6 +243,7 @@ function showFilteredRows() {
 }
 
 function renderView(next = currentView, nextFilter = "all", animate = true) {
+  closeRowMenu();
   dashboardCleanup?.();
   dashboardCleanup = undefined;
   currentView = next;
@@ -239,6 +271,14 @@ function renderView(next = currentView, nextFilter = "all", animate = true) {
   updateClock();
 }
 
+function refreshTaskView() {
+  if (currentView === "home") {
+    renderView("home", filter, false);
+    return;
+  }
+  showFilteredRows();
+}
+
 function showDetail(kind, markup, item) {
   attentionTask = item;
   get("detail-kind").textContent = kind;
@@ -247,7 +287,7 @@ function showDetail(kind, markup, item) {
 }
 
 function showTask(task) {
-  const action = task.status === "running" ? "模拟完成" : task.action;
+  const action = taskAction(task);
   showDetail("任务详情", `
     <h2 id="detail-title">${escapeHtml(task.title)}</h2>
     <p>${escapeHtml(task.description)}</p>
@@ -255,8 +295,81 @@ function showTask(task) {
       <div><dt>所属模块</dt><dd>${projects[task.project].label}</dd></div>
       <div><dt>当前状态</dt><dd>${task.state}${task.status === "running" ? ` · ${task.progress}%` : ""}</dd></div>
     </dl>
-    ${task.status !== "done" && action ? `<div class="detail-footer"><button type="button" class="primary-button" data-task-update>${action}</button></div>` : ""}`, task);
+    ${action ? `<div class="detail-footer"><button type="button" class="primary-button" data-task-update>${action}</button></div>` : ""}`, task);
 }
+
+function taskAction(task) {
+  if (task.status === "running") return "模拟完成";
+  if (task.status === "pending") return task.action;
+  return "";
+}
+
+function closeRowMenu(restoreFocus = false) {
+  const trigger = menuTrigger;
+  if (rowMenu.matches(":popover-open")) rowMenu.hidePopover();
+  if (restoreFocus) trigger?.focus();
+}
+
+function openRowMenu(trigger, task) {
+  if (menuTrigger === trigger) {
+    closeRowMenu(true);
+    return;
+  }
+  closeRowMenu();
+  const action = taskAction(task);
+  rowMenu.innerHTML = [
+    action && `<button type="button" role="menuitem" tabindex="-1" data-inline-action="advance">${icon(task.status === "running" ? "check" : "running")}${action}</button>`,
+    `<button type="button" role="menuitem" tabindex="-1" data-inline-action="pin">${icon("pin")}${task.pinned ? "取消置顶" : "置顶任务"}</button>`,
+    `<button type="button" role="menuitem" tabindex="-1" data-inline-action="details">${icon("list")}查看详情</button>`,
+  ].filter(Boolean).join("");
+  menuTrigger = trigger;
+  trigger.setAttribute("aria-expanded", "true");
+  rowMenu.showPopover({ source: trigger });
+  const anchor = trigger.getBoundingClientRect();
+  rowMenu.style.left = `${Math.max(8, anchor.right - rowMenu.offsetWidth)}px`;
+  rowMenu.style.top = `${anchor.bottom + rowMenu.offsetHeight + 12 > innerHeight
+    ? Math.max(8, anchor.top - rowMenu.offsetHeight - 4)
+    : anchor.bottom + 4}px`;
+  rowMenu.querySelector("button").focus({ preventScroll: true });
+}
+
+rowMenu.addEventListener("beforetoggle", event => {
+  if (event.newState !== "closed") return;
+  menuTrigger?.setAttribute("aria-expanded", "false");
+  menuTrigger = undefined;
+});
+rowMenu.addEventListener("keydown", event => {
+  const keys = ["ArrowDown", "ArrowUp", "Home", "End", "Escape"];
+  if (!keys.includes(event.key)) return;
+  event.preventDefault();
+  if (event.key === "Escape") {
+    closeRowMenu(true);
+    return;
+  }
+  const buttons = Array.from(rowMenu.querySelectorAll("button"));
+  const currentIndex = buttons.indexOf(document.activeElement);
+  const offset = event.key === "ArrowDown" ? 1 : -1;
+  const nextIndex = event.key === "Home" ? 0
+    : event.key === "End" ? buttons.length - 1
+    : (currentIndex + offset + buttons.length) % buttons.length;
+  buttons[nextIndex].focus();
+});
+rowMenu.addEventListener("click", event => {
+  const action = event.target.closest("[data-inline-action]")?.dataset.inlineAction;
+  if (!action || !menuTrigger) return;
+  const task = tasks.find(item => item.id === menuTrigger.dataset.rowMenu);
+  closeRowMenu(action === "details");
+  if (action === "advance") updateTask(task);
+  if (action === "details") showTask(task);
+  if (action === "pin") {
+    task.pinned = !task.pinned;
+    refreshTaskView();
+    content.querySelector(`[data-row-menu="${task.id}"]`)?.focus({ preventScroll: true });
+    announce(task.pinned ? "任务已置顶" : "已取消置顶");
+  }
+});
+window.addEventListener("resize", () => closeRowMenu());
+window.addEventListener("scroll", () => closeRowMenu(), { passive: true });
 
 function showActivity(activity) {
   const task = tasks.find(item => item.id === activity.task);
@@ -291,12 +404,15 @@ function updateTask(task) {
     time: timeFormatter.format(new Date()),
     task: task.id,
   });
-  detail.close();
-  renderView(currentView, filter, false);
+  if (detail.open) detail.close();
+  refreshTaskView();
+  const nextFocus = content.querySelector(`[data-task-id="${task.id}"]`) ?? get("main");
+  nextFocus.focus({ preventScroll: true });
   announce(complete ? "已完成，已更新今日活动" : "已加入运行队列");
 }
 
 const palette = mountPalette({
+  onCommand: view => renderView(view),
   onSubmit({ title, source }) {
     const task = {
       id: `demo-${++submissionCount}`, project: "video", status: "running", state: "已入队", step: source,
@@ -321,11 +437,20 @@ if (/Mac/.test(navigator.userAgent)) get("compose-shortcut").textContent = "⌘ 
 
 themeSelect.addEventListener("change", updateClock);
 document.addEventListener("visibilitychange", updateClock);
-get("compose-button").addEventListener("click", () => palette.open());
+for (const button of compareButtons) {
+  button.addEventListener("click", () => selectVariant(button.dataset.previewVariant));
+}
+get("compose-button").addEventListener("click", () => {
+  closeRowMenu();
+  palette.open();
+});
 document.addEventListener("keydown", event => {
   if (event.key.toLowerCase() !== "k" || (!event.ctrlKey && !event.metaKey) || event.altKey) return;
   event.preventDefault();
-  if (!document.querySelector("dialog[open]")) palette.open();
+  if (!document.querySelector("dialog[open]")) {
+    closeRowMenu();
+    palette.open();
+  }
 });
 get("close-detail").addEventListener("click", () => detail.close());
 detail.addEventListener("click", event => {
@@ -335,7 +460,11 @@ detail.addEventListener("click", event => {
 content.addEventListener("click", event => {
   const button = event.target.closest("button");
   if (!button) return;
-  const { taskId, activity, filterView, filter: status } = button.dataset;
+  const { taskId, activity, filterView, filter: status, rowMenu: menuTaskId } = button.dataset;
+  if (menuTaskId) {
+    event.preventDefault();
+    openRowMenu(button, tasks.find(task => task.id === menuTaskId));
+  }
   if (taskId) showTask(tasks.find(task => task.id === taskId));
   if (activity !== undefined) showActivity(activities[Number(activity)]);
   if (filterView) renderView("tasks", filterView);
@@ -348,5 +477,6 @@ content.addEventListener("click", event => {
 content.addEventListener("input", event => {
   if (event.target.id === "task-search") showFilteredRows();
 });
+updateCompareButtons();
 renderView();
 setInterval(updateClock, 1000);

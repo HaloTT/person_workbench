@@ -270,7 +270,7 @@ export function mountDashboard(container) {
   const resize = new ResizeObserver(drawTrend);
   resize.observe(plot);
   const theme = new MutationObserver(drawTrend);
-  theme.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+  theme.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "data-variant"] });
   return () => {
     resize.disconnect();
     theme.disconnect();

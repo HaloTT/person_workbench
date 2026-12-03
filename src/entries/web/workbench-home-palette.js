@@ -1,7 +1,12 @@
 const demoUrl = "https://example.com/videos/editing-notes";
-const commands = [
+const submissionCommands = [
   { id: "link", icon: "link", title: "投递视频链接", description: "粘贴抖音等平台的分享链接或文案", keywords: "链接 网址 抖音 文案 link url" },
   { id: "video", icon: "video", title: "选择本地视频", description: "从设备选择录屏或视频文件", keywords: "本地 上传 视频 录屏 文件 upload video" },
+];
+const navigationCommands = [
+  { id: "home", icon: "home", title: "返回工作台首页", description: "查看待处理、正在运行和今日活动", keywords: "工作台 首页 活动 home" },
+  { id: "tasks", icon: "tasks", title: "打开全部任务", description: "搜索或按状态筛选任务", keywords: "任务 筛选 列表 tasks" },
+  { id: "dashboard", icon: "chart", title: "打开图表看板", description: "查看任务趋势和投递来源", keywords: "看板 趋势 图表 统计 dashboard chart" },
 ];
 
 function readVideoUrl(value) {
@@ -16,7 +21,7 @@ function readVideoUrl(value) {
   }
 }
 
-export function mountPalette({ onSubmit }) {
+export function mountPalette({ onSubmit, onCommand }) {
   const dialog = document.createElement("dialog");
   dialog.className = "home-palette";
   dialog.setAttribute("aria-labelledby", "home-palette-title");
@@ -32,8 +37,10 @@ export function mountPalette({ onSubmit }) {
     </form>`;
   document.body.append(dialog);
 
+  const title = dialog.querySelector("#home-palette-title");
   const stage = dialog.querySelector(".home-palette-stage");
   const footer = dialog.querySelector(".home-palette-footer");
+  const hasNavigation = () => document.documentElement.dataset.variant === "command" && typeof onCommand === "function";
   let mode = "menu";
   let selected = 0;
   let visibleCommands = [];
@@ -45,18 +52,28 @@ export function mountPalette({ onSubmit }) {
     const raw = search.value.trim();
     const query = raw.toLocaleLowerCase();
     const url = readVideoUrl(raw);
-    visibleCommands = url
+    const matches = command => `${command.title} ${command.keywords}`.includes(query);
+    const submissions = url
       ? [{ id: "link", icon: "link", title: "使用此视频链接", description: url.hostname }]
-      : commands.filter(command => `${command.title} ${command.keywords}`.includes(query));
-
+      : submissionCommands.filter(matches);
+    const navigation = hasNavigation() && !url ? navigationCommands.filter(matches) : [];
+    visibleCommands = [...submissions, ...navigation];
     selected = reset || selected >= visibleCommands.length ? 0 : selected;
-    list.innerHTML = visibleCommands.map((command, index) => `
+    const optionMarkup = (command, index) => `
       <li id="home-palette-option-${command.id}" class="home-palette-option" role="option"
         aria-selected="${selected === index}" data-palette-option="${index}">
         <span class="home-palette-option-icon home-palette-option-icon--${command.icon}" aria-hidden="true"></span>
         <span class="home-palette-option-text"><strong>${command.title}</strong><span>${command.description}</span></span>
         <span class="home-palette-option-enter" aria-hidden="true">↵</span>
-      </li>`).join("");
+      </li>`;
+    const groupMarkup = (items, label, offset) => items.length ? `
+      <li class="home-palette-option-group" role="presentation">
+        <p aria-hidden="true">${label}</p>
+        <ul role="group" aria-label="${label}">${items.map((command, index) => optionMarkup(command, index + offset)).join("")}</ul>
+      </li>` : "";
+    list.innerHTML = hasNavigation()
+      ? groupMarkup(submissions, "新建投递", 0) + groupMarkup(navigation, "工作台", submissions.length)
+      : submissions.map(optionMarkup).join("");
     search.setAttribute("aria-expanded", String(visibleCommands.length > 0));
     stage.querySelector(".home-palette-empty").hidden = visibleCommands.length > 0;
     if (visibleCommands.length) {
@@ -68,17 +85,19 @@ export function mountPalette({ onSubmit }) {
 
   function showMenu(query = "") {
     mode = "menu";
+    const shortcuts = hasNavigation();
+    title.textContent = shortcuts ? "快捷操作" : "新建投递";
     stage.innerHTML = `
       <div class="home-palette-search-wrap">
         <span class="home-palette-search-icon" aria-hidden="true"></span>
         <input id="home-palette-search" class="home-palette-search" role="combobox"
-          aria-label="粘贴链接或搜索投递方式" aria-autocomplete="list" aria-controls="home-palette-options"
-          placeholder="粘贴视频链接，或搜索投递方式…" autocomplete="off" autofocus>
+          aria-label="${shortcuts ? "粘贴链接或搜索操作" : "粘贴链接或搜索投递方式"}" aria-autocomplete="list" aria-controls="home-palette-options"
+          placeholder="${shortcuts ? "搜索操作，或直接粘贴视频链接…" : "粘贴视频链接，或搜索投递方式…"}" autocomplete="off" autofocus>
       </div>
       <div class="home-palette-results">
-        <p id="home-palette-options-label">投递方式</p>
+        <p id="home-palette-options-label"${shortcuts ? ' class="sr-only"' : ""}>${shortcuts ? "快捷操作" : "投递方式"}</p>
         <ul id="home-palette-options" role="listbox" aria-labelledby="home-palette-options-label"></ul>
-        <p class="home-palette-empty" role="status" hidden>没有匹配项。试试搜索「链接」或「本地视频」。</p>
+        <p class="home-palette-empty" role="status" hidden>没有匹配项。试试搜索「链接」或${shortcuts ? "「看板」" : "「本地视频」"}。</p>
       </div>`;
     footer.innerHTML = `
       <span class="home-palette-keys" aria-hidden="true"><kbd>↑</kbd><kbd>↓</kbd> 选择 <kbd>↵</kbd> 打开</span>
@@ -91,6 +110,7 @@ export function mountPalette({ onSubmit }) {
 
   function showMode(command, query) {
     mode = command;
+    title.textContent = "新建投递";
     initialQuery = query;
     stage.innerHTML = command === "link" ? `
       <div class="home-palette-field">
@@ -114,6 +134,11 @@ export function mountPalette({ onSubmit }) {
   function activateCommand(index, submitLink = false) {
     const command = visibleCommands[index];
     if (!command) return;
+    if (navigationCommands.includes(command)) {
+      dialog.close();
+      onCommand(command.id);
+      return;
+    }
     const query = stage.querySelector("#home-palette-search").value;
     const url = readVideoUrl(query);
     if (submitLink && url) {
@@ -148,6 +173,7 @@ export function mountPalette({ onSubmit }) {
     event.preventDefault();
     selected = (selected + step + visibleCommands.length) % visibleCommands.length;
     updateOptions();
+    if (hasNavigation()) stage.querySelector('[aria-selected="true"]').scrollIntoView({ block: "nearest" });
   });
 
   dialog.addEventListener("click", event => {
