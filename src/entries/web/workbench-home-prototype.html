@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN" data-variant="glow" data-treatment="command">
+<html lang="zh-CN" data-variant="glow" data-treatment="command" data-theme-mode="auto">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -11,6 +11,11 @@
 <body>
   <a class="skip" href="#main">跳到主内容</a>
   <div class="app">
+    <div class="ambient-field" aria-hidden="true">
+      <span class="ambient-blob"></span>
+      <span class="ambient-blob ambient-wash"></span>
+      <span class="ambient-blob ambient-mist"></span>
+    </div>
     <aside class="sidebar" aria-label="工作台导航">
       <div class="brand">
         <span class="brand-mark" aria-hidden="true"><span></span><span></span><span></span><span></span></span>
@@ -34,11 +39,6 @@
       </div>
     </aside>
     <div class="workspace">
-      <div class="ambient-field" aria-hidden="true">
-        <span class="ambient-blob"></span>
-        <span class="ambient-blob ambient-wash"></span>
-        <span class="ambient-blob ambient-mist"></span>
-      </div>
       <header class="topbar">
         <div class="location" aria-hidden="true"><span id="location-icon"></span><span id="location-label">首页</span></div>
         <div class="compare-dock" role="group" aria-label="对比首页原型">
@@ -49,15 +49,19 @@
         </div>
         <div class="topbar-actions">
           <time id="beijing-clock" aria-label="北京时间" title="北京时间"></time>
-          <label class="theme-control" title="自动主题按北京时间切换">
-            <span class="sr-only">外观</span>
-            <span id="theme-icon" aria-hidden="true"></span>
-            <select id="theme">
-              <option value="auto">自动</option>
-              <option value="light">浅色</option>
-              <option value="dark">深色</option>
-            </select>
-          </label>
+          <div class="appearance-controls">
+            <label class="glass-control" id="glass-control" for="glass-transparency">
+              <span id="glass-label">透明度</span>
+              <input id="glass-transparency" type="range" min="15" max="75" value="48" aria-labelledby="glass-label" aria-valuetext="48%">
+              <output id="glass-value" for="glass-transparency" aria-hidden="true">48%</output>
+            </label>
+            <div class="theme-switch" id="theme-switch" role="radiogroup" aria-label="主题" title="自动按北京时间 06:00 切浅色、18:00 切深色">
+              <span class="theme-thumb" aria-hidden="true"></span>
+              <label><input type="radio" name="theme-mode" value="auto" checked><span class="theme-option"><span data-theme-icon="clock" aria-hidden="true"></span>自动</span></label>
+              <label><input type="radio" name="theme-mode" value="dark"><span class="theme-option"><span data-theme-icon="moon" aria-hidden="true"></span>深色</span></label>
+              <label><input type="radio" name="theme-mode" value="light"><span class="theme-option"><span data-theme-icon="sun" aria-hidden="true"></span>浅色</span></label>
+            </div>
+          </div>
         </div>
       </header>
       <main id="main" tabindex="-1">

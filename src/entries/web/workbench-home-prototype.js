@@ -82,7 +82,9 @@ const activities = [
 ];
 
 const get = id => document.getElementById(id);
-const themeSelect = get("theme");
+const themeSwitch = get("theme-switch");
+const themeOptions = Array.from(themeSwitch.querySelectorAll("input"));
+const glassSlider = get("glass-transparency");
 const content = get("view-content");
 const detail = get("task-detail");
 const rowMenu = get("row-menu");
@@ -99,8 +101,6 @@ let submissionCount = 0;
 let menuTrigger;
 
 const params = new URLSearchParams(location.search);
-const mode = params.get("theme");
-themeSelect.value = ["dark", "light"].includes(mode) ? mode : "auto";
 const root = document.documentElement;
 const compareButtons = document.querySelectorAll("[data-preview-variant]");
 const requestedVariant = params.get("variant");
@@ -109,6 +109,7 @@ setVariantData(["inbox", "command"].includes(requestedVariant) ? requestedVarian
 function setVariantData(variant) {
   root.dataset.variant = variant;
   root.dataset.treatment = variant === "inbox" ? "inbox" : "command";
+  get("glass-control").hidden = variant !== "glow";
 }
 
 function updateCompareButtons() {
@@ -133,14 +134,31 @@ function updateThemeColor() {
   document.querySelector('meta[name="theme-color"]').content = getComputedStyle(root).getPropertyValue("--bg").trim();
 }
 
+function setThemeMode(mode) {
+  const active = themeOptions.find(option => option.value === mode) ?? themeOptions[0];
+  active.checked = true;
+  root.dataset.themeMode = active.value;
+  updateClock();
+}
+
+function updateGlass() {
+  const transparency = glassSlider.valueAsNumber;
+  const progress = (transparency - Number(glassSlider.min)) / (Number(glassSlider.max) - Number(glassSlider.min));
+  const label = `${transparency}%`;
+  root.style.setProperty("--glass-opacity", `${100 - transparency}%`);
+  glassSlider.style.setProperty("--glass-range-progress", `${progress * 100}%`);
+  glassSlider.setAttribute("aria-valuetext", label);
+  get("glass-value").value = label;
+}
+
 function updateClock() {
   const now = new Date();
   const time = timeFormatter.format(now);
   const hour = Number(time.slice(0, 2));
-  const theme = themeSelect.value === "auto" ? (hour >= 6 && hour < 18 ? "light" : "dark") : themeSelect.value;
-  if (document.documentElement.dataset.theme !== theme) {
-    document.documentElement.dataset.theme = theme;
-    get("theme-icon").innerHTML = icon(theme === "light" ? "sun" : "moon");
+  const mode = root.dataset.themeMode;
+  const theme = mode === "auto" ? (hour >= 6 && hour < 18 ? "light" : "dark") : mode;
+  if (root.dataset.theme !== theme) {
+    root.dataset.theme = theme;
     updateThemeColor();
   }
   const clock = get("beijing-clock");
@@ -442,9 +460,41 @@ for (const button of document.querySelectorAll("[data-view]")) {
 }
 get("compose-icon").innerHTML = icon("plus");
 get("close-detail").innerHTML = icon("close");
+for (const mark of themeSwitch.querySelectorAll("[data-theme-icon]")) {
+  mark.innerHTML = icon(mark.dataset.themeIcon);
+}
 if (/Mac/.test(navigator.userAgent)) get("compose-shortcut").textContent = "⌘ K";
 
-themeSelect.addEventListener("change", updateClock);
+glassSlider.addEventListener("input", updateGlass);
+themeSwitch.addEventListener("change", event => setThemeMode(event.target.value));
+let themeDrag;
+themeSwitch.addEventListener("pointerdown", event => {
+  if (!event.isPrimary || event.button !== 0) return;
+  themeDrag = { id: event.pointerId, startX: event.clientX };
+});
+window.addEventListener("pointermove", event => {
+  if (themeDrag?.id !== event.pointerId) return;
+  if (!themeDrag.bounds) {
+    if (Math.abs(event.clientX - themeDrag.startX) < 5) return;
+    themeDrag.bounds = themeSwitch.getBoundingClientRect();
+    themeSwitch.setPointerCapture(event.pointerId);
+  }
+  const ratio = (event.clientX - themeDrag.bounds.left) / themeDrag.bounds.width;
+  const position = Math.min(themeOptions.length - 1, Math.max(0, Math.floor(ratio * themeOptions.length)));
+  themeDrag.option = themeOptions[position];
+  themeSwitch.style.setProperty("--theme-position", String(position));
+}, { passive: true });
+function endThemeDrag(event) {
+  if (themeDrag?.id !== event.pointerId) return;
+  if (event.type === "pointerup" && themeDrag.option) {
+    setThemeMode(themeDrag.option.value);
+    if (event.pointerType === "mouse") themeDrag.option.focus({ preventScroll: true });
+  }
+  themeDrag = undefined;
+  themeSwitch.style.removeProperty("--theme-position");
+}
+window.addEventListener("pointerup", endThemeDrag);
+window.addEventListener("pointercancel", endThemeDrag);
 document.addEventListener("visibilitychange", updateClock);
 for (const button of compareButtons) {
   button.addEventListener("click", () => selectVariant(button.dataset.previewVariant));
@@ -487,6 +537,8 @@ content.addEventListener("input", event => {
   if (event.target.id === "task-search") showFilteredRows();
 });
 updateCompareButtons();
+setThemeMode(params.get("theme"));
+updateGlass();
 renderView();
 mountAmbient();
 setInterval(updateClock, 1000);

@@ -71,14 +71,11 @@ button:focus-visible { position: relative; z-index: 1; }
 .demo-data { margin-left: auto; }
 .workspace { min-width: 0; }
 .topbar { position: sticky; top: 0; z-index: 2; height: 59px; display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 0 clamp(18px, 3vw, 42px); background: var(--surface); border-bottom: 1px solid var(--line); }
-.location, .topbar-actions, .theme-control { display: flex; align-items: center; }
+.location, .topbar-actions { display: flex; align-items: center; }
 .location { gap: 8px; color: var(--muted); font-size: 12px; }
-.location .icon, .theme-control .icon { width: 15px; height: 15px; }
+.location .icon { width: 15px; height: 15px; }
 .topbar-actions { gap: 16px; color: var(--dim); font-size: 12px; }
 #beijing-clock { font-variant-numeric: tabular-nums; white-space: nowrap; }
-.theme-control { gap: 5px; padding: 2px 6px 2px 8px; border: 1px solid var(--line); border-radius: 7px; background: var(--panel); color: var(--muted); }
-.theme-control select { background: transparent; border: none; color: inherit; cursor: pointer; padding: 3px 0; }
-.theme-control option { background: var(--panel); }
 #main { max-width: 1540px; margin: 0 auto; padding: 34px clamp(18px, 3vw, 42px) 42px; }
 .page-header { display: flex; align-items: center; justify-content: space-between; gap: 15px; margin-bottom: 25px; }
 .page-header h1 { font-size: clamp(26px, 2.65vw, 35px); font-weight: 760; line-height: 1.2; letter-spacing: -.04em; margin: 0 0 8px; }

@@ -6,22 +6,37 @@
 
 :root[data-variant="glow"] {
   --bg: #f6f4f8;
-  --header-surface: #fffaf7a6;
-  --glass-fill: color-mix(in srgb, var(--panel) 57%, transparent);
+  --glass-opacity: 52%;
+  --glass-fill: color-mix(in srgb, var(--panel) var(--glass-opacity), transparent);
+  --glass-chrome: color-mix(in srgb, var(--surface) calc(var(--glass-opacity) - 5%), transparent);
+  --glass-overlay: color-mix(in srgb, var(--panel) calc(var(--glass-opacity) + 8%), transparent);
+  --glass-blur: 15px;
+  --glass-overlay-blur: 22px;
+  --glass-brightness: 1;
+  --glass-rim: color-mix(in srgb, var(--line-strong) 72%, white 28%);
+  --glass-highlight: #ffffff71;
+  --glass-sheen: #ffffff25;
+  --glass-scrim: #26203241;
 }
 
 :root[data-variant="glow"][data-theme="dark"] {
   --bg: #09090b;
   --surface: #151318;
   --panel: #221e25;
-  --header-surface: #110e14a3;
-  --glass-fill: color-mix(in srgb, var(--panel) 63%, transparent);
+  --dim: #c6b8c5;
+  --glass-brightness: .81;
+  --glass-rim: color-mix(in srgb, var(--line-strong) 87%, #d2bbce 13%);
+  --glass-highlight: #ffffff16;
+  --glass-sheen: #f9dfff0a;
+  --glass-scrim: #0c09116a;
 }
 
-html[data-variant="glow"] .workspace {
+html[data-variant="glow"] .app {
   position: relative;
   background: var(--bg);
 }
+
+html[data-variant="glow"] .workspace { background: transparent; }
 
 html[data-variant="glow"] #main {
   position: relative;
@@ -108,24 +123,64 @@ html[data-variant="glow"][data-theme="dark"] .ambient-mist {
 
 html[data-variant="glow"] .task-stack,
 html[data-variant="glow"] #view-content > .surface,
+html[data-variant="glow"] .activity-panel,
 html[data-variant="glow"] .wb-dashboard-card {
-  background: var(--glass-fill);
+  background: linear-gradient(145deg, var(--glass-sheen), transparent 53%), var(--glass-fill);
+  border-color: var(--glass-rim);
+  box-shadow: inset 0 1px var(--glass-highlight), var(--shadow);
+  backdrop-filter: blur(var(--glass-blur)) saturate(124%) brightness(var(--glass-brightness));
 }
 
-html[data-variant="glow"] .activity-panel {
-  background: linear-gradient(
-    138deg,
-    color-mix(in srgb, var(--glass-fill) 87%, var(--accent-soft)),
-    var(--glass-fill) 64%
-  );
+html[data-variant="glow"] .sidebar,
+html[data-variant="glow"] .topbar::before {
+  background: var(--glass-chrome);
+  backdrop-filter: blur(var(--glass-blur)) saturate(122%) brightness(var(--glass-brightness));
+}
+
+html[data-variant="glow"] .sidebar {
+  border-color: var(--glass-rim);
+  box-shadow: inset -1px 0 var(--glass-highlight);
+}
+
+html[data-variant="glow"] .topbar { border-bottom-color: var(--glass-rim); }
+
+html[data-variant="glow"] .topbar::before {
+  box-shadow: inset 0 1px var(--glass-highlight);
 }
 
 html[data-variant="glow"] .section-header {
-  background: color-mix(in srgb, var(--surface) 20%, transparent);
+  background: color-mix(in srgb, var(--surface) calc(var(--glass-opacity) * .32), transparent);
 }
 
 html[data-variant="glow"] .wb-dashboard-kpi {
-  background: linear-gradient(142deg, color-mix(in srgb, var(--glass-fill) 92%, var(--wb-dashboard-metric)), var(--glass-fill) 72%);
+  background:
+    radial-gradient(ellipse at 100% 0%, color-mix(in srgb, var(--wb-dashboard-metric) 12%, transparent), transparent 72%),
+    var(--glass-fill);
+}
+
+html[data-variant="glow"] :is(.wb-dashboard-period, .wb-dashboard-legend) {
+  background: var(--glass-chrome);
+}
+
+html[data-variant="glow"] .home-palette,
+html[data-variant="glow"] .inspector,
+html[data-variant="glow"] .row-menu,
+html[data-variant="glow"] .toast,
+html[data-variant="glow"] .wb-dashboard-tooltip {
+  background: linear-gradient(145deg, var(--glass-sheen), transparent 62%), var(--glass-overlay);
+  border-color: var(--glass-rim);
+  backdrop-filter: blur(var(--glass-overlay-blur)) saturate(127%) brightness(var(--glass-brightness));
+}
+
+html[data-variant="glow"] :is(.home-palette-search-wrap, .home-palette-footer) {
+  background: var(--glass-chrome);
+}
+
+html[data-variant="glow"] .home-palette::backdrop,
+html[data-variant="glow"][data-theme="dark"] .home-palette::backdrop,
+html[data-variant="glow"] .inspector::backdrop {
+  background: var(--glass-scrim);
+  backdrop-filter: blur(5px);
 }
 
 @media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
@@ -155,6 +210,11 @@ html[data-variant="glow"] .wb-dashboard-kpi {
 }
 
 @media (max-width: 580px) {
+  :root[data-variant="glow"] {
+    --glass-blur: 11px;
+    --glass-overlay-blur: 17px;
+  }
+
   html[data-variant="glow"] .ambient-field {
     height: min(89vh, 690px);
   }
