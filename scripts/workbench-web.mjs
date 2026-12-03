@@ -55,6 +55,7 @@ function stop() {
   stopping = true;
   Promise.all(servers.map(server => new Promise(resolve => server.close(resolve)))).then(async () => {
     remoteWorkspace?.close();
+    readingLinks?.close();
     await workbench.close();
   }).catch(error => {
     console.error(error.message);

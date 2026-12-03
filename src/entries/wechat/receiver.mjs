@@ -606,6 +606,7 @@ export async function runReceiver({ account, directory, dataDirectory, signal })
       try { await workbench?.close(); }
       finally {
         remoteWorkspace?.close();
+        readingLinks?.close();
         db.close();
       }
     }

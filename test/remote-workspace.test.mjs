@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash, createHmac } from "node:crypto";
 import { once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -16,6 +17,9 @@ const id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const signInKey = Buffer.alloc(32, 3);
 const day = 24 * 60 * 60_000;
 const ticketFor = ({ url }) => new URL(url).hash.slice("#login=".length);
+const oldScope = createHash("sha256").update(JSON.stringify([account.bot, account.owner, origin])).digest("hex");
+const oldTicketSignature = (version, ...parts) => createHmac("sha256", signInKey)
+  .update(JSON.stringify([version, oldScope, ...parts])).digest("hex");
 
 test("complete external workspace requires a browser session and validates mutation origin", async () => {
   const directory = await mkdtemp(join(tmpdir(), "workbench-remote-"));
@@ -95,18 +99,24 @@ test("complete external workspace requires a browser session and validates mutat
     assert.equal((await request("/api/tasks")).status, 401);
 
     const ticket = ticketFor(first);
-    assert.match(ticket, /^\d+\.[a-f0-9]{32}\.[a-f0-9]{64}$/);
-    const [expires, nonce, signature] = ticket.split(".");
-    assert.equal(Number(expires), firstIssuedAt + day);
+    assert.match(ticket, /^[A-Za-z0-9_-]{21}[AQgw]$/);
+    assert.equal(new URL(first.url).pathname, "/session/open");
     assert.equal((await exchange({ ticket }, { Origin: "https://evil.example" })).status, 403);
     assert.equal((await exchange({ ticket }, {})).status, 403);
     assert.equal((await exchange({ ticket }, { Origin: origin, "Sec-Fetch-Site": "cross-site" })).status, 403);
-    const tamperedSignature = signature.slice(0, -1) + (signature.endsWith("0") ? "1" : "0");
+    const wrongTicket = (ticket.startsWith("A") ? "B" : "A") + ticket.slice(1);
     for (const malformed of [
-      ticket + ".extra", (Number(expires) + day) + "." + nonce + "." + signature, expires + "." + nonce + "." + tamperedSignature,
+      ticket + ".extra", ticket.slice(0, -1) + "!", wrongTicket,
     ]) {
       assert.equal((await exchange({ ticket: malformed })).status, 401);
     }
+    const expires = String(firstIssuedAt + day);
+    const nonce = "2".repeat(32);
+    const oldSignature = oldTicketSignature("workspace-sign-in-v2", expires, nonce);
+    const oldReusable = [expires, nonce, oldSignature].join(".");
+    assert.equal((await exchange({ ticket: oldReusable })).status, 303);
+    assert.equal((await exchange({ ticket: oldReusable })).status, 303);
+    assert.equal((await exchange({ ticket: [Number(expires) + day, nonce, oldSignature].join(".") })).status, 401);
 
     const browserOne = await exchange({ ticket });
     const browserTwo = await exchange({ ticket });
@@ -132,6 +142,7 @@ test("complete external workspace requires a browser session and validates mutat
     assert.equal((await exchange({ ticket })).status, 303);
     time = firstIssuedAt + day;
     assert.equal((await exchange({ ticket })).status, 401);
+    assert.equal((await exchange({ ticket: oldReusable })).status, 401);
     assert.equal((await request("/api/tasks", { headers: { Cookie: twoCookie } })).status, 200);
     const later = await exchange({ ticket: secondTicket });
     assert.equal(later.status, 303);
@@ -146,6 +157,47 @@ test("complete external workspace requires a browser session and validates mutat
   }
 });
 
+test("compact login links are stored by digest and scoped to the current binding, origin and key", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "workbench-compact-sign-in-"));
+  const file = join(directory, "remote.sqlite");
+  const opened = [];
+  function open(options) {
+    const remote = openRemoteWorkspace({ file, account, origin, signInKey, now: () => 1000, ...options });
+    opened.push(remote);
+    return remote;
+  }
+  try {
+    const issuer = open();
+    const first = ticketFor(issuer.issueSignIn());
+    const second = ticketFor(issuer.issueSignIn());
+    assert.notEqual(first, second);
+    const inspector = new DatabaseSync(file, { readOnly: true });
+    try {
+      const records = inspector.prepare("SELECT digest,expires FROM sign_in_links").all();
+      assert.equal(records.length, 2);
+      for (const row of records) {
+        assert.match(row.digest, /^[a-f0-9]{64}$/);
+        assert.equal(row.expires, 1000 + day);
+      }
+      const { salt, digest, expires } = inspector.prepare("SELECT salt,digest,expires FROM sign_in_codes WHERE scope=?").get(oldScope);
+      const oldCodeTicket = oldTicketSignature("workspace-sign-in-v1", salt, digest, expires);
+      assert.ok(open().redeemSignIn({ ticket: oldCodeTicket }));
+      assert.equal(open().redeemSignIn({ ticket: oldCodeTicket }), undefined);
+    } finally { inspector.close(); }
+    assert.ok(open().redeemSignIn({ ticket: first }));
+    assert.ok(open().redeemSignIn({ ticket: second }));
+    for (const options of [
+      { account: { ...account, owner: "another-owner" } },
+      { account: { ...account, bot: "another-bot" } },
+      { origin: "https://another.example" },
+      { signInKey: Buffer.alloc(32, 4) },
+    ]) assert.equal(open(options).redeemSignIn({ ticket: first }), undefined);
+  } finally {
+    for (const remote of opened) remote.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test("only a direct message from the bound owner issues a login link and delivery scrubs credentials", async () => {
   const db = new DatabaseSync(":memory:");
   const messages = [];
@@ -154,7 +206,7 @@ test("only a direct message from the bound owner issues a login link and deliver
     db, account, workbench: {}, transport: { send: async text => messages.push(text) },
     remoteWorkspace: { issueSignIn: () => {
       issued++;
-      return { url: origin + "/session/open#login=1796256000000." + "2".repeat(32) + "." + "3".repeat(64), code: "12345678" };
+      return { url: origin + "/session/open#login=" + "2".repeat(21) + "A", code: "12345678" };
     } },
   });
   const message = (message_id, from_user_id, extra = {}) => ({
@@ -168,7 +220,7 @@ test("only a direct message from the bound owner issues a login link and deliver
     assert.equal(await receiver.processOne(undefined, "control"), false);
     assert.equal(issued, 1);
     assert.equal(await receiver.deliverOne(), true);
-    assert.match(messages[0], /\/session\/open#login=1796256000000\.2{32}\.3{64}/);
+    assert.match(messages[0], /\/session\/open#login=2{21}A/);
     assert.match(messages[0], /24\s*小时|一天|1\s*天/);
     assert.match(messages[0], /12345678/);
     assert.equal(db.prepare("SELECT body FROM outbox WHERE id LIKE 'workspace-code:%'").get().body, "");

@@ -1,11 +1,14 @@
-import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { link, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 
 const validitySeconds = 3 * 24 * 60 * 60;
 const taskIdPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const secretPattern = /^[a-f0-9]{64}$/;
 export const pluginReadingRoute = /^\/plugin-reading\/([a-f0-9]{64})\/$/u;
+export const shortReadingRoute = /^\/s\/([A-Za-z0-9_-]{22})$/u;
+const videoReadingRoute = /^\/results\/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\/$/u;
 
 export async function loadReadingLinkSecret(directory) {
   await mkdir(directory, { recursive: true });
@@ -32,14 +35,50 @@ export async function loadReadingLinkSecret(directory) {
 
 export async function configureReadingLinks(directory, env = process.env) {
   if (!env.WORKBENCH_WECHAT_PUBLIC_BASE_URL) return;
-  return createReadingLinks({
-    secret: await loadReadingLinkSecret(directory),
-    baseUrl: env.WORKBENCH_WECHAT_PUBLIC_BASE_URL,
-    permanent: env.WORKBENCH_WECHAT_PERMANENT_READING_LINKS === "1",
-  });
+  const secret = await loadReadingLinkSecret(directory);
+  const shortLinks = openShortReadingLinks(join(directory, "reading-short-links.sqlite"));
+  try {
+    return createReadingLinks({
+      secret, shortLinks,
+      baseUrl: env.WORKBENCH_WECHAT_PUBLIC_BASE_URL,
+      permanent: env.WORKBENCH_WECHAT_PERMANENT_READING_LINKS === "1",
+    });
+  } catch (error) {
+    shortLinks.close();
+    throw error;
+  }
 }
 
-export function createReadingLinks({ secret, baseUrl, permanent = false, now = Date.now }) {
+function openShortReadingLinks(path) {
+  const db = new DatabaseSync(path);
+  db.exec(`PRAGMA busy_timeout = 5000;
+    CREATE TABLE IF NOT EXISTS reading_short_links (
+      digest TEXT PRIMARY KEY, target TEXT NOT NULL, expires INTEGER NOT NULL CHECK (expires >= 0)
+    );
+    CREATE INDEX IF NOT EXISTS reading_short_link_expiry ON reading_short_links(expires) WHERE expires > 0;`);
+  const digest = code => createHash("sha256").update(code).digest("hex");
+  const select = db.prepare("SELECT target FROM reading_short_links WHERE digest = ? AND (expires = 0 OR expires > ?)");
+  const insert = db.prepare("INSERT OR IGNORE INTO reading_short_links(digest,target,expires) VALUES(?,?,?)");
+  const prune = db.prepare("DELETE FROM reading_short_links WHERE expires > 0 AND expires <= ?");
+  let lastPruned = 0;
+  return {
+    put(code, target, expires, now) {
+      if (now - lastPruned >= 3600) {
+        prune.run(now);
+        lastPruned = now;
+      }
+      const key = digest(code);
+      const existing = select.get(key, now);
+      if (existing?.target === target) return;
+      if (!existing && insert.run(key, target, expires).changes) return;
+      if (select.get(key, now)?.target !== target) throw new Error("无法为此阅读页生成短链接。");
+    },
+    get: (code, now) => select.get(digest(code), now)?.target ?? null,
+    close: () => db.close(),
+  };
+}
+
+export function createReadingLinks({ secret, baseUrl, permanent = false, now = Date.now, shortLinks }) {
   if (!secretPattern.test(secret)) throw new Error("结果链接密钥格式无效。");
   const base = new URL(baseUrl);
   if (base.protocol !== "https:" || base.username || base.password || base.pathname !== "/" || base.search || base.hash) {
@@ -54,10 +93,27 @@ export function createReadingLinks({ secret, baseUrl, permanent = false, now = D
 
   function signedUrl(path, scope, id) {
     const url = new URL(path, base);
-    const expires = permanent ? "0" : String(timestamp() + validitySeconds);
+    const issued = timestamp();
+    const expires = permanent ? "0" : String(issued + validitySeconds);
     url.searchParams.set("expires", expires);
     url.searchParams.set("signature", sign(`${scope}\n${id}\n${expires}`));
+    if (shortLinks) {
+      const code = createHmac("sha256", key).update(`reading-short-v1\n${base.origin}\n${scope}\n${id}\n${expires}`)
+        .digest().subarray(0, 16).toString("base64url");
+      shortLinks.put(code, url.pathname + url.search, Number(expires), issued);
+      return new URL(`/s/${code}`, base).href;
+    }
     return url.href;
+  }
+
+  function resolveShort(code) {
+    if (!shortReadingRoute.test("/s/" + code)) return null;
+    const target = shortLinks?.get(code, timestamp());
+    if (typeof target !== "string" || !target.startsWith("/") || target.startsWith("//")) return null;
+    const url = new URL(target, base);
+    if (url.origin !== base.origin || url.hash ||
+        !(videoReadingRoute.test(url.pathname) || pluginReadingRoute.test(url.pathname))) return null;
+    return url.pathname + url.search;
   }
 
   function validSignature(scope, id, params) {
@@ -98,5 +154,6 @@ export function createReadingLinks({ secret, baseUrl, permanent = false, now = D
     return secretPattern.test(id) && validSignature("plugin-reading", id, params);
   }
 
-  return { urlFor, verify, libraryUrl, verifyLibrary, pluginPageUrl, verifyPluginPage };
+  return { urlFor, verify, libraryUrl, verifyLibrary, pluginPageUrl, verifyPluginPage,
+    ...(shortLinks && { resolveShort, close: () => shortLinks.close?.() }) };
 }

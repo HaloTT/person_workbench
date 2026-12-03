@@ -12,7 +12,6 @@ export async function publishPluginReadingPage({ dataDirectory, readingLinks, pl
     throw new Error("插件阅读页需要有效的页面 ID 和最多 2 MiB 的 HTML。");
   }
   const pageId = createHash("sha256").update(JSON.stringify([pluginId, id])).digest("hex");
-  const url = readingLinks.pluginPageUrl(pageId);
   const directory = pagesDirectory(dataDirectory);
   const destination = join(directory, pageId + ".html");
   await mkdir(directory, { recursive: true, mode: 0o700 });
@@ -25,7 +24,7 @@ export async function publishPluginReadingPage({ dataDirectory, readingLinks, pl
   } finally {
     await rm(temporary, { force: true });
   }
-  return url;
+  return readingLinks.pluginPageUrl(pageId);
 }
 
 export function readPluginReadingPage(dataDirectory, pageId) {

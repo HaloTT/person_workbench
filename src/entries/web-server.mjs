@@ -9,7 +9,7 @@ import { renderReadingLibrary } from "./reading-library.mjs";
 import { renderReadingFeedbackPanel } from "./reading-feedback-panel.mjs";
 import { pluginForms, pluginNavigation } from "./plugin-workspaces.mjs";
 import { readPluginReadingPage } from "./plugin-reading.mjs";
-import { pluginReadingRoute } from "./reading-links.mjs";
+import { pluginReadingRoute, shortReadingRoute } from "./reading-links.mjs";
 import { renderTimedTranscript } from "./timed-transcript.mjs";
 import { receiveVideo } from "./video-upload.mjs";
 import { createWechatConversationViewer } from "./wechat/activity.mjs";
@@ -45,6 +45,24 @@ function response(res, code, type, body) {
 function json(res, body, code = 200) { response(res, code, "application/json", JSON.stringify(body)); }
 
 function error(statusCode, message) { return Object.assign(new Error(message), { statusCode }); }
+
+function readingRequestUrl(req, readingLinks) {
+  const origin = "http://localhost";
+  const requested = new URL(req.url, origin);
+  const short = shortReadingRoute.exec(requested.pathname);
+  if (!short) return requested;
+  const unavailable = () => error(404, "阅读短链无效或已过期。");
+  const target = req.method === "GET" && readingLinks?.resolveShort?.(short[1]);
+  if (typeof target !== "string" || !target.startsWith("/")) throw unavailable();
+
+  // The stored destination is the sole source of the signature and page parameters.
+  const url = new URL(target, origin);
+  const note = resultPath.exec(url.pathname);
+  if (url.origin !== origin || !(pluginReadingRoute.test(url.pathname) || (note && !note[2]))) {
+    throw unavailable();
+  }
+  return url;
+}
 
 async function textBody(req, limit) {
   const chunks = [];
@@ -188,7 +206,7 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
     if (readingOnly) res.setHeader("X-Robots-Tag", "noindex, nofollow");
     if (remoteWorkspace) res.setHeader("X-Frame-Options", "SAMEORIGIN");
     try {
-      const url = new URL(req.url, "http://localhost");
+      const url = readingRequestUrl(req, readingLinks);
       const head = req.method === "HEAD";
       const canUseFeedback = workbench.readingFeedback && (!readingOnly || remoteWorkspace);
       if (canUseFeedback && req.method === "GET" && url.pathname === "/reading-feedback.js") {

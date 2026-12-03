@@ -8,6 +8,7 @@ import { validateAccount } from "./wechat/ilink.mjs";
 const codeLifetime = 10 * 60_000;
 const linkLifetime = 24 * 60 * 60_000;
 const sessionLifetime = 30 * 24 * 60 * 60_000;
+const compactTicketPattern = /^[A-Za-z0-9_-]{21}[AQgw]$/;
 const reusableTicketPattern = /^([1-9]\d{0,14})\.([a-f0-9]{32})\.([a-f0-9]{64})$/;
 const cookieName = "__Host-workbench-session";
 const digest = (...parts) => createHash("sha256").update(JSON.stringify(parts)).digest("hex");
@@ -27,16 +28,26 @@ export function openRemoteWorkspace({ file, account, origin, signInKey, now = Da
     .update(JSON.stringify(["workspace-sign-in-v1", scope, salt, codeDigest, expires])).digest("hex");
   const signReusableTicket = (expires, nonce) => createHmac("sha256", signInKey)
     .update(JSON.stringify(["workspace-sign-in-v2", scope, expires, nonce])).digest("hex");
+  const compactTicketDigest = ticket => createHmac("sha256", signInKey)
+    .update(JSON.stringify(["workspace-sign-in-v3", scope, ticket])).digest("hex");
   const sameSignature = (actual, expected) => timingSafeEqual(Buffer.from(actual, "hex"), Buffer.from(expected, "hex"));
   const db = new DatabaseSync(file);
   db.exec(`PRAGMA busy_timeout=5000; PRAGMA secure_delete=ON;
     CREATE TABLE IF NOT EXISTS sign_in_codes (
       scope TEXT PRIMARY KEY, salt TEXT NOT NULL, digest TEXT NOT NULL, expires INTEGER NOT NULL, attempts INTEGER NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS sign_in_links (
+      digest TEXT PRIMARY KEY, scope TEXT NOT NULL, expires INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS sign_in_links_expiry ON sign_in_links(expires);
     CREATE TABLE IF NOT EXISTS browser_sessions (
       digest TEXT PRIMARY KEY, scope TEXT NOT NULL, expires INTEGER NOT NULL, frame_digest TEXT NOT NULL UNIQUE
     );`);
   const pending = db.prepare("SELECT salt,digest,expires,attempts FROM sign_in_codes WHERE scope=?");
+  const saveCode = db.prepare("INSERT OR REPLACE INTO sign_in_codes(scope,salt,digest,expires,attempts) VALUES(?,?,?,?,0)");
+  const saveLink = db.prepare("INSERT INTO sign_in_links(digest,scope,expires) VALUES(?,?,?)");
+  const checkLink = db.prepare("SELECT 1 FROM sign_in_links WHERE digest=? AND scope=? AND expires>?");
+  const pruneLinks = db.prepare("DELETE FROM sign_in_links WHERE expires<=?");
   const discard = db.prepare("DELETE FROM sign_in_codes WHERE scope=?");
   const failedAttempt = db.prepare("UPDATE sign_in_codes SET attempts=attempts+1 WHERE scope=?");
   const grant = db.prepare("INSERT INTO browser_sessions(digest,scope,expires,frame_digest) VALUES(?,?,?,?)");
@@ -49,12 +60,19 @@ export function openRemoteWorkspace({ file, account, origin, signInKey, now = Da
     const time = now();
     const code = String(randomInt(100_000_000)).padStart(8, "0");
     const salt = randomBytes(16).toString("hex");
-    db.prepare("INSERT OR REPLACE INTO sign_in_codes VALUES(?,?,?,?,0)")
-      .run(scope, salt, digest(scope, salt, code), time + codeLifetime);
-    const expires = String(time + linkLifetime);
-    const nonce = randomBytes(16).toString("hex");
+    const ticket = randomBytes(16).toString("base64url");
     const url = new URL("/session/open", origin);
-    url.hash = `login=${expires}.${nonce}.${signReusableTicket(expires, nonce)}`;
+    url.hash = "login=" + ticket;
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      pruneLinks.run(time);
+      saveLink.run(compactTicketDigest(ticket), scope, time + linkLifetime);
+      saveCode.run(scope, salt, digest(scope, salt, code), time + codeLifetime);
+      db.exec("COMMIT");
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
     return { code, url: url.href };
   }
 
@@ -67,13 +85,18 @@ export function openRemoteWorkspace({ file, account, origin, signInKey, now = Da
 
   function redeemSignIn({ code, ticket }, req) {
     const withCode = /^\d{8}$/.test(code ?? "");
+    const compact = compactTicketPattern.test(ticket ?? "");
     const reusable = reusableTicketPattern.exec(ticket ?? "");
     const legacy = /^[a-f0-9]{64}$/.test(ticket ?? "");
-    if (withCode === Boolean(reusable || legacy)) return;
-    if (reusable) {
-      const [, expires, nonce, signature] = reusable;
+    if (withCode === Boolean(compact || reusable || legacy)) return;
+    if (compact || reusable) {
       const time = now();
-      if (Number(expires) <= time || !sameSignature(signature, signReusableTicket(expires, nonce))) return;
+      if (compact) {
+        if (!checkLink.get(compactTicketDigest(ticket), scope, time)) return;
+      } else {
+        const [, expires, nonce, signature] = reusable;
+        if (Number(expires) <= time || !sameSignature(signature, signReusableTicket(expires, nonce))) return;
+      }
       const token = req && sessionToken(req);
       const active = token && check.get(digest(token), scope, time);
       return active ? cookie(token, Math.ceil((active.expires - time) / 1000)) : createSession(time);

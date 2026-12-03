@@ -20,6 +20,8 @@ function visibleText(value, limit = 4000) {
   if (typeof value !== "string") return "";
   return value.replace(/\b(?:Bearer\s+[A-Za-z0-9+/_=.-]{16,}|(?:gh[pousr]_|github_pat_|sk-(?:proj-)?)[A-Za-z0-9_-]{25,})/gi, "〔凭据〕")
     .replace(/([?&](?:key|token|eo_token|context_token|access_token|auth_key|signature|sign|x-signature|x-amz-signature|x-amz-credential|a_bogus|msToken)=)[^\s&#<>]+/gi, "$1〔已隐藏〕")
+    .replace(/(https?:\/\/[^\s/<>]+\/s\/)[A-Za-z0-9_-]{22}(?![A-Za-z0-9_-])/gu, "$1〔已隐藏〕")
+    .replace(/(\/session\/open#login=)[A-Za-z0-9_.-]+/gu, "$1〔已隐藏〕")
     .replace(/[\u0000-\u0008\u000b-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g, "")
     .trim().slice(0, limit);
 }

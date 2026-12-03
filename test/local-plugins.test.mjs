@@ -110,7 +110,11 @@ test("the documented plugin publishes a signed page and the WeChat receiver send
   };
   const previous = Object.fromEntries(Object.keys(env).map(key => [key, process.env[key]]));
   Object.assign(process.env, env);
+  let readingLinks;
+  let server;
   t.after(async () => {
+    if (server?.listening) await new Promise(resolve => server.close(resolve));
+    readingLinks?.close();
     for (const [key, value] of Object.entries(previous)) {
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;
@@ -155,7 +159,8 @@ test("the documented plugin publishes a signed page and the WeChat receiver send
   assert.equal(title, "【插件合成示例】");
   const url = new URL(link);
   assert.equal(url.origin, "https://reading.example");
-  assert.match(url.pathname, /^\/plugin-reading\/[a-f0-9]{64}\/$/u);
+  assert.match(url.pathname, /^\/s\/[A-Za-z0-9_-]{22}$/u);
+  assert.equal(url.search, "");
   const sent = new DatabaseSync(dbPath, { readOnly: true });
   try {
     assert.equal(sent.prepare("SELECT state FROM outbox WHERE id=?")
@@ -163,17 +168,19 @@ test("the documented plugin publishes a signed page and the WeChat receiver send
   } finally {
     sent.close();
   }
-  const readingLinks = await configureReadingLinks(directory);
+  readingLinks = await configureReadingLinks(directory);
   const duplicate = new URL(await publishPluginReadingPage({ dataDirectory: directory, readingLinks,
     pluginId: "example-notice", id: "synthetic-reading-page", html: "<p>attempted overwrite</p>" }));
-  assert.equal(duplicate.pathname, url.pathname);
-  const server = createWebServer({ workbench: {}, dataDirectory: directory, readingOnly: true, readingLinks });
+  const longUrl = new URL(readingLinks.resolveShort(url.pathname.slice(3)), url);
+  const duplicateLongUrl = new URL(readingLinks.resolveShort(duplicate.pathname.slice(3)), url);
+  assert.equal(duplicateLongUrl.pathname, longUrl.pathname);
+  server = createWebServer({ workbench: {}, dataDirectory: directory, readingOnly: true, readingLinks });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
-  t.after(() => new Promise(resolve => server.close(resolve)));
   const base = "http://127.0.0.1:" + server.address().port;
-  assert.equal((await fetchHttp(base + url.pathname)).status, 403);
-  assert.equal((await fetchHttp(base + "/plugin-reading/" + "0".repeat(64) + "/" + url.search)).status, 403);
+  assert.equal((await fetchHttp(base + longUrl.pathname)).status, 403);
+  assert.equal((await fetchHttp(base + "/plugin-reading/" + "0".repeat(64) + "/" + longUrl.search)).status, 403);
+  assert.equal((await fetchHttp(base + longUrl.pathname + longUrl.search)).status, 200);
   const page = await fetchHttp(base + url.pathname + url.search);
   assert.equal(page.status, 200);
   assert.match(page.headers.get("content-security-policy"), /default-src 'none'.*sandbox/u);
