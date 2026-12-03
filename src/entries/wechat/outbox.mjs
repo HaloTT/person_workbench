@@ -13,12 +13,23 @@ export function createWechatOutbox(db) {
   db.exec(`PRAGMA busy_timeout = 5000;
     CREATE TABLE IF NOT EXISTS outbox(
       id TEXT PRIMARY KEY, body TEXT NOT NULL, note_id TEXT, state TEXT NOT NULL DEFAULT 'pending',
-      attempts INTEGER NOT NULL DEFAULT 0, next_try INTEGER NOT NULL DEFAULT 0
+      attempts INTEGER NOT NULL DEFAULT 0, next_try INTEGER NOT NULL DEFAULT 0, result_ticket INTEGER
     );`);
-  const insert = db.prepare("INSERT OR IGNORE INTO outbox(id,body,note_id) VALUES(?,?,?)");
+  const hasResultTicket = () => db.prepare("PRAGMA table_info(outbox)").all().some(column => column.name === "result_ticket");
+  if (!hasResultTicket()) {
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      if (!hasResultTicket()) db.exec("ALTER TABLE outbox ADD COLUMN result_ticket INTEGER");
+      db.exec("COMMIT");
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+  const insert = db.prepare("INSERT OR IGNORE INTO outbox(id,body,note_id,result_ticket) VALUES(?,?,?,?)");
 
-  function enqueue(id, body, noteId = null) {
-    return Boolean(insert.run(id, body, noteId).changes);
+  function enqueue(id, body, noteId = null, resultTicket = null) {
+    return Boolean(insert.run(id, body, noteId, resultTicket).changes);
   }
 
   function notify(pluginId, notice) {

@@ -98,7 +98,7 @@ test("only bound owner's DM is queued, replays after reopen are idempotent, resu
     },
     async getVideoTask(_id, _offset, options) {
       if (options?.refreshPlayback) playbackRefreshes++;
-      return { task_id: "task-1", status, reading_path: readingPath };
+      return { task_id: "task-1", status, reading_path: readingPath, source: { platform: "douyin", title: "课堂示例" } };
     },
     async summarizeTask() { status = "complete"; },
   };
@@ -149,6 +149,75 @@ test("only bound owner's DM is queued, replays after reopen are idempotent, resu
   await drain(receiver.processOne);
   await drain(receiver.deliverOne);
   assert.match(transport.messages.at(-1).text, /没有找到/);
+});
+
+test("a completed Douyin result sends one titled link with the selected WeChat receipt number", async t => {
+  const db = new DatabaseSync(":memory:");
+  t.after(() => db.close());
+  const transport = logger();
+  const title = "课堂示例｜镜头衔接的三个方法";
+  const share = "https://v.douyin.com/example/";
+  const task = { task_id: "shared-note", status: "complete", reading_path: "example.html",
+    source: { platform: "douyin", title, url: share } };
+  const url = "https://reader.example/results/shared-note?signature=test-only";
+  const result = ticket => title + "解析#" + ticket + " " + url;
+  const workbench = {
+    async submitVideo(input) { assert.equal(input, share); return task; },
+    async getVideoTask(id) { assert.equal(id, task.task_id); return task; },
+  };
+  let attachmentReads = 0;
+  const receiver = createReceiver({ db, account, workbench, transport, dataDirectory: await workspace(t),
+    urlFor: id => { assert.equal(id, task.task_id); return url; },
+    async readResult() { attachmentReads++; return { bytes: Buffer.from("<title>课堂示例</title>"), filename: "课堂示例.html" }; },
+  });
+
+  const send = transport.send;
+  const firstAttempts = [];
+  transport.send = async function (text, context, clientId) {
+    if (text === result(1) && context === "context-share-one") {
+      firstAttempts.push(clientId);
+      if (firstAttempts.length === 1) throw new Error("delivery interrupted");
+    }
+    await send.call(this, text, context, clientId);
+  };
+
+  async function submit(id, ticket) {
+    receiver.accept({ msgs: [inbound(id, [textItem(share)])] });
+    await drain(receiver.deliverOne);
+    assert.match(transport.messages.at(-1).text, new RegExp("已收到投递 #" + ticket));
+    await drain(receiver.processOne);
+    return transport.messages.length;
+  }
+  const firstStart = await submit("share-one", 1);
+  await receiver.deliverOne();
+  assert.equal(firstAttempts.length, 1);
+  assert.equal(transport.messages.length, firstStart);
+  db.exec("UPDATE outbox SET next_try=0 WHERE state='pending'");
+  await drain(receiver.deliverOne);
+  assert.equal(firstAttempts.length, 2);
+  assert.ok(firstAttempts[0]);
+  assert.equal(firstAttempts[1], firstAttempts[0]);
+  assert.deepEqual(transport.messages.slice(firstStart).map(message => message.text), [result(1)]);
+
+  // Both WeChat submissions refer to the same internal video note.
+  const secondStart = await submit("share-two", 2);
+  await drain(receiver.deliverOne);
+  assert.deepEqual(transport.messages.slice(secondStart).map(message => message.text), [result(2)]);
+
+  async function query(id, text, originalTicket) {
+    const before = transport.messages.length;
+    receiver.accept({ msgs: [inbound(id, [textItem(text)])] });
+    await drain(() => receiver.processOne(undefined, "control"));
+    await drain(receiver.deliverOne);
+    const replies = transport.messages.slice(before);
+    assert.deepEqual(replies.map(message => message.text), [result(originalTicket)]);
+    assert.equal(replies[0].context, "context-" + id);
+    assert.notEqual(replies[0].clientId, firstAttempts[0]);
+  }
+  await query("older-query", "查结果 1", 1);
+  await query("latest-query", "查结果", 2);
+  assert.equal(attachmentReads, 0);
+  assert.deepEqual(transport.files, []);
 });
 
 test("file delivery retries with one client ID; a new query can request a signed attachment again", async t => {

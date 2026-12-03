@@ -145,15 +145,15 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
       .reverse().flatMap(turn => [{ role: "user", text: turn.user_text }, { role: "assistant", text: turn.reply }]);
   }
 
-  function complete(ticket, body, noteId = null, success = true, userText) {
+  function complete(ticket, body, noteId = null, success = true, userText, resultTicket = ticket) {
     db.prepare("UPDATE inbox SET state=?,payload=NULL,result=? WHERE ticket=?").run(success ? "done" : "failed", body, ticket);
     if (!success) record(ticket, "error", "处理未完成", body);
-    queue("reply:" + ticket, body, noteId);
+    queue("reply:" + ticket, body, noteId, noteId ? resultTicket : null);
     remember(ticket, userText, body);
   }
 
-  function finish(row, body, noteId = null, success = true, userText) {
-    transaction(() => complete(row.ticket, body, noteId, success, userText));
+  function finish(row, body, noteId = null, success = true, userText, resultTicket) {
+    transaction(() => complete(row.ticket, body, noteId, success, userText, resultTicket));
     observed.delete(row.ticket);
   }
 
@@ -340,7 +340,7 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
           }
         } catch { record(row.ticket, "error", "暂时无法读取最新视频进度"); body = source.result || "暂时无法读取任务进度，请稍后再查。"; }
       }
-      finish(row, body, noteId, true, rememberText);
+      finish(row, body, noteId, true, rememberText, source?.ticket);
       return true;
     }
     try {
@@ -402,29 +402,45 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
     const ticket = Number(/(?:^|:)(\d+)$/u.exec(row.id)?.[1]);
     const finalReply = row.id === `reply:${ticket}`;
     const loginCode = row.id.startsWith("workspace-code:");
-    // A stable client ID also identifies ambiguous HTTP retries to the upstream.
+    // Keep the original result delivery key so a retry after an upgrade also deduplicates.
     const deliveryId = row.note_id ? "html:" + row.id : row.id;
     const clientId = createHash("sha256").update(JSON.stringify([account.bot, account.owner, deliveryId])).digest("hex").slice(0, 32);
     try {
-      let readingUrl;
+      let attachmentUrl;
+      let linkedResult = false;
       let detail = "";
       if (row.note_id) {
-        record(ticket, "tool", "准备 HTML 笔记附件", "刷新原作播放信息并读取已归档的笔记。");
-        const task = await workbench.getVideoTask(row.note_id, undefined, { refreshPlayback: true });
-        readingUrl = urlFor ? await urlFor(row.note_id) : undefined;
-        const upload = task.source?.platform === "upload" ? workbench.getUpload?.(task.source.id) : undefined;
-        const { bytes, filename } = await readResult(task, { readingUrl, upload });
-        await transport.sendFile({ bytes, filename, context, clientId, signal });
-        detail = `HTML 附件，${bytes.length} 字节。`;
+        record(ticket, "tool", "准备视频解析结果");
+        const readingUrl = urlFor ? await urlFor(row.note_id) : undefined;
+        let task = await workbench.getVideoTask(row.note_id, undefined, { refreshPlayback: !readingUrl });
+        linkedResult = task.source?.platform === "douyin" && Boolean(readingUrl);
+        if (linkedResult) {
+          // Older pending replies only recorded the original receipt in the completion text.
+          const original = row.result_ticket ?? Number(/^投递 #(\d+) 的笔记已完成。$/.exec(row.body)?.[1] ?? ticket);
+          const title = [task.source.title, task.label].find(value => typeof value === "string" && value.trim())
+            ?? workbench.readArchivedNote?.(row.note_id)?.title;
+          const name = typeof title === "string" && title.trim() ? title.trim().replace(/[\r\n\u2028\u2029]+/gu, " ") : "抖音视频";
+          await transport.send(`${name}解析#${original} ${readingUrl}`, context, clientId, signal);
+        } else {
+          if (readingUrl && task.source?.platform !== "upload") {
+            task = await workbench.getVideoTask(row.note_id, undefined, { refreshPlayback: true });
+          }
+          const upload = task.source?.platform === "upload" ? workbench.getUpload?.(task.source.id) : undefined;
+          const { bytes, filename } = await readResult(task, { readingUrl, upload });
+          await transport.sendFile({ bytes, filename, context, clientId, signal });
+          detail = `HTML 附件，${bytes.length} 字节。`;
+          attachmentUrl = readingUrl;
+        }
       } else {
         await transport.send(row.body, context, clientId, signal);
       }
       transaction(() => {
         db.prepare("UPDATE outbox SET state='sent',body=CASE WHEN ? THEN '' ELSE body END WHERE id=?").run(Number(loginCode), row.id);
-        const label = loginCode ? "微信已确认发送工作台登录码" : row.note_id ? "微信已确认发送笔记附件" : finalReply ? "微信已确认发送回复"
-          : row.id.startsWith("browser:") ? "微信已确认发送阅读链接" : receiptDeliveryLabel;
+        const label = loginCode ? "微信已确认发送工作台登录码" :
+          linkedResult || row.id.startsWith("browser:") ? "微信已确认发送阅读链接" :
+          row.note_id ? "微信已确认发送笔记附件" : finalReply ? "微信已确认发送回复" : receiptDeliveryLabel;
         record(ticket, "delivery", label, detail, { notify: finalReply });
-        if (readingUrl) queue("browser:" + row.id, "在手机上打开网页，可点时间码和连播精华：\n" + readingUrl);
+        if (attachmentUrl) queue("browser:" + row.id, "在手机上打开网页，可点时间码和连播精华：\n" + attachmentUrl);
       });
     } catch (error) {
       if (signal?.aborted) throw error;
