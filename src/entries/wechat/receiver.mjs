@@ -473,7 +473,8 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
       db.prepare("UPDATE outbox SET state=? WHERE id=?").run(waitingPhase, row.id);
       return true;
     }
-    const ticket = Number(/(?:^|:)(\d+)$/u.exec(row.id)?.[1]);
+    const manual = row.id.startsWith("manual:");
+    const ticket = manual ? NaN : Number(/(?:^|:)(\d+)$/u.exec(row.id)?.[1]);
     const finalReply = row.id === `reply:${ticket}`;
     const loginCode = row.id.startsWith("workspace-code:");
     // Keep the original result delivery key so a retry after an upgrade also deduplicates.
@@ -533,7 +534,8 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
         body=CASE WHEN ? THEN '' ELSE body END,result_text=CASE WHEN ? THEN NULL ELSE result_text END WHERE id=?`)
         .run(paused ? "undelivered" : row.state, attempts, Date.now() + 5000 * 2 ** attempts,
           Number(loginCode && paused), Number(paused), row.id);
-      console.warn(paused ? "微信回复未获确认，可在该会话发“查结果”重新获取。" : "微信回复暂未获确认，稍后重试。");
+      console.warn(manual ? (paused ? "工作台消息未获微信确认，已暂停发送。" : "工作台消息暂未获微信确认，稍后重试。") :
+        paused ? "微信回复未获确认，可在该会话发“查结果”重新获取。" : "微信回复暂未获确认，稍后重试。");
     }
     return true;
   }

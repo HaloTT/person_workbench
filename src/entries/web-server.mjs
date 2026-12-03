@@ -391,6 +391,17 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
         }
         return json(res, await wechatConversation.read({ summary }));
       }
+      if (pathname === "/api/wechat/conversation" && req.method === "POST") {
+        if (req.headers["content-type"]?.split(";", 1)[0] !== "application/json") {
+          throw error(415, "请使用工作台的微信会话发送消息。");
+        }
+        const body = await jsonBody(req);
+        if (url.search || !body || typeof body !== "object" || Object.keys(body).length !== 2 ||
+            !Object.hasOwn(body, "id") || !Object.hasOwn(body, "text")) {
+          throw error(400, "无法读取要发送的微信消息。");
+        }
+        return json(res, await wechatConversation.send(body), 202);
+      }
       if (pathname === "/api/wechat/avatar" && req.method === "GET") {
         const avatar = await wechatConversation.avatar();
         if (!avatar) throw error(404, "尚未设置工作台头像。");

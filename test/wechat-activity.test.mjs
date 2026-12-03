@@ -20,8 +20,35 @@ async function fixture(t, generate) {
   t.after(async () => { db.close(); await rm(dataDirectory, { recursive: true, force: true }); });
   const receiver = createReceiver({ db, account, dataDirectory, workbench: {}, generate,
     transport: { async send() {} }, runAssistant: async () => "在副本中生成了合成示例。" });
-  return { db, receiver, viewer: createWechatConversationViewer(dataDirectory), dir };
+  return { db, receiver, viewer: createWechatConversationViewer(dataDirectory), dir, dataDirectory };
 }
+
+test("browser messages use the bound WeChat delivery queue and deduplicate submission retries", async t => {
+  const { db, receiver, viewer, dataDirectory } = await fixture(t);
+  const payload = { id: "a".repeat(32), text: "  合成发送内容  " };
+  await assert.rejects(viewer.send(payload), { statusCode: 409 });
+  receiver.accept({ msgs: [message("one", "联系人合成消息")] });
+
+  db.exec("ALTER TABLE outbox DROP COLUMN composed_at");
+  assert.equal((await viewer.read()).outgoing, undefined);
+  const results = await Promise.all([viewer.send(payload), viewer.send(payload)]);
+  assert.deepEqual(results[0], results[1]);
+  await assert.rejects(viewer.send({ ...payload, text: "其他内容" }), { statusCode: 409 });
+  const waiting = (await viewer.read()).outgoing;
+  assert.equal(waiting.length, 1);
+  assert.equal(waiting[0].state, "pending");
+  assert.equal(waiting[0].text, "合成发送内容");
+  assert.equal((await viewer.read({ summary: true })).outgoing, undefined);
+
+  const sent = [];
+  const delivery = createReceiver({ db, account, dataDirectory, workbench: {},
+    transport: { async send(text, context) { sent.push({ text, context }); } } });
+  while (await delivery.deliverOne()) { /* Drain the test queue. */ }
+  assert.deepEqual(sent.filter(item => item.text === "合成发送内容"),
+    [{ text: "合成发送内容", context: "synthetic-context" }]);
+  assert.equal((await viewer.read()).outgoing[0].state, "sent");
+  assert.equal((await viewer.read()).unread, 1);
+});
 
 test("viewer shows actual incoming messages, outcomes, tool activity and delivery without transport credentials", async (t) => {
   let now = Date.UTC(2026, 5, 1, 2);

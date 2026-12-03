@@ -71,6 +71,24 @@ test("conversation routes reject forwarded access, cross-site mutations and clie
   assert.equal((await markSeen(url + "/seen?session=other", { through: 0 })).status, 400);
 });
 
+test("browser send accepts text through the existing workspace access boundary", async t => {
+  const payload = { id: "a".repeat(32), text: "合成消息" };
+  const calls = [];
+  const url = await listen(t, {
+    send(body) {
+      calls.push(body);
+      return { id: "manual:" + body.id, status: "queued" };
+    }
+  });
+  const accepted = await markSeen(url, payload);
+  assert.equal(accepted.status, 202);
+  assert.equal((await accepted.json()).status, "queued");
+  assert.equal((await markSeen(url, payload, { origin: "https://outside.example" })).status, 403);
+  assert.equal((await markSeen(url, { ...payload, owner: "other" })).status, 400);
+  assert.equal((await markSeen(url, payload, { "content-type": "text/plain" })).status, 415);
+  assert.deepEqual(calls, [payload]);
+});
+
 test("the local WeChat avatar is served as an image only through workspace access", async t => {
   const image = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j/mUAAAAASUVORK5CYII=", "base64");
   const url = new URL("/api/wechat/avatar", await listen(t, { avatar: () => image }));

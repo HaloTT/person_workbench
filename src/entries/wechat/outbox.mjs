@@ -1,5 +1,5 @@
+import { createHash } from "node:crypto";
 import { join } from "node:path";
-import { wechatReceiverDatabaseName } from "./activity.mjs";
 import { maxMediaBytes } from "./ilink.mjs";
 
 const pngSignature = Buffer.from("89504e470d0a1a0a", "hex");
@@ -12,6 +12,11 @@ function noticeImageBytes(image) {
     throw new Error("插件提醒图片需要 PNG 字节内容，最大 100 MiB。");
   }
   return bytes;
+}
+
+export function wechatReceiverDatabaseName({ bot, owner }) {
+  const key = createHash("sha256").update(JSON.stringify([bot, owner])).digest("hex");
+  return `receiver-${key}.sqlite`;
 }
 
 export function wechatReceiverDatabasePath(directory, account) {
@@ -27,10 +32,10 @@ export function createWechatOutbox(db) {
     CREATE TABLE IF NOT EXISTS outbox(
       id TEXT PRIMARY KEY, body TEXT NOT NULL, note_id TEXT, state TEXT NOT NULL DEFAULT 'pending',
       attempts INTEGER NOT NULL DEFAULT 0, next_try INTEGER NOT NULL DEFAULT 0, result_ticket INTEGER, image BLOB,
-      image_resume_until INTEGER, result_text TEXT
+      image_resume_until INTEGER, result_text TEXT, composed_at INTEGER
     );`);
   const columns = () => new Set(db.prepare("PRAGMA table_info(outbox)").all().map(column => column.name));
-  const migrations = { result_ticket: "INTEGER", image: "BLOB", image_resume_until: "INTEGER", result_text: "TEXT" };
+  const migrations = { result_ticket: "INTEGER", image: "BLOB", image_resume_until: "INTEGER", result_text: "TEXT", composed_at: "INTEGER" };
   const existing = columns();
   if (Object.keys(migrations).some(column => !existing.has(column))) {
     db.exec("BEGIN IMMEDIATE");
@@ -45,11 +50,11 @@ export function createWechatOutbox(db) {
       throw error;
     }
   }
-  const insert = db.prepare("INSERT OR IGNORE INTO outbox(id,body,note_id,result_ticket,image) VALUES(?,?,?,?,?)");
+  const insert = db.prepare("INSERT OR IGNORE INTO outbox(id,body,note_id,result_ticket,image,composed_at) VALUES(?,?,?,?,?,?)");
   const saveResultText = db.prepare("UPDATE outbox SET result_text=COALESCE(result_text,?) WHERE id=? RETURNING result_text");
 
-  function enqueue(id, body, noteId = null, resultTicket = null, image = null) {
-    return Boolean(insert.run(id, body, noteId, resultTicket, image).changes);
+  function enqueue(id, body, noteId = null, resultTicket = null, image = null, composedAt = null) {
+    return Boolean(insert.run(id, body, noteId, resultTicket, image, composedAt).changes);
   }
 
   function notify(pluginId, notice) {

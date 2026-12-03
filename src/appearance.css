@@ -18,7 +18,7 @@
   --wb-cloud-sand: #f8d6a299;
   --wb-opacity: 52%;
   --wb-glass: color-mix(in srgb, var(--wb-panel) var(--wb-opacity), transparent);
-  --wb-glass-overlay: color-mix(in srgb, var(--wb-panel) calc(var(--wb-opacity) + 12%), transparent);
+  --wb-glass-overlay: color-mix(in srgb, var(--wb-panel) min(100%, var(--wb-opacity) + 12%, var(--wb-opacity) * 2), transparent);
   --wb-glass-filter: blur(15px) saturate(120%);
   --wb-glass-shadow: inset 0 1px #ffffff57, 0 10px 32px #48203714;
   --wb-radius: 14px;

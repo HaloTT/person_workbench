@@ -14,7 +14,7 @@
   }
   let mode = modes.includes(preference?.mode) ? preference.mode : "auto";
   let transparency = Number.isInteger(preference?.transparency)
-    ? Math.max(15, Math.min(75, preference.transparency)) : 48;
+    ? Math.max(0, Math.min(100, preference.transparency)) : 48;
 
   function applyAppearance() {
     const hour = Number(beijingHour.format(new Date()));
@@ -39,6 +39,23 @@
   applyAppearance();
 
   function mount() {
+    const workspaceSettings = document.querySelector("[data-wb-settings]");
+    if (workspaceSettings) {
+      workspaceSettings.innerHTML = `
+        <button class="wb-settings-toggle" type="button" aria-label="设置" aria-haspopup="dialog" aria-controls="wb-settings" title="设置"><span aria-hidden="true">⚙︎</span></button>
+        <dialog id="wb-settings" class="wb-settings-panel" aria-labelledby="wb-settings-title">
+          <header>
+            <h2 id="wb-settings-title">设置</h2>
+            <form method="dialog"><button class="submission-close" type="submit" aria-label="关闭设置">×</button></form>
+          </header>
+          <section aria-labelledby="wb-interface-title">
+            <h3 id="wb-interface-title">界面</h3>
+            <div class="wb-appearance-settings"></div>
+          </section>
+        </dialog>`;
+      const dialog = workspaceSettings.querySelector("dialog");
+      workspaceSettings.querySelector("button").addEventListener("click", () => dialog.showModal());
+    }
     let settings = document.querySelector(".wb-appearance-settings");
     if (!settings) {
       settings = document.createElement("div");
@@ -46,7 +63,7 @@
       (document.querySelector("header") || document.body.firstElementChild || document.body).append(settings);
     }
     settings.innerHTML = `
-      <label class="wb-glass-adjust"><span>透明度</span><input type="range" min="15" max="75" aria-label="面板透明度"><output aria-hidden="true"></output></label>
+      <label class="wb-glass-adjust"><span>透明度</span><input type="range" min="0" max="100" aria-label="面板透明度"><output aria-hidden="true"></output></label>
       <div class="wb-mode-switch" role="radiogroup" aria-label="主题" title="北京时间 06:00 浅色、18:00 深色">
         <span aria-hidden="true"></span>
         <label><input name="wb-theme-mode" type="radio" value="auto"><span>自动</span></label>

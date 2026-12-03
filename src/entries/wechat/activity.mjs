@@ -1,7 +1,9 @@
-import { createHash } from "node:crypto";
 import { readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { createWechatOutbox, wechatReceiverDatabasePath } from "./outbox.mjs";
+
+export { wechatReceiverDatabaseName } from "./outbox.mjs";
 
 const seenKey = "conversation_view_seen";
 const recentLimit = 80;
@@ -11,9 +13,12 @@ const activityTypes = new Set(["incoming", "agent", "decision", "tool", "handoff
 const receiptDeliveryLabels = ["微信已确认发送受理回执"];
 export const receiptDeliveryLabel = receiptDeliveryLabels.at(-1);
 
-export function wechatReceiverDatabaseName({ bot, owner }) {
-  const key = createHash("sha256").update(JSON.stringify([bot, owner])).digest("hex");
-  return `receiver-${key}.sqlite`;
+function composedMessages(db) {
+  const columns = db.prepare("PRAGMA table_info(outbox)").all();
+  if (!columns.some(column => column.name === "composed_at")) return [];
+  return db.prepare(`SELECT id,body,state,composed_at AS time FROM outbox
+    WHERE composed_at IS NOT NULL ORDER BY rowid DESC LIMIT ?`).all(recentLimit)
+    .map(({ body, ...row }) => ({ ...row, text: visibleText(body) }));
 }
 
 function visibleText(value, limit = 4000) {
@@ -66,7 +71,10 @@ function conversationSnapshot(db, summary) {
   const unread = activity ? db.prepare(`SELECT count(DISTINCT CASE WHEN a.type='incoming' THEN json_extract(i.message_key,'$[0]') END)
     + count(CASE WHEN a.type='delivery' THEN 1 END) AS count FROM conversation_activity a JOIN inbox i ON i.ticket=a.ticket
     WHERE a.notify=1 AND a.id>?`).get(seen).count : 0;
-  if (summary || !latestTicket) return { available: true, unread, latestTicket, latestNotification, entries: [] };
+  if (summary) return { available: true, unread, latestTicket, latestNotification, entries: [] };
+  const messages = composedMessages(db);
+  const outgoing = messages.length ? { outgoing: messages } : {};
+  if (!latestTicket) return { available: true, unread, latestTicket, latestNotification, entries: [], ...outgoing };
 
   const entries = db.prepare(`SELECT i.ticket,i.state,i.result,
       r.body AS receipt, r.state AS receipt_state, p.state AS reply_state,
@@ -92,7 +100,7 @@ function conversationSnapshot(db, summary) {
       else if (receiptDeliveryLabels.includes(event.label)) entry.receiptAt ??= event.time;
     }
   }
-  return { available: true, unread, latestTicket, latestNotification, entries: entries.map(row => {
+  return { available: true, unread, latestTicket, latestNotification, ...outgoing, entries: entries.map(row => {
     const receipt = visibleText(row.receipt);
     const reply = visibleText(row.result ?? row.previous_reply);
     return { ticket: row.ticket, text: visibleText(row.input ?? row.user_text, 6000), receivedAt: row.received_at,
@@ -119,7 +127,7 @@ export function createWechatConversationViewer(dataDirectory) {
     return { ownerName: visibleText(settings?.ownerName, 32), avatarCredit: visibleText(settings?.avatarCredit, 160), hasAvatar: avatar };
   }
 
-  async function withAccount(write, operation) {
+  async function withAccount(write, operation, prepare) {
     if (!directory) return empty(false);
     let account;
     try { account = JSON.parse(await readFile(join(directory, "account.json"), "utf8")); }
@@ -128,7 +136,7 @@ export function createWechatConversationViewer(dataDirectory) {
       throw Object.assign(new Error("微信绑定记录暂时无法读取。"), { statusCode: 503 });
     }
     if (![account?.bot, account?.owner].every(id => typeof id === "string" && id.trim())) return empty(false);
-    const path = join(directory, wechatReceiverDatabaseName(account));
+    const path = wechatReceiverDatabasePath(directory, account);
     const info = await stat(path).catch(error => {
       if (error.code === "ENOENT") return null;
       throw error;
@@ -137,9 +145,10 @@ export function createWechatConversationViewer(dataDirectory) {
     const db = new DatabaseSync(path, { readOnly: !write });
     try {
       db.exec("PRAGMA busy_timeout=2000");
+      const prepared = prepare?.(db);
       db.exec(write ? "BEGIN IMMEDIATE" : "BEGIN");
       try {
-        const result = operation(db);
+        const result = operation(db, prepared);
         db.exec("COMMIT");
         return result;
       } catch (error) { db.exec("ROLLBACK"); throw error; }
@@ -155,6 +164,28 @@ export function createWechatConversationViewer(dataDirectory) {
       if (!await hasAvatar()) return null;
       const bytes = await readFile(avatarPath).catch(() => null);
       return bytes && bytes.length <= maxAvatarBytes && bytes.subarray(0, 8).toString("hex") === "89504e470d0a1a0a" ? bytes : null;
+    },
+    send: async ({ id, text } = {}) => {
+      const body = typeof text === "string" ? text.trim() : "";
+      if (typeof id !== "string" || !/^[0-9a-f]{32}$/.test(id) || !body || body.length > 2000) {
+        throw Object.assign(new Error("请输入 1 至 2000 个字符的消息。"), { statusCode: 400 });
+      }
+      const key = "manual:" + id;
+      const result = await withAccount(true, (db, outbox) => {
+        const existing = db.prepare("SELECT body FROM outbox WHERE id=?").get(key);
+        if (existing) {
+          if (existing.body !== body) throw Object.assign(new Error("此消息编号已使用。"), { statusCode: 409 });
+          return { id: key, status: "queued" };
+        }
+        const context = db.prepare("SELECT value FROM meta WHERE key='context'").get();
+        if (!context?.value) return null;
+        outbox.enqueue(key, body, null, null, null, Date.now());
+        return { id: key, status: "queued" };
+      }, createWechatOutbox);
+      if (!result?.id) {
+        throw Object.assign(new Error("请先从微信给已绑定的助手发一条消息，再回来发送。"), { statusCode: 409 });
+      }
+      return result;
     },
     markSeen: through => {
       if (!Number.isSafeInteger(through) || through < 0) throw Object.assign(new Error("无法识别消息编号。"), { statusCode: 400 });
