@@ -96,6 +96,9 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
   }
   const getMeta = key => db.prepare("SELECT value FROM meta WHERE key=?").get(key)?.value ?? "";
   const setMeta = (key, value) => db.prepare("INSERT OR REPLACE INTO meta VALUES(?,?)").run(key, value);
+  const resumePluginImages = db.prepare(`UPDATE outbox SET
+    state=CASE WHEN state='waiting_plugin_image' THEN 'pending_image' ELSE 'pending' END, attempts=0, next_try=0
+    WHERE state IN ('waiting_plugin_text','waiting_plugin_image') AND image_resume_until>=?`);
   function transaction(fn) {
     db.exec("BEGIN IMMEDIATE");
     try { const result = fn(); db.exec("COMMIT"); return result; }
@@ -126,8 +129,11 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
           if (!row.changes) continue;
           const ticket = Number(row.lastInsertRowid);
           record(ticket, "incoming", "收到本人微信消息", display ?? action.text, { createdAt: message.create_time_ms });
-          if (typeof message.context_token === "string" && message.context_token.length <= 8192 && message.context_token) {
+          if (typeof message.context_token === "string" && message.context_token.length <= 8192 && message.context_token.trim() &&
+              !/[\u0000-\u001f\u007f]/u.test(message.context_token)) {
             setMeta("context", message.context_token);
+            setMeta("context_ticket", String(ticket));
+            resumePluginImages.run(Date.now());
           }
           if (blocked) {
             const body = capabilities ? disabledCapabilityMessage(capability) : settingsUnavailable;
@@ -437,15 +443,22 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
     return true;
   }
 
-  const nextDelivery = db.prepare(`SELECT id, body, note_id, result_ticket, state, attempts,
+  const nextDelivery = db.prepare(`SELECT id, body, note_id, result_ticket, state, attempts, image_resume_until,
       image IS NOT NULL AS has_image, CASE WHEN state='pending_image' THEN image END AS image
     FROM outbox WHERE state IN ('pending','pending_image') AND next_try<=? ORDER BY rowid LIMIT 1`);
 
   async function deliverOne(signal) {
     const context = getMeta("context");
     if (!context) return false;
+    const contextTicket = getMeta("context_ticket");
     const row = nextDelivery.get(Date.now());
     if (!row) return false;
+    const imagePhase = row.state === "pending_image";
+    const waitingPhase = imagePhase ? "waiting_plugin_image" : "waiting_plugin_text";
+    if (row.image_resume_until !== null && row.image_resume_until < Date.now()) {
+      db.prepare("UPDATE outbox SET state=? WHERE id=?").run(waitingPhase, row.id);
+      return true;
+    }
     const ticket = Number(/(?:^|:)(\d+)$/u.exec(row.id)?.[1]);
     const finalReply = row.id === `reply:${ticket}`;
     const loginCode = row.id.startsWith("workspace-code:");
@@ -501,6 +514,19 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
       if (signal?.aborted) throw error;
       const attempts = row.attempts + 1;
       const paused = attempts >= 3 || error.apiCode !== undefined;
+      if (row.has_image && row.id.startsWith("plugin:") && paused) {
+        const now = Date.now();
+        transaction(() => {
+          db.prepare(`UPDATE outbox SET state=?,attempts=?,next_try=0,
+            image_resume_until=COALESCE(image_resume_until,?) WHERE id=?`)
+            .run(waitingPhase, attempts, now + 3_600_000, row.id);
+          // An owner message may already have arrived while this send was in flight.
+          if (getMeta("context_ticket") !== contextTicket) resumePluginImages.run(now);
+        });
+        const code = Number.isSafeInteger(error.apiCode) ? `，微信返回码 ${error.apiCode}` : "";
+        console.warn(`插件图文提醒的${imagePhase ? "图片" : "正文"}发送未获确认（第 ${attempts} 次${code}），等待本人新会话。`);
+        return true;
+      }
       record(ticket, "error", paused ? "微信发送未获确认，已暂停" : "微信发送未获确认，等待重试", `第 ${attempts} 次尝试。`);
       db.prepare("UPDATE outbox SET state=?,attempts=?,next_try=?,body=CASE WHEN ? THEN '' ELSE body END WHERE id=?")
         .run(paused ? "undelivered" : row.state, attempts, Date.now() + 5000 * 2 ** attempts, Number(loginCode && paused), row.id);

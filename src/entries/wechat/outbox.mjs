@@ -26,16 +26,18 @@ export function createWechatOutbox(db) {
   db.exec(`PRAGMA busy_timeout = 5000;
     CREATE TABLE IF NOT EXISTS outbox(
       id TEXT PRIMARY KEY, body TEXT NOT NULL, note_id TEXT, state TEXT NOT NULL DEFAULT 'pending',
-      attempts INTEGER NOT NULL DEFAULT 0, next_try INTEGER NOT NULL DEFAULT 0, result_ticket INTEGER, image BLOB
+      attempts INTEGER NOT NULL DEFAULT 0, next_try INTEGER NOT NULL DEFAULT 0, result_ticket INTEGER, image BLOB,
+      image_resume_until INTEGER
     );`);
   const columns = () => new Set(db.prepare("PRAGMA table_info(outbox)").all().map(column => column.name));
   const existing = columns();
-  if (!existing.has("result_ticket") || !existing.has("image")) {
+  if (!existing.has("result_ticket") || !existing.has("image") || !existing.has("image_resume_until")) {
     db.exec("BEGIN IMMEDIATE");
     try {
       const locked = columns();
       if (!locked.has("result_ticket")) db.exec("ALTER TABLE outbox ADD COLUMN result_ticket INTEGER");
       if (!locked.has("image")) db.exec("ALTER TABLE outbox ADD COLUMN image BLOB");
+      if (!locked.has("image_resume_until")) db.exec("ALTER TABLE outbox ADD COLUMN image_resume_until INTEGER");
       db.exec("COMMIT");
     } catch (error) {
       db.exec("ROLLBACK");
