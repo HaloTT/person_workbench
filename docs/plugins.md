@@ -22,11 +22,14 @@
 
 ## 插件模块
 
-本机 ES 模块导出 `start({config, signal, notify, readArchivedNote, generateStructured})`。可在其中安排定时任务，并返回可选的清理函数。退出或停用时，主体先触发 `signal`，再等待清理完成。请让启动尽快返回，并让后台请求和等待响应 `signal`。
+本机 ES 模块导出 `start({config, signal, notify, readArchivedNote, generateStructured, publishReadingPage})`。可在其中安排定时任务，并返回可选的清理函数。退出或停用时，主体先触发 `signal`，再等待清理完成。请让启动尽快返回，并让后台请求和等待响应 `signal`。
 
 - `await notify({id, text})` 接收非空的事件 ID 和文本。成功返回 `{id, status}`，`queued` 表示新增入队，`duplicate` 表示同一插件的事件已存在。重复提交保留首次正文；提交失败时可用原 ID 重试。发送和重试由微信接收器异步执行，未取得本人会话时继续保留待发记录。
 - `await readArchivedNote(taskId)` 读取现有存档里的任务，返回 `{taskId, title, summary, sourceUrl, highlights}`。每个片段有 `title`、`startSeconds` 和 `endSeconds`，没有原作链接时 `sourceUrl` 为 `null`。找不到任务或任务尚未归档时返回 `null`。
 - `await generateStructured({prompt, schema, signal})` 调用工作台配置的 Codex CLI，使用最长 32,000 字符的提示和 JSON Schema，返回解析后的 JSON。该调用限制工具、文件写入和网页搜索。插件负责筛选提示中的材料、校验结果、保存业务状态和决定重试时机。CLI 失败、超时或任一信号取消会抛出错误。
+- `await publishReadingPage({id, html})` 归档一份单文件 HTML，返回 HTTPS 签名链接字符串。填写最长 200 个字符的页面 ID 和最多 2 MiB 的 UTF-8 HTML。同一插件使用相同 ID 重试会保留第一次成功归档的正文。归档后可将链接交给 `notify`，发送及其重试由通知队列处理。无效输入或归档失败会抛出错误。
+
+只有配置 `WORKBENCH_WECHAT_PUBLIC_BASE_URL` 和 `WORKBENCH_WECHAT_PUBLIC_PORT` 的主体才提供 `publishReadingPage`。在合成示例的 `config` 中启用 `"readingPage": true` 可验证发布和通知。读取不需要工作台会话，持有完整链接即可查看对应页面。链接沿用工作台已有的有效期配置，默认三天。页面允许内联样式和用户点击跳转，浏览器禁用脚本、表单和外部资源加载。已有仅调用 `notify` 的插件沿用原接口。
 
 ### 网页菜单与子页面
 

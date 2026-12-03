@@ -32,7 +32,7 @@ export async function readConfiguredPlugins(file) {
   return plugins.map(entry => ({ ...entry, url: pathToFileURL(resolve(dirname(file), entry.module)).href }));
 }
 
-export async function startConfiguredPlugins({ file, signal, notify, readArchivedNote }) {
+export async function startConfiguredPlugins({ file, signal, notify, readArchivedNote, publishReadingPage }) {
   const plugins = await readConfiguredPlugins(file);
   if (!plugins.length) return;
 
@@ -66,6 +66,10 @@ export async function startConfiguredPlugins({ file, signal, notify, readArchive
               lifecycle.throwIfAborted();
               return readArchivedNote(taskId);
             },
+            publishReadingPage: publishReadingPage && (async page => {
+              lifecycle.throwIfAborted();
+              return publishReadingPage(entry.id, page);
+            }),
             async generateStructured({ prompt, schema, signal: taskSignal }) {
               lifecycle.throwIfAborted();
               if (typeof prompt !== "string" || !prompt.trim() || prompt.length > 32_000 || !isObject(schema)) {

@@ -5,6 +5,7 @@ import { join } from "node:path";
 const validitySeconds = 3 * 24 * 60 * 60;
 const taskIdPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const secretPattern = /^[a-f0-9]{64}$/;
+export const pluginReadingRoute = /^\/plugin-reading\/([a-f0-9]{64})\/$/u;
 
 export async function loadReadingLinkSecret(directory) {
   await mkdir(directory, { recursive: true });
@@ -47,26 +48,33 @@ export function createReadingLinks({ secret, baseUrl, permanent = false, now = D
   const key = Buffer.from(secret, "hex");
   const timestamp = () => Math.floor(now() / 1000);
   const sign = value => createHmac("sha256", key).update(value).digest("hex");
-  const signResult = (taskId, expires) => sign(`video-note\n${taskId}\n${expires}`);
   const librarySignature = sign("video-note-library");
   const matches = (actual, expected) => secretPattern.test(actual ?? "") &&
     timingSafeEqual(Buffer.from(actual, "hex"), Buffer.from(expected, "hex"));
 
-  function urlFor(taskId) {
-    const canonicalId = taskId.toLowerCase();
-    if (!taskIdPattern.test(canonicalId)) throw new Error("结果链接需要有效的任务 ID。");
-    const url = new URL(`/results/${canonicalId}/`, base);
+  function signedUrl(path, scope, id) {
+    const url = new URL(path, base);
     const expires = permanent ? "0" : String(timestamp() + validitySeconds);
     url.searchParams.set("expires", expires);
-    url.searchParams.set("signature", signResult(canonicalId, expires));
+    url.searchParams.set("signature", sign(`${scope}\n${id}\n${expires}`));
     return url.href;
   }
 
-  function verify(taskId, params) {
+  function validSignature(scope, id, params) {
     const expires = params.get("expires");
-    if (!taskIdPattern.test(taskId) || !/^\d{1,12}$/.test(expires ?? "") ||
+    if (!/^\d{1,12}$/.test(expires ?? "") ||
         (!(permanent && expires === "0") && Number(expires) <= timestamp())) return false;
-    return matches(params.get("signature"), signResult(taskId, expires));
+    return matches(params.get("signature"), sign(`${scope}\n${id}\n${expires}`));
+  }
+
+  function urlFor(taskId) {
+    const id = taskId.toLowerCase();
+    if (!taskIdPattern.test(id)) throw new Error("结果链接需要有效的任务 ID。");
+    return signedUrl(`/results/${id}/`, "video-note", id);
+  }
+
+  function verify(taskId, params) {
+    return taskIdPattern.test(taskId) && validSignature("video-note", taskId, params);
   }
 
   function videoUrl(taskId, params) {
@@ -87,5 +95,14 @@ export function createReadingLinks({ secret, baseUrl, permanent = false, now = D
     return permanent && matches(params.get("signature"), librarySignature);
   }
 
-  return { urlFor, verify, videoUrl, libraryUrl, verifyLibrary };
+  function pluginPageUrl(id) {
+    if (!secretPattern.test(id)) throw new Error("插件阅读页标识无效。");
+    return signedUrl(`/plugin-reading/${id}/`, "plugin-reading", id);
+  }
+
+  function verifyPluginPage(id, params) {
+    return secretPattern.test(id) && validSignature("plugin-reading", id, params);
+  }
+
+  return { urlFor, verify, videoUrl, libraryUrl, verifyLibrary, pluginPageUrl, verifyPluginPage };
 }

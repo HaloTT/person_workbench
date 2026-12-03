@@ -8,6 +8,8 @@ import { pipeline } from "node:stream/promises";
 import { renderVideoNote } from "../video-notes/render.mjs";
 import { renderReadingLibrary } from "./reading-library.mjs";
 import { pluginForms, pluginNavigation } from "./plugin-workspaces.mjs";
+import { readPluginReadingPage } from "./plugin-reading.mjs";
+import { pluginReadingRoute } from "./reading-links.mjs";
 import { renderTimedTranscript } from "./timed-transcript.mjs";
 import { receiveVideo } from "./video-upload.mjs";
 import { createWechatConversationViewer } from "./wechat/activity.mjs";
@@ -141,6 +143,16 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
     try {
       const url = new URL(req.url, "http://localhost");
       const head = req.method === "HEAD";
+      const sharedPluginPage = pluginReadingRoute.exec(url.pathname);
+      if (sharedPluginPage && (req.method === "GET" || head)) {
+        const [, id] = sharedPluginPage;
+        if (!readingLinks?.verifyPluginPage?.(id, url.searchParams)) throw error(403, "插件阅读链接无效或已过期。");
+        const html = await readPluginReadingPage(dataDirectory, id);
+        if (html === null) throw error(404, "找不到这个插件阅读页。");
+        res.setHeader("X-Robots-Tag", "noindex, nofollow");
+        res.setHeader("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'; sandbox allow-top-navigation-by-user-activation");
+        return response(res, 200, "text/html", html);
+      }
       if (url.pathname === "/results/" && req.method === "GET" && (readingOnly || readingLinks?.libraryUrl())) {
         if (!readingLinks?.verifyLibrary(url.searchParams)) throw error(403, "无法打开视频笔记入口，请使用完整链接。");
         const pageNumber = url.searchParams.get("page") ?? "1";

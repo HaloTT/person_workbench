@@ -444,6 +444,7 @@ export async function runReceiver({ account, directory, dataDirectory, signal })
   const { openLocalWorkbench } = await import("../../local-workbench.mjs");
   const { summarizeWithCodex } = await import("../../video-notes/codex-summary.mjs");
   const { configureReadingLinks } = await import("../reading-links.mjs");
+  const { publishPluginReadingPage } = await import("../plugin-reading.mjs");
   const readingLinks = await configureReadingLinks(dataDirectory);
   const dbPath = wechatReceiverDatabasePath(directory, account);
   const db = new DatabaseSync(dbPath);
@@ -462,6 +463,9 @@ export async function runReceiver({ account, directory, dataDirectory, signal })
     stopPlugins = await startConfiguredPlugins({
       file: process.env.WORKBENCH_PLUGINS_FILE, signal: stop,
       notify: receiver.notify, readArchivedNote: workbench.readArchivedNote,
+      publishReadingPage: readingLinks && process.env.WORKBENCH_WECHAT_PUBLIC_PORT
+        ? (pluginId, { id, html } = {}) => publishPluginReadingPage({ dataDirectory, readingLinks, pluginId, id, html })
+        : undefined,
     });
     async function poll() {
       let delay = 1000;

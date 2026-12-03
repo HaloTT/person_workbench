@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { once } from "node:events";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,6 +9,9 @@ import { fileURLToPath } from "node:url";
 import { startConfiguredPlugins } from "../src/entries/local-plugins.mjs";
 import { pluginNoticeKey, wechatReceiverDatabasePath } from "../src/entries/wechat/outbox.mjs";
 import { createReceiver, runReceiver } from "../src/entries/wechat/receiver.mjs";
+import { configureReadingLinks } from "../src/entries/reading-links.mjs";
+import { publishPluginReadingPage } from "../src/entries/plugin-reading.mjs";
+import { createWebServer } from "../src/entries/web-server.mjs";
 
 test("no plugin configuration requires no plugin lifecycle", async () => {
   assert.equal(await startConfiguredPlugins({}), undefined);
@@ -91,7 +95,7 @@ test("a local plugin stops cleanly and its notices survive restart, deduplicate,
   assert.equal(await receiver.deliverOne(), false);
 });
 
-test("the WeChat receiver loads the documented plugin and sends its notice through the bound transport", async t => {
+test("the documented plugin publishes a signed page and the WeChat receiver sends its link", async t => {
   const directory = await mkdtemp(join(tmpdir(), "workbench-plugin-receiver-test-"));
   const account = {
     bot: "synthetic-bot", owner: "synthetic-owner",
@@ -101,7 +105,8 @@ test("the WeChat receiver loads the documented plugin and sends its notice throu
   const dbPath = wechatReceiverDatabasePath(directory, account);
   const controller = new AbortController();
   const env = {
-    WORKBENCH_PLUGINS_FILE: file, WORKBENCH_DATA_DIR: directory, WORKBENCH_WECHAT_PUBLIC_BASE_URL: "",
+    WORKBENCH_PLUGINS_FILE: file, WORKBENCH_DATA_DIR: directory,
+    WORKBENCH_WECHAT_PUBLIC_BASE_URL: "https://reading.example", WORKBENCH_WECHAT_PUBLIC_PORT: "8788",
   };
   const previous = Object.fromEntries(Object.keys(env).map(key => [key, process.env[key]]));
   Object.assign(process.env, env);
@@ -122,9 +127,11 @@ test("the WeChat receiver loads the documented plugin and sends its notice throu
   }
   await writeFile(file, JSON.stringify({ plugins: [{
     id: "example-notice", module: fileURLToPath(new URL("../examples/local-notice-plugin.mjs", import.meta.url)),
+    config: { readingPage: true },
   }] }), "utf8");
 
   const messages = [];
+  const fetchHttp = globalThis.fetch;
   t.mock.method(globalThis, "fetch", async (address, request) => {
     const url = new URL(address);
     assert.equal(url.origin, account.origin);
@@ -144,12 +151,31 @@ test("the WeChat receiver loads the documented plugin and sends its notice throu
   assert.equal(messages.length, 1);
   assert.equal(messages[0].to_user_id, account.owner);
   assert.equal(messages[0].context_token, "synthetic-context");
-  assert.match(messages[0].item_list[0].text_item.text, /插件合成示例/);
+  const [title, link] = messages[0].item_list[0].text_item.text.split("\n");
+  assert.equal(title, "【插件合成示例】");
+  const url = new URL(link);
+  assert.equal(url.origin, "https://reading.example");
+  assert.match(url.pathname, /^\/plugin-reading\/[a-f0-9]{64}\/$/u);
   const sent = new DatabaseSync(dbPath, { readOnly: true });
   try {
     assert.equal(sent.prepare("SELECT state FROM outbox WHERE id=?")
-      .get(pluginNoticeKey("example-notice", "synthetic-example")).state, "sent");
+      .get(pluginNoticeKey("example-notice", "synthetic-reading-page")).state, "sent");
   } finally {
     sent.close();
   }
+  const readingLinks = await configureReadingLinks(directory);
+  const duplicate = new URL(await publishPluginReadingPage({ dataDirectory: directory, readingLinks,
+    pluginId: "example-notice", id: "synthetic-reading-page", html: "<p>attempted overwrite</p>" }));
+  assert.equal(duplicate.pathname, url.pathname);
+  const server = createWebServer({ workbench: {}, dataDirectory: directory, readingOnly: true, readingLinks });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const base = "http://127.0.0.1:" + server.address().port;
+  assert.equal((await fetchHttp(base + url.pathname)).status, 403);
+  assert.equal((await fetchHttp(base + "/plugin-reading/" + "0".repeat(64) + "/" + url.search)).status, 403);
+  const page = await fetchHttp(base + url.pathname + url.search);
+  assert.equal(page.status, 200);
+  assert.match(page.headers.get("content-security-policy"), /default-src 'none'.*sandbox/u);
+  assert.match(await page.text(), /<h1>插件合成阅读页<\/h1>/u);
 });
