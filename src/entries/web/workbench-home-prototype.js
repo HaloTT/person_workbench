@@ -1,5 +1,6 @@
 import { mountDashboard } from "./workbench-home-dashboard.js";
 import { mountPalette } from "./workbench-home-palette.js";
+import { mountAmbient } from "./workbench-home-ambient.js";
 
 const drawings = {
   home: '<path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1Z"/><path d="M9 21v-7h6v7"/>',
@@ -101,8 +102,14 @@ const params = new URLSearchParams(location.search);
 const mode = params.get("theme");
 themeSelect.value = ["dark", "light"].includes(mode) ? mode : "auto";
 const root = document.documentElement;
-root.dataset.variant = params.get("variant") === "inbox" ? "inbox" : "command";
 const compareButtons = document.querySelectorAll("[data-preview-variant]");
+const requestedVariant = params.get("variant");
+setVariantData(["inbox", "command"].includes(requestedVariant) ? requestedVariant : "glow");
+
+function setVariantData(variant) {
+  root.dataset.variant = variant;
+  root.dataset.treatment = variant === "inbox" ? "inbox" : "command";
+}
 
 function updateCompareButtons() {
   for (const button of compareButtons) {
@@ -112,7 +119,7 @@ function updateCompareButtons() {
 
 function selectVariant(variant) {
   if (root.dataset.variant === variant) return;
-  root.dataset.variant = variant;
+  setVariantData(variant);
   const url = new URL(location.href);
   url.searchParams.set("variant", variant);
   history.replaceState(null, "", url);
@@ -130,7 +137,7 @@ function updateClock() {
     document.documentElement.dataset.theme = theme;
     get("theme-icon").innerHTML = icon(theme === "light" ? "sun" : "moon");
   }
-  const themeColor = root.dataset.variant === "command"
+  const themeColor = root.dataset.treatment === "command"
     ? (theme === "light" ? "#f6f1ed" : "#171518")
     : (theme === "light" ? "#f4f5f8" : "#13151b");
   document.querySelector('meta[name="theme-color"]').content = themeColor;
@@ -157,7 +164,7 @@ function statusMarkup(task) {
 
 function taskRows(rows, emptyMessage) {
   if (!rows.length) return `<div class="empty">${emptyMessage}</div>`;
-  const command = root.dataset.variant === "command";
+  const command = root.dataset.treatment === "command";
   const orderedRows = command ? rows.toSorted((left, right) => Number(!!right.pinned) - Number(!!left.pinned)) : rows;
   return `<ul class="task-list">${orderedRows.map(task => {
     const project = projects[task.project];
@@ -479,4 +486,5 @@ content.addEventListener("input", event => {
 });
 updateCompareButtons();
 renderView();
+mountAmbient();
 setInterval(updateClock, 1000);

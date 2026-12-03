@@ -40,7 +40,7 @@ export function mountPalette({ onSubmit, onCommand }) {
   const title = dialog.querySelector("#home-palette-title");
   const stage = dialog.querySelector(".home-palette-stage");
   const footer = dialog.querySelector(".home-palette-footer");
-  const hasNavigation = () => document.documentElement.dataset.variant === "command" && typeof onCommand === "function";
+  const hasNavigation = () => document.documentElement.dataset.treatment === "command" && typeof onCommand === "function";
   let mode = "menu";
   let selected = 0;
   let visibleCommands = [];

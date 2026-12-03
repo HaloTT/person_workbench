@@ -316,7 +316,7 @@
 .home-palette-confirm:hover { filter: brightness(1.09); }
 .home-palette-example + .home-palette-confirm { margin-left: 0; }
 
-[data-variant="command"] .home-palette {
+[data-treatment="command"] .home-palette {
   --command-glass: color-mix(in srgb, var(--panel) 83%, transparent);
   --command-wash: #8364df12;
   inset: clamp(27px, 14vh, 145px) 0 auto;
@@ -329,67 +329,67 @@
   backdrop-filter: blur(22px) saturate(135%);
 }
 
-[data-variant="command"][data-theme="dark"] .home-palette {
+[data-treatment="command"][data-theme="dark"] .home-palette {
   --command-wash: #7860d51e;
   box-shadow: inset 0 1px #fff1, 0 30px 95px #0009, 0 10px 30px #0006;
 }
 
-[data-variant="command"] .home-palette::backdrop {
+[data-treatment="command"] .home-palette::backdrop {
   background: radial-gradient(ellipse at 50% 11%, #7b63c320, transparent 60%), #28222c57;
   backdrop-filter: blur(6px) saturate(90%);
 }
 
-[data-variant="command"][data-theme="dark"] .home-palette::backdrop {
+[data-treatment="command"][data-theme="dark"] .home-palette::backdrop {
   background: radial-gradient(ellipse at 50% 11%, #7b63c325, transparent 60%), #0c0911aa;
 }
 
-[data-variant="command"] .home-palette[open] {
+[data-treatment="command"] .home-palette[open] {
   animation: home-palette-command-in 220ms cubic-bezier(.19, .89, .24, 1) both;
 }
 
-[data-variant="command"] .home-palette-header { padding: 15px 18px 13px; }
-[data-variant="command"] .home-palette-header h2 { color: var(--text); letter-spacing: .015em; }
+[data-treatment="command"] .home-palette-header { padding: 15px 18px 13px; }
+[data-treatment="command"] .home-palette-header h2 { color: var(--text); letter-spacing: .015em; }
 
-[data-variant="command"] .home-palette-emblem {
+[data-treatment="command"] .home-palette-emblem {
   color: #211522;
   background: linear-gradient(150deg, #f3a2a4, #a798f4);
   box-shadow: inset 0 1px #fff7, 0 2px 4px #4024462d;
 }
 
-[data-variant="command"] .home-palette-search-wrap {
+[data-treatment="command"] .home-palette-search-wrap {
   background: color-mix(in srgb, var(--surface) 74%, transparent);
   border-color: var(--line-strong);
   border-radius: 11px;
 }
 
-[data-variant="command"] .home-palette-search-wrap:focus-within {
+[data-treatment="command"] .home-palette-search-wrap:focus-within {
   border-color: color-mix(in srgb, var(--accent) 46%, var(--line-strong));
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 12%, transparent);
 }
 
-[data-variant="command"] .home-palette-search { height: 53px; font-size: 16px; }
-[data-variant="command"] .home-palette-results { padding: 14px 13px 12px; }
-[data-variant="command"] .home-palette-option-group + .home-palette-option-group { margin-top: 11px; padding-top: 10px; border-top: 1px solid var(--line); }
-[data-variant="command"] .home-palette-option-group > p { margin: 0 0 5px 7px; }
-[data-variant="command"] .home-palette-option { min-height: 49px; gap: 10px; }
+[data-treatment="command"] .home-palette-search { height: 53px; font-size: 16px; }
+[data-treatment="command"] .home-palette-results { padding: 14px 13px 12px; }
+[data-treatment="command"] .home-palette-option-group + .home-palette-option-group { margin-top: 11px; padding-top: 10px; border-top: 1px solid var(--line); }
+[data-treatment="command"] .home-palette-option-group > p { margin: 0 0 5px 7px; }
+[data-treatment="command"] .home-palette-option { min-height: 49px; gap: 10px; }
 
-[data-variant="command"] .home-palette-option[aria-selected="true"] {
+[data-treatment="command"] .home-palette-option[aria-selected="true"] {
   background: linear-gradient(100deg, color-mix(in srgb, var(--accent) 11%, transparent), color-mix(in srgb, var(--surface) 90%, transparent));
   border-color: color-mix(in srgb, var(--accent) 22%, var(--line));
   box-shadow: inset 0 1px 0 #fff2;
 }
 
-[data-variant="command"] .home-palette-option-icon {
+[data-treatment="command"] .home-palette-option-icon {
   color: #fff;
   background: linear-gradient(145deg, #7e67d9, #5143a6);
   border-color: #4d3aa746;
   box-shadow: inset 0 1px 0 #fff4, 0 2px 4px #37274b2c;
 }
 
-[data-variant="command"] .home-palette-option-icon--video { background: linear-gradient(145deg, #d66b79, #a54455); border-color: #a8445548; }
-[data-variant="command"] .home-palette-option-icon--home { background: linear-gradient(145deg, #81759f, #554b72); border-color: #58516b48; }
-[data-variant="command"] .home-palette-option-icon--tasks { background: linear-gradient(145deg, #637fa5, #3c5a85); border-color: #495b7848; }
-[data-variant="command"] .home-palette-option-icon--chart { background: linear-gradient(145deg, #579c85, #2f725c); border-color: #357b634a; }
+[data-treatment="command"] .home-palette-option-icon--video { background: linear-gradient(145deg, #d66b79, #a54455); border-color: #a8445548; }
+[data-treatment="command"] .home-palette-option-icon--home { background: linear-gradient(145deg, #81759f, #554b72); border-color: #58516b48; }
+[data-treatment="command"] .home-palette-option-icon--tasks { background: linear-gradient(145deg, #637fa5, #3c5a85); border-color: #495b7848; }
+[data-treatment="command"] .home-palette-option-icon--chart { background: linear-gradient(145deg, #579c85, #2f725c); border-color: #357b634a; }
 
 .home-palette-option-icon--home::before {
   position: absolute;
@@ -442,7 +442,7 @@
   content: "";
 }
 
-[data-variant="command"] .home-palette-footer {
+[data-treatment="command"] .home-palette-footer {
   background: color-mix(in srgb, var(--surface) 78%, transparent);
 }
 
@@ -463,12 +463,12 @@
   .home-palette-results { padding-inline: 0; }
   .home-palette-search { font-size: 16px; }
   .home-palette-field textarea { font-size: 16px; }
-  [data-variant="command"] .home-palette-results { margin-inline: 0; padding-inline: 11px; }
-  [data-variant="command"] .home-palette { inset-block-start: 18px; max-height: calc(100dvh - 30px); }
+  [data-treatment="command"] .home-palette-results { margin-inline: 0; padding-inline: 11px; }
+  [data-treatment="command"] .home-palette { inset-block-start: 18px; max-height: calc(100dvh - 30px); }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .home-palette[open], .home-palette::backdrop { animation: none; }
-  [data-variant="command"] .home-palette[open] { animation: none; }
+  [data-treatment="command"] .home-palette[open] { animation: none; }
   .home-palette-search-wrap, .home-palette-option { transition: none; }
 }

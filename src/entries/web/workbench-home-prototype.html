@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN" data-variant="command">
+<html lang="zh-CN" data-variant="glow" data-treatment="command">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -34,12 +34,14 @@
       </div>
     </aside>
     <div class="workspace">
+      <div class="ambient-field" aria-hidden="true"><span class="ambient-blob"></span><span class="ambient-blob ambient-wash"></span></div>
       <header class="topbar">
         <div class="location" aria-hidden="true"><span id="location-icon"></span><span id="location-label">首页</span></div>
         <div class="compare-dock" role="group" aria-label="对比首页原型">
           <span>原型对比</span>
           <button type="button" data-preview-variant="inbox" aria-pressed="false">收件箱版</button>
-          <button type="button" data-preview-variant="command" aria-pressed="true">快捷操作版</button>
+          <button type="button" data-preview-variant="command" aria-pressed="false">快捷操作版</button>
+          <button type="button" data-preview-variant="glow" aria-pressed="true">光效版</button>
         </div>
         <div class="topbar-actions">
           <time id="beijing-clock" aria-label="北京时间" title="北京时间"></time>
@@ -70,6 +72,7 @@
       </main>
     </div>
   </div>
+  <div class="ambient-cursor" aria-hidden="true"></div>
   <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
   <div id="row-menu" class="row-menu" popover role="menu" aria-label="任务操作"></div>
   <dialog id="task-detail" class="inspector" aria-labelledby="detail-title">
