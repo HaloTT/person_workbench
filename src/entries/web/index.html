@@ -29,13 +29,13 @@
       <nav aria-label="工作台导航">
         <span class="rail-label">工作区</span>
         <a class="rail-link" href="/" aria-current="page"><span class="rail-icon" aria-hidden="true">⌂</span>工作台首页</a>
-        <a class="rail-link" href="#history"><span class="rail-icon rail-icon--list" aria-hidden="true"></span>最近任务</a>
-        <a class="rail-link" href="#dashboard"><span class="rail-icon rail-icon--chart" aria-hidden="true"></span>图表看板</a>
-        <a class="rail-link" href="#goals"><span class="rail-icon" aria-hidden="true">◎</span>我的目标</a>
+        <a class="rail-link" href="/#history"><span class="rail-icon rail-icon--list" aria-hidden="true"></span>最近任务</a>
+        <a class="rail-link" href="/#dashboard"><span class="rail-icon rail-icon--chart" aria-hidden="true"></span>图表看板</a>
+        <a class="rail-link" href="/#goals"><span class="rail-icon" aria-hidden="true">◎</span>我的目标</a>
         <div id="plugin-menus"></div>
       </nav>
     </aside>
-  <main id="top">
+  <main id="top" tabindex="-1">
     <header class="intro home-intro">
       <div><h1>工作台首页</h1><p id="home-date"></p></div>
       <button id="open-submission" class="btn primary compose-button" type="button" aria-haspopup="dialog" aria-controls="submission-panel"><span aria-hidden="true">＋</span> 新建投递 <kbd id="submission-key" aria-hidden="true">Ctrl K</kbd></button>
@@ -167,6 +167,12 @@
       <div id="history-notice" class="history-notice" role="status">正在读取任务…</div>
       <ul class="tasks" id="tasks" aria-label="投递任务"></ul>
     </section>
+  </main>
+  <main id="plugin-workspace" class="plugin-workspace" tabindex="-1">
+    <div class="plugin-status" id="plugin-status">
+      <p id="plugin-message" role="status">正在读取插件页面…</p>
+      <button id="plugin-retry" type="button" class="text-btn" hidden>重试</button>
+    </div>
   </main>
   </div>
 </body>

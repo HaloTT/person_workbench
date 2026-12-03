@@ -595,13 +595,17 @@ export function setupWechatPanel({ onActivity, onActivityUnavailable } = {}) {
 
 const rail = document.querySelector(".workspace-rail");
 const toggle = document.querySelector(".rail-toggle");
-const menus = document.getElementById("plugin-menus");
-const frame = document.getElementById("plugin-frame");
-const pageStatus = document.getElementById("plugin-status");
-const logout = document.getElementById("remote-logout");
-const [, , currentId, currentPage] = location.pathname.split("/");
-
-if (frame) setupWechatPanel();
+const menus = $("plugin-menus");
+const pluginRegion = $("plugin-workspace");
+const pageStatus = $("plugin-status");
+const retry = $("plugin-retry");
+const homeTitle = document.title;
+const pluginPath = /^\/plugins\/([^/]+)(?:\/([a-z0-9-]+))?\/?$/u;
+let pluginNavigation;
+let activeFrame;
+let pendingFrame;
+let frameTimeout;
+let framePath;
 
 function setMenu(open) {
   rail.classList.toggle("is-open", open);
@@ -629,57 +633,129 @@ function menuLink(href, title, className) {
 function pluginMenu(plugin) {
   const encoded = encodeURIComponent(plugin.id);
   const base = "/plugins/" + encoded;
-  const active = currentId === encoded;
-  const group = document.createElement("div");
-  group.className = "rail-group";
-  const parent = menuLink(base, plugin.title, active ? "rail-link is-active" : "rail-link");
-  const icon = document.createElement("span");
-  icon.className = "rail-icon";
+  const group = element("div", "rail-group");
+  group.dataset.pluginId = encoded;
+  const parent = menuLink(base, plugin.title, "rail-link");
+  const icon = element("span", "rail-icon", "◇");
   icon.setAttribute("aria-hidden", "true");
-  icon.textContent = "◇";
   parent.prepend(icon);
   group.append(parent);
   if (plugin.pages.length) {
-    const links = document.createElement("div");
-    links.className = "rail-submenu";
-    for (const page of plugin.pages) {
-      const link = menuLink(base + "/" + page.id, page.title, "rail-sublink");
-      if (active && (currentPage || plugin.pages[0].id) === page.id) link.setAttribute("aria-current", "page");
-      links.append(link);
-    }
+    const links = element("div", "rail-submenu");
+    for (const page of plugin.pages) links.append(menuLink(base + "/" + page.id, page.title, "rail-sublink"));
     group.append(links);
   }
   return group;
 }
 
-async function loadPluginNavigation() {
-  try {
-    const response = await fetch("/api/workbench/plugins");
-    if (response.status === 401) location.replace("/");
-    if (!response.ok) throw new Error();
-    const { plugins, remoteSession, frameBase = "/api" } = await response.json();
-    logout.hidden = !remoteSession;
-    menus.replaceChildren(...plugins.map(pluginMenu));
-    if (frame) {
-      const plugin = plugins.find(item => encodeURIComponent(item.id) === currentId);
-      const page = currentPage ? plugin?.pages.find(item => item.id === currentPage) : plugin?.pages[0];
-      if (page) {
-        document.title = page.title + " · " + plugin.title + " · 个人工作台";
-        frame.title = page.title;
-        const ownerForm = remoteSession && page.remoteForm === true;
-        // The owner form needs the login cookie on each request. Scripts remain disabled.
-        if (ownerForm) frame.sandbox.add("allow-same-origin");
-        frame.src = (ownerForm ? "/api" : frameBase) + "/plugins/" + currentId + "/pages/" + page.id + location.search;
-        frame.hidden = false;
-        pageStatus.hidden = true;
-      } else {
-        pageStatus.textContent = plugin?.unavailable ? "插件工作台暂不可用。" : "该插件暂无工作台页面。";
-      }
-    }
-  } catch {
-    if (pageStatus) pageStatus.textContent = "暂时无法读取插件页面。";
-    else menus.textContent = "暂时无法读取插件菜单。";
+function showStatus(text, canRetry = false) {
+  message($("plugin-message"), text);
+  pageStatus.hidden = !text;
+  retry.hidden = !canRetry;
+}
+
+function discardPendingFrame() {
+  clearTimeout(frameTimeout);
+  pendingFrame?.remove();
+  pendingFrame = undefined;
+}
+
+function showPluginFrame(path, title, ownerForm) {
+  if (path === framePath) return;
+  discardPendingFrame();
+  framePath = path;
+  showStatus("正在读取插件页面…");
+  if (activeFrame) activeFrame.inert = true;
+  const frame = element("iframe", "plugin-frame plugin-frame--pending");
+  pendingFrame = frame;
+  frame.title = title;
+  frame.inert = true;
+  frame.sandbox.add("allow-forms", "allow-top-navigation-by-user-activation");
+  // Only owner forms need same-origin cookies. Plugin scripts remain disabled.
+  if (ownerForm) frame.sandbox.add("allow-same-origin");
+  frame.addEventListener("load", () => {
+    if (pendingFrame !== frame) return;
+    clearTimeout(frameTimeout);
+    activeFrame?.remove();
+    pendingFrame = undefined;
+    activeFrame = frame;
+    frame.id = "plugin-frame";
+    frame.classList.remove("plugin-frame--pending");
+    frame.inert = false;
+    showStatus("");
+  }, { once: true });
+  frameTimeout = setTimeout(() => {
+    discardPendingFrame();
+    framePath = undefined;
+    showStatus("读取插件页面超时。", true);
+  }, 15000);
+  frame.src = path;
+  pluginRegion.append(frame);
+}
+
+function renderRoute() {
+  const [, id, pageId] = pluginPath.exec(location.pathname) || [];
+  const wasPlugin = document.body.classList.contains("plugin-shell");
+  document.body.classList.toggle("plugin-shell", Boolean(id));
+  const plugin = pluginNavigation?.plugins.find(item => encodeURIComponent(item.id) === id);
+  const page = pageId ? plugin?.pages.find(item => item.id === pageId) : plugin?.pages[0];
+  const selected = id ? page && `/plugins/${id}/${page.id}` : `/` + location.hash;
+  for (const link of rail.querySelectorAll("a[aria-current]")) link.removeAttribute("aria-current");
+  for (const link of rail.querySelectorAll("a")) {
+    if (link.getAttribute("href") === selected) link.setAttribute("aria-current", "page");
+  }
+  for (const group of menus.children) group.firstElementChild.classList.toggle("is-active", group.dataset.pluginId === id);
+  document.title = page ? `${page.title} · ${plugin.title} · 个人工作台` : homeTitle;
+  if (!id) {
+    discardPendingFrame();
+    activeFrame?.remove();
+    activeFrame = undefined;
+    framePath = undefined;
+    if (wasPlugin) document.dispatchEvent(new Event("workbench:home"));
+  } else if (page) {
+    const ownerForm = pluginNavigation.remoteSession && page.remoteForm === true;
+    const base = ownerForm ? "/api" : pluginNavigation.frameBase ?? "/api";
+    showPluginFrame(`${base}/plugins/${id}/pages/${page.id}${location.search}${location.hash}`, page.title, ownerForm);
+  } else if (pluginNavigation) {
+    discardPendingFrame();
+    activeFrame?.remove();
+    activeFrame = undefined;
+    framePath = undefined;
+    showStatus(plugin?.unavailable ? "插件工作台暂不可用。" : "该插件暂无工作台页面。");
   }
 }
 
+document.addEventListener("click", event => {
+  const link = event.target.closest(".workspace-rail a, a.brand");
+  if (!link || event.defaultPrevented || event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey ||
+      (link.target && link.target !== "_self")) return;
+  const url = new URL(link.href);
+  if (url.origin !== location.origin || (url.pathname !== "/" && !pluginPath.test(url.pathname))) return;
+  event.preventDefault();
+  if (url.href !== location.href) history.pushState(null, "", url.href);
+  renderRoute();
+  const target = url.hash && document.getElementById(url.hash.slice(1));
+  if (target) target.scrollIntoView();
+  else window.scrollTo(0, 0);
+  if (toggle.getClientRects().length) {
+    (url.pathname === "/" ? target || $("top") : pluginRegion).focus({ preventScroll: true });
+  }
+});
+window.addEventListener("popstate", renderRoute);
+window.addEventListener("hashchange", renderRoute);
+
+async function loadPluginNavigation() {
+  try {
+    pluginNavigation = await api("/api/workbench/plugins");
+    $("remote-logout").hidden = !pluginNavigation.remoteSession;
+    menus.replaceChildren(...pluginNavigation.plugins.map(pluginMenu));
+    renderRoute();
+  } catch {
+    menus.textContent = "暂时无法读取插件菜单。";
+    showStatus("暂时无法读取插件页面。", true);
+  }
+}
+
+retry.addEventListener("click", () => pluginNavigation ? renderRoute() : loadPluginNavigation());
+renderRoute();
 loadPluginNavigation();

@@ -20,9 +20,10 @@ const appearanceAssets = new Map([
   ["/appearance.js", [new URL("../appearance.js", import.meta.url), "text/javascript"]],
 ]);
 
+const workspaceShell = new URL("./web/index.html", import.meta.url);
 const assets = new Map([
   ...appearanceAssets,
-  ["/", [new URL("./web/index.html", import.meta.url), "text/html"]],
+  ["/", [workspaceShell, "text/html"]],
   ["/styles.css", [new URL("./web/styles.css", import.meta.url), "text/css"]],
   ["/navigation.js", [new URL("./web/navigation.js", import.meta.url), "text/javascript"]],
   ["/app.js", [new URL("./web/app.js", import.meta.url), "text/javascript"]]
@@ -37,7 +38,6 @@ const resultPath = new RegExp(`^/results/(${uuid})/(video)?$`);
 const pluginRoute = /^\/plugins\/([^/]+)(?:\/([a-z0-9-]+))?\/?$/u;
 const pluginFrameRoute = /^\/api\/plugins\/([^/]+)\/pages\/([a-z0-9-]+)$/u;
 const remoteFrameRoute = /^\/plugin-frame\/([a-f0-9]{64})\/plugins\/([^/]+)\/pages\/([a-z0-9-]+)$/u;
-const pluginShell = new URL("./web/plugin.html", import.meta.url);
 const signInPage = new URL("./web/sign-in.html", import.meta.url);
 const signInScript = new URL("./web/sign-in.js", import.meta.url);
 const feedbackScript = new URL("./web/reading-feedback.js", import.meta.url);
@@ -368,7 +368,10 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
           res.writeHead(303, { Location: pathname + (search ? "?" + search : "") });
           return res.end();
         }
-        if (!frame) return response(res, 200, "text/html", await readFile(pluginShell, "utf8"));
+        if (!frame) {
+          const shell = await readFile(workspaceShell, "utf8");
+          return response(res, 200, "text/html", shell.replace("<body>", '<body class="plugin-shell">'));
+        }
         const formAction = page.submit && (!remoteWorkspace || remoteEdit) ? forms.issue(formScope, pathname) : undefined;
         const html = await page.render({ searchParams: url.searchParams, workspacePath: workspace.path, formAction });
         if (typeof html !== "string") throw error(500, "插件页面无法显示。");
