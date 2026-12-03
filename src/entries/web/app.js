@@ -112,7 +112,7 @@ async function choose(files) {
   try {
     await upload(file);
     $("transfer-speed").textContent = "已上传";
-    message($("upload-message"), "视频已接收，可在最近任务中查看进度。");
+    message($("upload-message"), "视频已接收，将自动转录并生成阅读笔记。可在最近任务中查看进度。");
     await refreshTasks();
   } catch (error) {
     if ([0, 502, 504].includes(error.status)) {
@@ -501,6 +501,10 @@ function taskMeta(task) {
   return parts.join(" · ");
 }
 
+function awaitingUploadNote(task) {
+  return task.source?.platform === "upload" && task.status === "ready" && !task.error;
+}
+
 function renderTask(task) {
   const row = element("li", "task");
   const details = element("div", "task-details");
@@ -510,11 +514,13 @@ function renderTask(task) {
   if (meta) details.append(element("p", "task-meta", meta));
   if (task.error?.message) details.append(element("p", "task-error", task.error.message));
   const summaryFailure = /summar|摘要|笔记/i.test(task.error?.stage || "");
-  const canSummarize = task.status === "ready" || (task.status === "failed" && summaryFailure);
+  const waitingForNote = awaitingUploadNote(task);
+  const canSummarize = (task.status === "ready" && !waitingForNote) || (task.status === "failed" && summaryFailure);
   const stateClass = task.status === "failed" || (task.status === "ready" && summaryFailure) ? "is-failed" :
-    ["queued", "transcribing", "summarizing"].includes(task.status) ? "is-active" :
+    waitingForNote || ["queued", "transcribing", "summarizing"].includes(task.status) ? "is-active" :
     ["ready", "complete"].includes(task.status) ? "is-done" : "";
-  const label = task.status === "ready" && summaryFailure ? "笔记生成失败" : statuses[task.status] || "状态待更新";
+  const label = task.status === "ready" && summaryFailure ? "笔记生成失败" :
+    waitingForNote ? "等待生成笔记" : statuses[task.status] || "状态待更新";
   const state = element("span", "status " + stateClass, label);
   const actions = element("div", "task-actions");
   for (const link of [localLink(task.transcript_url, "查看时间稿"), localLink(task.reading_url, "阅读笔记")]) {
@@ -577,7 +583,7 @@ $("tasks").addEventListener("click", async (event) => {
 function scheduleRefresh() {
   clearTimeout(timer);
   if (document.hidden) return;
-  const active = tasks.some(({ status }) => ["queued", "transcribing", "summarizing"].includes(status));
+  const active = tasks.some(task => awaitingUploadNote(task) || ["queued", "transcribing", "summarizing"].includes(task.status));
   timer = setTimeout(refreshTasks, active ? 2400 : 16000);
 }
 

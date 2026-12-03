@@ -38,3 +38,20 @@ test("embedded and unavailable originals keep their timestamps without duplicati
     assert.match(page.match(/id="nativeSegments">([\s\S]*?)<\/ol>/)[1], /00:01–00:03/);
   }
 });
+
+test("uploaded notes without media present the summary, timestamps and transcripts without playback controls", async () => {
+  const upload = { ...note, source: { platform: "upload", id: "a".repeat(64) },
+    cleaned_transcript: [{ start: 1.25, end: 3.75, text: "带时间码的逐字稿。" }],
+    transcript: [{ heading: "细节", text: "精炼文字。" }] };
+  const html = await renderVideoNote(upload, { output, video: null });
+  assert.match(html.slice(0, 256), /<html lang="zh-CN" class="reading-only">/);
+  assert.match(html, /<h2 class="summary-heading">摘要<\/h2>[\s\S]*?<p class="lede">[\s\S]*?<h2 id="highlights">重点片段<\/h2>/);
+  assert.match(html, /00:01–00:03[\s\S]*?片段 &lt;A&gt;/);
+  assert.match(html, /<details id="transcript"><summary>逐字稿<\/summary>[\s\S]*?带时间码的逐字稿。/);
+  assert.match(html, /<summary>精炼文字稿<\/summary>[\s\S]*?精炼文字。/);
+  assert.doesNotMatch(html, /<(?:video|button|script|a)\b|id="(?:player|nativeSegments|interactiveSegments)"|\{\{[#/]/);
+
+  const withVideo = await renderVideoNote(upload, { output, video: "https://example.test/video.mp4" });
+  assert.match(withVideo, /<video id="video" src="https:\/\/example.test\/video.mp4" controls/);
+  assert.doesNotMatch(withVideo, /<html lang="zh-CN" class="reading-only">/);
+});

@@ -5,7 +5,6 @@ import { BlockList, isIPv4 } from "node:net";
 import { networkInterfaces } from "node:os";
 import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
-import { renderVideoNote } from "../video-notes/render.mjs";
 import { renderReadingLibrary } from "./reading-library.mjs";
 import { pluginForms, pluginNavigation } from "./plugin-workspaces.mjs";
 import { readPluginReadingPage } from "./plugin-reading.mjs";
@@ -216,11 +215,6 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
         if (!task.reading_path) throw error(404, "阅读页尚未生成。");
         const uploaded = task.source.platform === "upload";
         if (video) return await streamVideo(req, res, uploaded && workbench.getUpload(task.source.id));
-        if (uploaded) {
-          const note = JSON.parse(await readFile(task.note_path, "utf8"));
-          const video = readingLinks.videoUrl(id, url.searchParams);
-          return response(res, 200, "text/html", await renderVideoNote(note, { output: task.reading_path, video }));
-        }
         return response(res, 200, "text/html", await readFile(task.reading_path, "utf8"));
       }
       const pathname = url.pathname;

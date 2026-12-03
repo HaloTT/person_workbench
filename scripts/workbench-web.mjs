@@ -9,7 +9,7 @@ import { openLocalWorkbench } from "../src/local-workbench.mjs";
 import { summarizeWithCodex } from "../src/video-notes/codex-summary.mjs";
 
 const { values } = parseArgs({ options: { lan: { type: "boolean" } } });
-const { workbench, dataDirectory } = openLocalWorkbench({ summarize: summarizeWithCodex });
+const { workbench, dataDirectory } = openLocalWorkbench({ summarize: summarizeWithCodex, autoSummarizeUploads: true });
 const port = Number(process.env.WORKBENCH_WEB_PORT || 8787);
 const lanInterfaces = values.lan ? listLanInterfaces() : [];
 const host = values.lan ? "0.0.0.0" : "127.0.0.1";

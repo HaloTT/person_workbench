@@ -104,8 +104,7 @@ test("only bound owner's DM is queued, replays after reopen are idempotent, resu
   };
   const transport = logger();
   db = new DatabaseSync(dbPath);
-  const readResult = async (task, { readingUrl }) => {
-    assert.equal(readingUrl, undefined);
+  const readResult = async task => {
     return { bytes: await readFile(task.reading_path), filename: "课堂示例.html" };
   };
   const create = () => createReceiver({ db, account, workbench, transport, dataDirectory: directory, readResult });
@@ -228,13 +227,10 @@ test("file delivery retries with one client ID; a new query can request a signed
   const workbench = {
     async submitUpload(source) { assert.equal(source.id, "课堂.MOV"); return { task_id: "n" }; },
     async getVideoTask() { return { task_id: "n", status: "complete", reading_path: "example.html", source: { platform: "upload", id: "fixture" } }; },
-    getUpload(id) { assert.equal(id, "fixture"); return { path: "local.mp4", type: "video/mp4" }; },
   };
   const receiver = createReceiver({ db, account, transport, workbench, dataDirectory: await workspace(t),
-    urlFor: id => "https://reader.example/results/" + id, readResult: async (task, { readingUrl, upload }) => {
-      assert.equal(readingUrl, "https://reader.example/results/n");
+    urlFor: id => "https://reader.example/results/" + id, readResult: async task => {
       assert.equal(task.reading_path, "example.html");
-      assert.deepEqual(upload, { path: "local.mp4", type: "video/mp4" });
       return { bytes: Buffer.from("<title>样例笔记</title>"), filename: "样例笔记.html" };
     } });
   receiver.accept({ msgs: [inbound("media", [{ type: 4, file_item: { file_name: "课堂.MOV" } }])] });
@@ -263,7 +259,7 @@ test("file delivery retries with one client ID; a new query can request a signed
   assert.equal(transport.files.at(-1).context, "context-refresh");
   assert.notEqual(transport.files.at(-1).clientId, failedClientIds[0]);
   assert.equal(transport.messages.length, 2);
-  assert.match(transport.messages.at(-1).text, /https:\/\/reader\.example\/results\/n$/);
+  assert.match(transport.messages.at(-1).text, /^在手机上打开阅读笔记：\nhttps:\/\/reader\.example\/results\/n$/);
   assert.equal(transport.messages.at(-1).context, "context-refresh");
   assert.equal(db.prepare("SELECT payload FROM inbox WHERE ticket=1").get().payload, null);
 });

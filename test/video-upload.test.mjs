@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { mkdtempDisposable, readFile, readdir } from "node:fs/promises";
+import { mkdtempDisposable, readFile, readdir, writeFile } from "node:fs/promises";
 import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,6 +9,8 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { test } from "node:test";
 import { receiveVideo } from "../src/entries/video-upload.mjs";
 import { createWebServer } from "../src/entries/web-server.mjs";
+import { openStore } from "../src/submissions/store.mjs";
+import { createWorkbench } from "../src/submissions/workbench.mjs";
 
 function request(chunks, declaredLength) {
   const stream = Readable.from(chunks);
@@ -109,6 +111,79 @@ test("release draining waits for an accepted public upload and gates both worksp
     continueRegistration.resolve();
     sending?.destroy();
     await Promise.all([local, remote].filter(server => server.listening).map(server => new Promise(resolve => server.close(resolve))));
+    await temporary.remove();
+  }
+});
+
+test("web uploads and existing ready transcripts produce text-only reading notes", { timeout: 10_000 }, async () => {
+  const temporary = await mkdtempDisposable(join(tmpdir(), "workbench-upload-note-"));
+  const store = openStore(":memory:");
+  const existing = store.registerSource("upload:" + "a".repeat(64), {
+    platform: "upload", id: "a".repeat(64), title: "以前的录播",
+  });
+  const transcript = [{ start: 1, end: 4, text: "这里有一条原文。" }];
+  store.markTranscriptReady(existing.id, store.claimTranscription(existing.id), transcript);
+  let transcriptions = 0;
+  const attempts = [];
+  const workbench = createWorkbench({
+    store, dataDirectory: temporary.path, autoSummarizeUploads: true,
+    transcribe: async source => {
+      transcriptions++;
+      assert.deepEqual(await readFile(source.localPath), video);
+      return transcript;
+    },
+    summarize: async ({ source, transcript: input }) => {
+      assert.deepEqual(input, transcript);
+      attempts.push(source.id);
+      if (source.id !== existing.source.id && attempts.length === 2) throw new Error("模型暂时无法整理。");
+      return { summary: "这是阅读笔记。", highlights: [{ start: 1, end: 4, title: "片段", summary: "要点。" }],
+        cleaned_transcript: input };
+    },
+  });
+  const server = createWebServer({ workbench, dataDirectory: temporary.path });
+  try {
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const base = `http://127.0.0.1:${server.address().port}`;
+    async function waitFor(id, matches) {
+      for (let attempt = 0; attempt < 160; attempt++) {
+        const task = await (await fetch(base + "/api/tasks/" + id)).json();
+        if (matches(task)) return task;
+        await sleep(30);
+      }
+      assert.fail("上传任务没有进入预期状态");
+    }
+    const upload = () => fetch(base + "/api/upload?name=sample.mov", {
+      method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: video,
+    });
+
+    await waitFor(existing.id, task => task.status === "complete");
+    const archived = await workbench.getVideoTask(existing.id);
+    await writeFile(archived.reading_path, '<video src="../../uploads/old"></video>');
+    const migrated = await (await fetch(base + `/notes/${existing.id}/`)).text();
+    assert.match(migrated, /class="reading-only"/);
+    assert.doesNotMatch(migrated, /<video\b/);
+
+    const response = await upload();
+    assert.equal(response.status, 202);
+    const { task_id: id } = await response.json();
+    assert.equal((await (await upload()).json()).task_id, id);
+    const failed = await waitFor(id, task => task.error?.stage === "summary");
+    assert.equal(failed.status, "ready");
+    assert.match(await (await fetch(base + failed.transcript_url)).text(), /这里有一条原文/);
+    const retry = await fetch(base + `/api/tasks/${id}/summarize`, { method: "POST" });
+    assert.equal(retry.status, 202);
+    const finished = await waitFor(id, task => task.status === "complete");
+    const reading = await (await fetch(base + finished.reading_url)).text();
+    assert.match(reading, /这是阅读笔记/);
+    assert.match(reading, /00:01–00:04/);
+    assert.match(reading, /这里有一条原文/);
+    assert.doesNotMatch(reading, /<video\b|\/uploads\//);
+    assert.equal(transcriptions, 1);
+    assert.deepEqual(attempts, [existing.source.id, finished.source.id, finished.source.id]);
+  } finally {
+    if (server.listening) await new Promise(resolve => server.close(resolve));
+    await workbench.close();
     await temporary.remove();
   }
 });

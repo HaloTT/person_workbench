@@ -8,6 +8,7 @@ import { test } from "node:test";
 import { createReadingLinks, loadReadingLinkSecret } from "../src/entries/reading-links.mjs";
 import { createWebServer, listLanInterfaces, workspaceAccess } from "../src/entries/web-server.mjs";
 import { buildResultAttachment } from "../src/entries/wechat/result-attachment.mjs";
+import { renderVideoNote } from "../src/video-notes/render.mjs";
 
 const taskId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const otherId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
@@ -53,37 +54,27 @@ test("LAN mode allows only the directly connected private IPv4 subnet of the req
   assert.equal(lan(req("127.0.0.1", "127.0.0.1", "localhost:8787", { forwarded: "for=127.0.0.1" })), false);
 });
 
-test("a small uploaded video travels inside a standalone HTML file, or uses its signed media URL", async () => {
+test("a WeChat attachment contains the same text-only upload note", async () => {
   const directory = await mkdtemp(join(tmpdir(), "workbench-result-file-"));
   try {
-    const notePath = join(directory, "note.json");
     const readingPath = join(directory, "index.html");
-    const uploadPath = join(directory, "local-video.mp4");
     const source = { platform: "upload", id: "a".repeat(64) };
     const note = { title: "录播", summary: "摘要", source, highlights: [
       { start: 1, end: 2, title: "精华", summary: "有时间码" }
     ] };
-    await writeFile(notePath, JSON.stringify(note));
-    await writeFile(uploadPath, "example-video-bytes");
-    const task = { task_id: taskId, source, note_path: notePath, reading_path: readingPath };
-    const upload = { path: uploadPath, type: "video/mp4" };
-    const standalone = await buildResultAttachment(task, { upload });
+    const html = await renderVideoNote(note, { output: readingPath });
+    await writeFile(readingPath, html);
+    const standalone = await buildResultAttachment({ task_id: taskId, source, reading_path: readingPath });
     assert.match(standalone.filename, /\.html$/);
-    assert.ok(standalone.bytes.toString().includes(`data:video/mp4;base64,${Buffer.from("example-video-bytes").toString("base64")}`));
-    assert.doesNotMatch(standalone.bytes.toString(), /local-video\.mp4|file:\/\//);
-    const url = `https://notes.example/results/${taskId}/?expires=1&signature=signature`;
-    const signed = await buildResultAttachment(task, { upload, readingUrl: url });
-    assert.ok(signed.bytes.toString().includes(`https://notes.example/results/${taskId}/video?expires=1&amp;signature=signature`));
-    assert.doesNotMatch(signed.bytes.toString(), /data:video/);
-    await writeFile(readingPath, `<video src="https://cdn.example/video.mp4"></video>`);
-    const external = await buildResultAttachment({ ...task, source: { platform: "douyin" } });
-    assert.equal(external.bytes.toString(), `<video src="https://cdn.example/video.mp4"></video>`);
+    assert.equal(standalone.bytes.toString(), html);
+    assert.match(html, /class="reading-only"/);
+    assert.doesNotMatch(html, /<video\b|\/uploads\//);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
 });
 
-test("a signed result opens one note and its own upload without a workbench session", async () => {
+test("a signed result opens the upload note without a player or workbench session", async () => {
   const directory = await mkdtemp(join(tmpdir(), "workbench-reading-"));
   let server;
   try {
@@ -93,22 +84,20 @@ test("a signed result opens one note and its own upload without a workbench sess
     assert.equal(secret, concurrentSecret);
     let now = Date.UTC(2026, 11, 2);
     const readingLinks = createReadingLinks({ secret, baseUrl: "https://notes.example", now: () => now });
-    const notePath = join(directory, "note.json");
     const readingPath = join(directory, "index.html");
     const uploadPath = join(directory, "test-video");
     const source = { platform: "upload", id: "a".repeat(64) };
-    await writeFile(notePath, JSON.stringify({
+    await writeFile(readingPath, await renderVideoNote({
       title: "录播标题", summary: "视频摘要", source,
       highlights: [{ start: 1, end: 2, title: "精华", summary: "片段内容" }]
-    }));
-    await writeFile(readingPath, "<p>本地阅读页</p>");
+    }, { output: readingPath }));
     await writeFile(uploadPath, "video-content");
     const refreshes = [];
     const workbench = {
       getVideoTask: async (id, _offset, options) => {
         assert.equal(id, taskId);
         refreshes.push(options?.refreshPlayback);
-        return { task_id: id, source, status: "complete", note_path: notePath, reading_path: readingPath };
+        return { task_id: id, source, status: "complete", reading_path: readingPath };
       },
       getUpload: (id) => {
         assert.equal(id, source.id);
@@ -125,8 +114,8 @@ test("a signed result opens one note and its own upload without a workbench sess
     assert.equal(shared.status, 200);
     const html = await shared.text();
     assert.match(html, /视频摘要/);
-    assert.match(html, /https:\/\/notes\.example\/results\/[^/]+\/video\?expires=/);
-    assert.doesNotMatch(html, /file:\/\//);
+    assert.match(html, /class="reading-only"/);
+    assert.doesNotMatch(html, /<video\b|\/uploads\/|file:\/\//);
 
     const clip = await fetch(origin + url.pathname + "video" + url.search, { headers: { ...proxyHeaders, Range: "bytes=0-4" } });
     assert.equal(clip.status, 206);
@@ -152,13 +141,13 @@ test("the public listener exposes a signed library and permanent per-note links 
   const temporaryLinks = createReadingLinks(options);
   const readingLinks = createReadingLinks({ ...options, permanent: true });
   const rangePath = join(directory, "video.mp4");
-  const notePath = join(directory, "note.json");
+  const readingPath = join(directory, "index.html");
   const source = { platform: "upload", id: "a".repeat(64) };
   await writeFile(rangePath, "video-content");
-  await writeFile(notePath, JSON.stringify({
+  await writeFile(readingPath, await renderVideoNote({
     title: "录播标题", summary: "视频摘要", source,
     highlights: [{ start: 1, end: 2, title: "精华", summary: "片段内容" }]
-  }));
+  }, { output: readingPath }));
   const workbench = {
     listReadingNotes(limit, offset) {
       assert.equal(limit, 51);
@@ -166,7 +155,7 @@ test("the public listener exposes a signed library and permanent per-note links 
         ? Array.from({ length: 51 }, () => ({ task_id: taskId, title: "<script>片段</script>" }))
         : [{ task_id: otherId, title: "第二页" }];
     },
-    getVideoTask: async id => ({ task_id: id, source, note_path: notePath, reading_path: join(directory, "index.html") }),
+    getVideoTask: async id => ({ task_id: id, source, reading_path: readingPath }),
     getUpload: () => ({ path: rangePath, type: "video/mp4" })
   };
   const server = createWebServer({ workbench, dataDirectory: directory, readingLinks, readingOnly: true });

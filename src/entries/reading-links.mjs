@@ -77,12 +77,6 @@ export function createReadingLinks({ secret, baseUrl, permanent = false, now = D
     return taskIdPattern.test(taskId) && validSignature("video-note", taskId, params);
   }
 
-  function videoUrl(taskId, params) {
-    const url = new URL(`/results/${taskId}/video`, base);
-    for (const name of ["expires", "signature"]) url.searchParams.set(name, params.get(name));
-    return url.href;
-  }
-
   function libraryUrl(page = 1) {
     if (!permanent) return;
     const url = new URL("/results/", base);
@@ -104,5 +98,5 @@ export function createReadingLinks({ secret, baseUrl, permanent = false, now = D
     return secretPattern.test(id) && validSignature("plugin-reading", id, params);
   }
 
-  return { urlFor, verify, videoUrl, libraryUrl, verifyLibrary, pluginPageUrl, verifyPluginPage };
+  return { urlFor, verify, libraryUrl, verifyLibrary, pluginPageUrl, verifyPluginPage };
 }

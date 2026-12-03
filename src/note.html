@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN"{{HTML_ATTRIBUTES}}>
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -82,6 +82,18 @@
     .transcript-line[aria-current=true] { background:var(--wash); border-inline-start-color:var(--green); }
     mark.transcript-emphasis { background:#ffe589; color:#302710; border-radius:.13em; box-decoration-break:clone; -webkit-box-decoration-break:clone; }
     .transcript-line .time { margin-inline-end:.35rem; white-space:nowrap; }
+    .reading-only main { max-width:48rem; padding-inline:max(1.1rem,env(safe-area-inset-left)) max(1.1rem,env(safe-area-inset-right)); overflow-wrap:anywhere; }
+    .reading-only header { position:static; }
+    .reading-only .spread { display:block; }
+    .reading-only .intro { margin-bottom:1.65rem; }
+    .reading-only .meta:empty { display:none; }
+    .reading-only h1 { text-wrap:balance; }
+    .reading-only .summary-heading { margin-bottom:.45rem; color:var(--green); }
+    .reading-only .lede { padding-inline-start:1rem; border-inline-start:2px solid var(--line); }
+    .reading-only .native-segment { display:grid; grid-template-columns:max-content minmax(0,1fr); column-gap:1.25rem; padding-inline:0; }
+    .reading-only .native-segment .time { grid-row:span 2; align-self:start; padding-top:.08em; }
+    .reading-only .native-segment p { margin:.25rem 0 0; }
+    .reading-only details + details { border-top:0; }
     @media (max-width:47rem) {
       :root { --player-top:0px; }
       main { padding-bottom:max(2.5rem,env(safe-area-inset-bottom)); }
@@ -96,6 +108,10 @@
       .player-options > summary { padding-inline:.8rem; }
       .transport { padding:0 .8rem .65rem; }
       .segment { padding:.95rem .35rem; }
+      .reading-only .intro { margin-bottom:1.25rem; }
+      .reading-only .lede { padding-inline-start:.75rem; }
+      .reading-only .native-segment { display:block; }
+      .reading-only .transcript-line { padding-inline:.35rem; }
     }
   </style>
 </head>
@@ -107,6 +123,7 @@
       <p class="meta">{{META}}</p>
       <h1 id="title">{{TITLE}}</h1>
     </section>
+    {{#PLAYBACK}}
     <section class="player{{PLAYER_CLASS}}" id="player" aria-label="视频播放器">
       <div class="screen" {{SCREEN_ATTRIBUTES}}><video id="video" {{VIDEO_ATTRIBUTES}} preload="metadata" playsinline webkit-playsinline aria-label="完整原片"></video></div>
       <p class="native-hint" id="nativeHint">{{NATIVE_HINT}}</p>
@@ -125,22 +142,30 @@
         </div>
       </details>
     </section>
+    {{/PLAYBACK}}
     <section class="notes" aria-label="视频笔记内容">
+      {{#READING_ONLY}}
+      <h2 class="summary-heading">摘要</h2>
+      {{/READING_ONLY}}
       <p class="lede">{{SUMMARY}}</p>
       {{PERSONAL_POINTS}}
-      <div class="section-title"><h2 id="highlights">重点片段</h2><span class="duration">{{SEGMENT_COUNT}} 段 · 原片时间</span></div>
-      <ol class="segments" id="nativeSegments">
+      <div class="section-title"><h2 id="highlights">重点片段</h2><span class="duration">{{SEGMENT_COUNT}} 段 · {{SEGMENT_TIME_LABEL}}</span></div>
+      <ol class="segments"{{NATIVE_LIST_ID}}>
         {{NATIVE_SEGMENTS}}
       </ol>
+      {{#PLAYBACK}}
       <ol class="segments" id="interactiveSegments" hidden>
         {{SEGMENTS}}
       </ol>
+      {{/PLAYBACK}}
       {{TRANSCRIPT}}
     </section>
   </div>
 </main>
+{{#PLAYBACK}}
 <script>
 {{PLAYER_SCRIPT}}
 </script>
+{{/PLAYBACK}}
 </body>
 </html>

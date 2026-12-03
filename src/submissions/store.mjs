@@ -106,6 +106,12 @@ export function openStore(path) {
     return recent.all(limit).map(fromRow);
   }
 
+  const pendingUploadSummary = db.prepare(`SELECT * FROM submissions
+    WHERE platform = 'upload' AND status = 'ready' AND merged_into IS NULL AND transcript IS NOT NULL
+      AND error IS NULL AND (lease_token IS NULL OR lease_until <= ?)
+    ORDER BY rowid LIMIT 1`);
+  function findPendingUploadSummary() { return fromRow(pendingUploadSummary.get(Date.now())); }
+
   const archivedSources = db.prepare(`SELECT id AS task_id, platform, source_id,
     json_extract(note, '$.title') AS title FROM submissions
     WHERE status = 'complete' AND merged_into IS NULL
@@ -281,7 +287,8 @@ export function openStore(path) {
 
   return {
     goals: createGoalStore(db),
-    findByShareUrl, findById, findBySource, listRecent, listArchivedSources, recordResolutionFailure, registerSource,
+    findByShareUrl, findById, findBySource, listRecent, findPendingUploadSummary,
+    listArchivedSources, recordResolutionFailure, registerSource,
     claimTranscription, renewTranscription, markTranscriptReady, markTranscriptionFailed,
     claimSummary, renewSummary, markSummaryFailed, saveNote,
     close: () => db.close()

@@ -188,9 +188,10 @@ function renderCleanedTranscript(rows, note) {
 
 export async function renderVideoNote(note, { output, video, poster, embeddedVideo }) {
   validateVideoNote(note);
+  const readingOnly = note.source.platform === "upload" && !video && !embeddedVideo;
   const [template, player] = await Promise.all([
     readFile(new URL("../note.html", import.meta.url), "utf8"),
-    readFile(new URL("../player.js", import.meta.url), "utf8")
+    readingOnly ? "" : readFile(new URL("../player.js", import.meta.url), "utf8")
   ]);
   const total = note.highlights.reduce((seconds, segment) => seconds + segment.end - segment.start, 0);
   const label = Object.hasOwn(sourceLabel, note.source.platform) ? sourceLabel[note.source.platform] : "查看原作";
@@ -205,6 +206,7 @@ export async function renderVideoNote(note, { output, video, poster, embeddedVid
       : "",
     META: escapeHtml([note.source.author, note.published_at].filter(Boolean).join(" · ")),
     SUMMARY: escapeHtml(note.summary),
+    HTML_ATTRIBUTES: readingOnly ? ' class="reading-only"' : "",
     PLAYER_CLASS: playable ? " is-playable" : "",
     VIDEO_ATTRIBUTES: [
       embeddedVideo ? inlineVideoAttribute(embeddedVideo) : videoUrl && `src="${escapeHtml(videoUrl)}"`,
@@ -219,13 +221,17 @@ export async function renderVideoNote(note, { output, video, poster, embeddedVid
     VIDEO_DURATION: note.duration_seconds ? clock(Math.round(note.duration_seconds)) : "--:--",
     HIGHLIGHT_SECONDS: String(total),
     SEGMENT_COUNT: String(note.highlights.length),
+    SEGMENT_TIME_LABEL: readingOnly ? "时间码" : "原片时间",
+    NATIVE_LIST_ID: readingOnly ? "" : ' id="nativeSegments"',
     SEGMENTS: note.highlights.map(renderSegment).join("\n        "),
     NATIVE_SEGMENTS: note.highlights.map(segment => nativeSegment(segment, videoUrl)).join("\n        "),
     PERSONAL_POINTS: renderPersonalPoints(note.personal_points, videoUrl, embeddedVideo),
     TRANSCRIPT: [renderCleanedTranscript(note.cleaned_transcript, note), renderTranscript(note.transcript, note)].filter(Boolean).join("\n"),
     PLAYER_SCRIPT: player.replace(/<\/script/gi, "<\\/script")
   };
-  return template.replace(/\{\{([A-Z_]+)\}\}/g, (_, name) => {
+  const page = template.replace(/^ *\{\{#(PLAYBACK|READING_ONLY)\}\}\r?\n([\s\S]*?)^ *\{\{\/\1\}\}\r?\n/gm,
+    (_, block, content) => readingOnly === (block === "READING_ONLY") ? content : "");
+  return page.replace(/\{\{([A-Z_]+)\}\}/g, (_, name) => {
     if (!Object.hasOwn(substitutions, name)) throw new Error("未知模板字段 " + name);
     return substitutions[name];
   });

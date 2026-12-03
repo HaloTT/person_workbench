@@ -1,11 +1,21 @@
 import { randomUUID } from "node:crypto";
-import { access, mkdir, rename, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, open, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { renderVideoNote, validatePersonalPoints, validateVideoNote } from "../video-notes/render.mjs";
 
 const transcriptPageSize = 60;
+
+async function hasUploadReadingLayout(path) {
+  const file = await open(path);
+  try {
+    const { buffer, bytesRead } = await file.read({ buffer: Buffer.alloc(256) });
+    return buffer.toString("utf8", 0, bytesRead).includes('<html lang="zh-CN" class="reading-only">');
+  } finally {
+    await file.close();
+  }
+}
 
 function failure(stage, error) {
   const message = error instanceof Error ? error.message : String(error);
@@ -33,21 +43,22 @@ async function writeArtifact(path, content) {
 }
 
 export function createWorkbench({ store, dataDirectory, extractShareUrl, resolveSource, transcribe, summarize,
-  personalizationContext, recommend, goalInterviews }) {
+  autoSummarizeUploads = false, personalizationContext, recommend, goalInterviews }) {
   const activeJobs = new Map();
   const playbackSources = new Map();
   let closing = false;
+  let uploadSummaryTimer;
 
   async function materialize(task, refreshPlayback) {
     const directory = join(dataDirectory, "notes", task.id);
     const notePath = join(directory, "note.json");
     const pagePath = join(directory, "index.html");
     let freshVideo = playbackSources.get(task.id);
-    const filesExist = await Promise.all([access(notePath), access(pagePath)]).then(() => true, () => false);
-    const refreshRemote = Boolean(refreshPlayback && task.source.platform !== "upload" && task.source.url);
-    if (!filesExist && task.source.platform === "upload") {
-      freshVideo = localVideo(task.source);
-    } else if (refreshRemote || (!filesExist && !freshVideo)) {
+    const uploaded = task.source.platform === "upload";
+    const validPage = uploaded ? hasUploadReadingLayout(pagePath) : access(pagePath).then(() => true);
+    const filesExist = await Promise.all([access(notePath), validPage]).then(([, valid]) => valid, () => false);
+    const refreshRemote = Boolean(refreshPlayback && !uploaded && task.source.url);
+    if (!uploaded && (refreshRemote || (!filesExist && !freshVideo))) {
       const playback = await resolveSource(task.source.url, { playbackOnly: true }).catch(() => null);
       freshVideo = playback?.id === task.source.id && playback.platform === task.source.platform
         ? playback.mediaUrl : undefined;
@@ -106,6 +117,7 @@ export function createWorkbench({ store, dataDirectory, extractShareUrl, resolve
         activeJobs.delete(task.id);
       });
     activeJobs.set(task.id, { controller, promise });
+    return promise;
   }
 
   function startTranscription(task, source) {
@@ -226,18 +238,15 @@ export function createWorkbench({ store, dataDirectory, extractShareUrl, resolve
     }
   }
 
-  async function summarizeTask(taskId) {
-    const task = store.findById(taskId);
-    if (!task) throw new Error("找不到这条投递。");
-    if (task.status === "complete" || task.status === "summarizing") return taskView(task);
-    if (!summarize || task.status !== "ready") throw new Error("请等本机转录完成后再生成笔记。");
-    startJob(task, store.claimSummary, store.renewSummary, async (token, signal) => {
+  function startSummary(task) {
+    return startJob(task, store.claimSummary, store.renewSummary, async (token, signal) => {
       try {
         const note = await summarize({ source: task.source, transcript: task.transcript }, { signal });
         const result = await personalize(task, note, signal);
         signal.throwIfAborted();
         await saveVideoNote(task.id, result, token);
       } catch (error) {
+        if (closing && task.source.platform === "upload") return; // The web worker can reclaim the expired lease.
         if (store.findById(task.id)?.status !== "complete") {
           store.markSummaryFailed(task.id, token, failure("summary", error));
         } else {
@@ -245,7 +254,27 @@ export function createWorkbench({ store, dataDirectory, extractShareUrl, resolve
         }
       }
     });
+  }
+
+  async function summarizeTask(taskId) {
+    const task = store.findById(taskId);
+    if (!task) throw new Error("找不到这条投递。");
+    if (task.status === "complete" || task.status === "summarizing") return taskView(task);
+    if (!summarize || task.status !== "ready") throw new Error("请等本机转录完成后再生成笔记。");
+    startSummary(task);
     return taskView(store.findById(task.id));
+  }
+
+  // The shared store keeps waiting transcripts available after a restart or migration.
+  async function processUploadNotes() {
+    try {
+      const task = store.findPendingUploadSummary();
+      if (task) await startSummary(task);
+    } catch (error) {
+      console.error("检查待整理的上传视频失败", failure("summary", error).message);
+    } finally {
+      if (!closing) uploadSummaryTimer = setTimeout(processUploadNotes, 2000).unref();
+    }
   }
 
   function getTranscript(taskId) {
@@ -261,11 +290,14 @@ export function createWorkbench({ store, dataDirectory, extractShareUrl, resolve
 
   async function close() {
     closing = true;
+    clearTimeout(uploadSummaryTimer);
     const active = [...activeJobs.values()];
     for (const { controller } of active) controller.abort(new Error("工作台已关闭，重新投递可继续处理。"));
     await Promise.all(active.map(({ promise }) => promise));
     store.close();
   }
+
+  if (autoSummarizeUploads && summarize) void processUploadNotes();
 
   return { submitVideo, submitUpload, getVideoTask, saveVideoNote, readArchivedNote, listTasks, listReadingNotes, retryTask, summarizeTask,
     getTranscript, getUpload, listGoals: store.goals.list, saveGoal: store.goals.save,

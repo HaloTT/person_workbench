@@ -372,7 +372,8 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
         } else if (task.status === "complete") {
           record(row.ticket, "tool", "已取得归档的视频笔记");
           finish(row, `投递 #${row.ticket} 的笔记已完成。`, row.task);
-        } else if (task.status === "failed" || (task.status === "ready" && task.error && row.summary_started)) {
+        } else if (task.status === "failed" || (task.status === "ready" && task.error &&
+            (row.summary_started || task.source?.platform === "upload"))) {
           const stage = { resolution: "获取原作", transcription: "转录", summary: "整理笔记" }[task.error?.stage] || "处理";
           finish(row, `投递 #${row.ticket} 未能完成${stage}。具体原因保存在工作台，可在那里重试，或重新投递。`, null, false);
         } else {
@@ -406,7 +407,7 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
     const deliveryId = row.note_id ? "html:" + row.id : row.id;
     const clientId = createHash("sha256").update(JSON.stringify([account.bot, account.owner, deliveryId])).digest("hex").slice(0, 32);
     try {
-      let attachmentUrl;
+      let attachmentLink;
       let linkedResult = false;
       let detail = "";
       if (row.note_id) {
@@ -425,11 +426,13 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
           if (readingUrl && task.source?.platform !== "upload") {
             task = await workbench.getVideoTask(row.note_id, undefined, { refreshPlayback: true });
           }
-          const upload = task.source?.platform === "upload" ? workbench.getUpload?.(task.source.id) : undefined;
-          const { bytes, filename } = await readResult(task, { readingUrl, upload });
+          const { bytes, filename } = await readResult(task);
           await transport.sendFile({ bytes, filename, context, clientId, signal });
           detail = `HTML 附件，${bytes.length} 字节。`;
-          attachmentUrl = readingUrl;
+          if (readingUrl) {
+            const text = task.source?.platform === "upload" ? "在手机上打开阅读笔记：" : "在手机上打开网页，可点时间码和连播精华：";
+            attachmentLink = text + "\n" + readingUrl;
+          }
         }
       } else {
         await transport.send(row.body, context, clientId, signal);
@@ -440,7 +443,7 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
           linkedResult || row.id.startsWith("browser:") ? "微信已确认发送阅读链接" :
           row.note_id ? "微信已确认发送笔记附件" : finalReply ? "微信已确认发送回复" : receiptDeliveryLabel;
         record(ticket, "delivery", label, detail, { notify: finalReply });
-        if (attachmentUrl) queue("browser:" + row.id, "在手机上打开网页，可点时间码和连播精华：\n" + attachmentUrl);
+        if (attachmentLink) queue("browser:" + row.id, attachmentLink);
       });
     } catch (error) {
       if (signal?.aborted) throw error;
