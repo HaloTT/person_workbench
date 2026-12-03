@@ -1,6 +1,7 @@
 "use strict";
 
-const ticket = location.pathname === "/session/open" && /^#login=([a-f0-9]{64})$/.exec(location.hash)?.[1];
+const ticket = location.pathname === "/session/open" &&
+  /^#login=((?:[1-9]\d{0,14}\.[a-f0-9]{32}\.)?[a-f0-9]{64})$/.exec(location.hash)?.[1];
 if (ticket) {
   history.replaceState(null, "", location.pathname);
 

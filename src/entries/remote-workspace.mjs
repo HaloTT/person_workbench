@@ -6,7 +6,9 @@ import { loadReadingLinkSecret } from "./reading-links.mjs";
 import { validateAccount } from "./wechat/ilink.mjs";
 
 const codeLifetime = 10 * 60_000;
+const linkLifetime = 24 * 60 * 60_000;
 const sessionLifetime = 30 * 24 * 60 * 60_000;
+const reusableTicketPattern = /^([1-9]\d{0,14})\.([a-f0-9]{32})\.([a-f0-9]{64})$/;
 const cookieName = "__Host-workbench-session";
 const digest = (...parts) => createHash("sha256").update(JSON.stringify(parts)).digest("hex");
 
@@ -21,8 +23,11 @@ function sessionToken(req) {
 
 export function openRemoteWorkspace({ file, account, origin, signInKey, now = Date.now }) {
   const scope = digest(account.bot, account.owner, origin);
-  const signTicket = ({ salt, digest: codeDigest, expires }) => createHmac("sha256", signInKey)
+  const signLegacyTicket = ({ salt, digest: codeDigest, expires }) => createHmac("sha256", signInKey)
     .update(JSON.stringify(["workspace-sign-in-v1", scope, salt, codeDigest, expires])).digest("hex");
+  const signReusableTicket = (expires, nonce) => createHmac("sha256", signInKey)
+    .update(JSON.stringify(["workspace-sign-in-v2", scope, expires, nonce])).digest("hex");
+  const sameSignature = (actual, expected) => timingSafeEqual(Buffer.from(actual, "hex"), Buffer.from(expected, "hex"));
   const db = new DatabaseSync(file);
   db.exec(`PRAGMA busy_timeout=5000; PRAGMA secure_delete=ON;
     CREATE TABLE IF NOT EXISTS sign_in_codes (
@@ -35,46 +40,62 @@ export function openRemoteWorkspace({ file, account, origin, signInKey, now = Da
   const discard = db.prepare("DELETE FROM sign_in_codes WHERE scope=?");
   const failedAttempt = db.prepare("UPDATE sign_in_codes SET attempts=attempts+1 WHERE scope=?");
   const grant = db.prepare("INSERT INTO browser_sessions(digest,scope,expires,frame_digest) VALUES(?,?,?,?)");
-  const check = db.prepare("SELECT 1 FROM browser_sessions WHERE digest=? AND scope=? AND expires>?");
+  const check = db.prepare("SELECT expires FROM browser_sessions WHERE digest=? AND scope=? AND expires>?");
   const checkFrame = db.prepare("SELECT 1 FROM browser_sessions WHERE frame_digest=? AND scope=? AND expires>?");
   const revoke = db.prepare("DELETE FROM browser_sessions WHERE digest=? AND scope=?");
   const prune = db.prepare("DELETE FROM browser_sessions WHERE expires<=?");
 
   function issueSignIn() {
+    const time = now();
     const code = String(randomInt(100_000_000)).padStart(8, "0");
     const salt = randomBytes(16).toString("hex");
-    const record = { salt, digest: digest(scope, salt, code), expires: now() + codeLifetime };
     db.prepare("INSERT OR REPLACE INTO sign_in_codes VALUES(?,?,?,?,0)")
-      .run(scope, salt, record.digest, record.expires);
+      .run(scope, salt, digest(scope, salt, code), time + codeLifetime);
+    const expires = String(time + linkLifetime);
+    const nonce = randomBytes(16).toString("hex");
     const url = new URL("/session/open", origin);
-    url.hash = "login=" + signTicket(record);
+    url.hash = `login=${expires}.${nonce}.${signReusableTicket(expires, nonce)}`;
     return { code, url: url.href };
   }
 
-  function redeemSignIn({ code, ticket }) {
+  function createSession(time) {
+    prune.run(time);
+    const token = randomBytes(32).toString("hex");
+    grant.run(digest(token), scope, time + sessionLifetime, digest(digest("plugin-frame", token)));
+    return cookie(token, sessionLifetime / 1000);
+  }
+
+  function redeemSignIn({ code, ticket }, req) {
     const withCode = /^\d{8}$/.test(code ?? "");
-    const withTicket = /^[a-f0-9]{64}$/.test(ticket ?? "");
-    if (withCode === withTicket) return;
+    const reusable = reusableTicketPattern.exec(ticket ?? "");
+    const legacy = /^[a-f0-9]{64}$/.test(ticket ?? "");
+    if (withCode === Boolean(reusable || legacy)) return;
+    if (reusable) {
+      const [, expires, nonce, signature] = reusable;
+      const time = now();
+      if (Number(expires) <= time || !sameSignature(signature, signReusableTicket(expires, nonce))) return;
+      const token = req && sessionToken(req);
+      const active = token && check.get(digest(token), scope, time);
+      return active ? cookie(token, Math.ceil((active.expires - time) / 1000)) : createSession(time);
+    }
     db.exec("BEGIN IMMEDIATE");
     try {
       const time = now();
       const record = pending.get(scope);
-      let token;
+      let session;
       if (record) {
         if (record.expires <= time) {
           discard.run(scope);
-        } else if (withTicket ? timingSafeEqual(Buffer.from(ticket, "hex"), Buffer.from(signTicket(record), "hex")) :
+        } else if (legacy ? sameSignature(ticket, signLegacyTicket(record)) :
           record.attempts < 7 && record.digest === digest(scope, record.salt, code)) {
           discard.run(scope);
-          prune.run(time);
-          token = randomBytes(32).toString("hex");
-          grant.run(digest(token), scope, time + sessionLifetime, digest(digest("plugin-frame", token)));
+          session = createSession(time);
         } else if (withCode && record.attempts < 7) {
           failedAttempt.run(scope);
         }
       }
       db.exec("COMMIT");
-      return token && cookie(token, sessionLifetime / 1000);
+      return session;
     } catch (error) {
       db.exec("ROLLBACK");
       throw error;

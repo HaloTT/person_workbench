@@ -188,7 +188,7 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
               throw error(415, "请使用登录页面提交验证码。");
             }
             const input = new URLSearchParams(await textBody(req, 128));
-            const session = input.size === 1 ? remoteWorkspace.redeemSignIn({ code: input.get("code"), ticket: input.get("ticket") }) : undefined;
+            const session = input.size === 1 ? remoteWorkspace.redeemSignIn({ code: input.get("code"), ticket: input.get("ticket") }, req) : undefined;
             if (session) {
               res.writeHead(303, { Location: "/", "Set-Cookie": session });
               return res.end();

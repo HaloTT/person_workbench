@@ -247,8 +247,8 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
           const { url, code } = remoteWorkspace.issueSignIn();
           transaction(() => {
             db.prepare("UPDATE inbox SET state='done',payload=NULL,result=? WHERE ticket=?")
-              .run("已生成一次性工作台登录码。", row.ticket);
-            queue("workspace-code:" + row.ticket, `点开即登录个人工作台（10 分钟内有效，仅限一次）\n${url}\n如果打不开，备用登录码：${code}`);
+              .run("已生成工作台登录链接和备用码。", row.ticket);
+            queue("workspace-code:" + row.ticket, `点开登录个人工作台（24 小时内可重复使用）\n${url}\n备用登录码（10 分钟内有效，仅限一次）：${code}`);
           });
         } catch {
           finish(row, "暂时无法生成工作台登录码，请稍后重试。", null, false);

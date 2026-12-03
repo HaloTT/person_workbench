@@ -14,6 +14,7 @@ const account = { bot: "bot", owner: "owner" };
 const origin = "https://workbench.example";
 const id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const signInKey = Buffer.alloc(32, 3);
+const day = 24 * 60 * 60_000;
 const ticketFor = ({ url }) => new URL(url).hash.slice("#login=".length);
 
 test("complete external workspace requires a browser session and validates mutation origin", async () => {
@@ -83,20 +84,59 @@ test("complete external workspace requires a browser session and validates mutat
     for (let attempt = 0; attempt < 7; attempt++) assert.equal((await login(wrong)).status, 401);
     assert.equal((await login(code)).status, 401);
     assert.equal((await exchange({ ticket: ticketFor(limited) })).status, 303);
-    const superseded = issuer.issueSignIn();
-    const current = issuer.issueSignIn();
-    assert.equal((await exchange({ ticket: ticketFor(superseded) })).status, 401);
+
+    const firstIssuedAt = time;
+    const first = issuer.issueSignIn();
+    assert.equal((await login(first.code)).status, 303);
+    assert.equal((await login(first.code)).status, 401);
+    time += 1000;
+    const second = issuer.issueSignIn();
     assert.match(await (await request("/session/open")).text(), /\/session\/sign-in\.js/);
     assert.equal((await request("/api/tasks")).status, 401);
-    const ticket = ticketFor(current);
-    assert.match(ticket, /^[a-f0-9]{64}$/);
+
+    const ticket = ticketFor(first);
+    assert.match(ticket, /^\d+\.[a-f0-9]{32}\.[a-f0-9]{64}$/);
+    const [expires, nonce, signature] = ticket.split(".");
+    assert.equal(Number(expires), firstIssuedAt + day);
     assert.equal((await exchange({ ticket }, { Origin: "https://evil.example" })).status, 403);
-    const later = await exchange({ ticket });
-    assert.equal(later.status, 303);
+    assert.equal((await exchange({ ticket }, {})).status, 403);
+    assert.equal((await exchange({ ticket }, { Origin: origin, "Sec-Fetch-Site": "cross-site" })).status, 403);
+    const tamperedSignature = signature.slice(0, -1) + (signature.endsWith("0") ? "1" : "0");
+    for (const malformed of [
+      ticket + ".extra", (Number(expires) + day) + "." + nonce + "." + signature, expires + "." + nonce + "." + tamperedSignature,
+    ]) {
+      assert.equal((await exchange({ ticket: malformed })).status, 401);
+    }
+
+    const browserOne = await exchange({ ticket });
+    const browserTwo = await exchange({ ticket });
+    assert.equal(browserOne.status, 303);
+    assert.equal(browserTwo.status, 303);
+    const oneCookie = browserOne.headers.get("set-cookie").split(";", 1)[0];
+    const twoCookie = browserTwo.headers.get("set-cookie").split(";", 1)[0];
+    assert.notEqual(oneCookie, twoCookie);
+    for (const session of [oneCookie, twoCookie]) {
+      assert.equal((await request("/api/tasks", { headers: { Cookie: session } })).status, 200);
+    }
+    assert.equal((await request("/session/logout", { method: "POST", headers: { Cookie: oneCookie, Origin: origin } })).status, 303);
+    assert.equal((await request("/api/tasks", { headers: { Cookie: oneCookie } })).status, 401);
+    assert.equal((await request("/api/tasks", { headers: { Cookie: twoCookie } })).status, 200);
+    assert.equal((await exchange({ ticket })).status, 303);
+
+    const secondTicket = ticketFor(second);
+    assert.equal((await exchange({ ticket: secondTicket })).status, 303);
+    assert.equal((await login(second.code)).status, 303);
+    assert.equal((await login(second.code)).status, 401);
+
+    time = firstIssuedAt + day - 1;
+    assert.equal((await exchange({ ticket })).status, 303);
+    time = firstIssuedAt + day;
     assert.equal((await exchange({ ticket })).status, 401);
-    assert.equal((await login(current.code)).status, 401);
+    assert.equal((await request("/api/tasks", { headers: { Cookie: twoCookie } })).status, 200);
+    const later = await exchange({ ticket: secondTicket });
+    assert.equal(later.status, 303);
     const laterCookie = later.headers.get("set-cookie").split(";", 1)[0];
-    time += 30 * 24 * 60 * 60_000;
+    time += 30 * day;
     assert.equal((await request("/api/tasks", { headers: { Cookie: laterCookie } })).status, 401);
   } finally {
     if (server.listening) await new Promise(resolve => server.close(resolve));
@@ -106,7 +146,7 @@ test("complete external workspace requires a browser session and validates mutat
   }
 });
 
-test("only a direct message from the bound owner issues a code and delivery scrubs it", async () => {
+test("only a direct message from the bound owner issues a login link and delivery scrubs credentials", async () => {
   const db = new DatabaseSync(":memory:");
   const messages = [];
   let issued = 0;
@@ -114,7 +154,7 @@ test("only a direct message from the bound owner issues a code and delivery scru
     db, account, workbench: {}, transport: { send: async text => messages.push(text) },
     remoteWorkspace: { issueSignIn: () => {
       issued++;
-      return { url: origin + "/session/open#login=" + "2".repeat(64), code: "12345678" };
+      return { url: origin + "/session/open#login=1796256000000." + "2".repeat(32) + "." + "3".repeat(64), code: "12345678" };
     } },
   });
   const message = (message_id, from_user_id, extra = {}) => ({
@@ -128,7 +168,8 @@ test("only a direct message from the bound owner issues a code and delivery scru
     assert.equal(await receiver.processOne(undefined, "control"), false);
     assert.equal(issued, 1);
     assert.equal(await receiver.deliverOne(), true);
-    assert.match(messages[0], /\/session\/open#login=2{64}/);
+    assert.match(messages[0], /\/session\/open#login=1796256000000\.2{32}\.3{64}/);
+    assert.match(messages[0], /24\s*小时|一天|1\s*天/);
     assert.match(messages[0], /12345678/);
     assert.equal(db.prepare("SELECT body FROM outbox WHERE id LIKE 'workspace-code:%'").get().body, "");
     assert.equal(db.prepare("SELECT count(*) AS total FROM conversation_turns").get().total, 0);
