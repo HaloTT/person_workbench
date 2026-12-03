@@ -14,6 +14,8 @@ import { createWechatActivity, receiptDeliveryLabel } from "./activity.mjs";
 import { loadWechatCapabilities } from "./capabilities.mjs";
 import { searchWechatWeb } from "./web-search.mjs";
 import { configureRemoteWorkspace } from "../remote-workspace.mjs";
+import { createSuolShortener } from "./suol.mjs";
+import { compactVideoResultTitle } from "./video-result-title.mjs";
 
 const decisions = { reply: "直接回复这条消息", answer: "依据已核对的资料作答", result: "领取指定的视频笔记",
   goals: "查询当前目标", assistant_status: "查询助手任务进度", development: "将开发请求交给开发助手",
@@ -61,9 +63,9 @@ function actions(message, commands) {
   return [{ kind: "conversation", text: text.slice(0, 6000), direct }];
 }
 
-export function createReceiver({ db, account, workbench, transport, dataDirectory, urlFor, remoteWorkspace,
+export function createReceiver({ db, account, workbench, transport, dataDirectory, urlFor, shortenVideoUrl, remoteWorkspace,
   readResult = buildResultAttachment, generate, runAssistant = runAssistantTask, searchWeb = searchWechatWeb }) {
-  const { enqueue: queue, notify } = createWechatOutbox(db);
+  const { enqueue: queue, notify, rememberResultText } = createWechatOutbox(db);
   db.exec(`PRAGMA busy_timeout=3000; PRAGMA secure_delete=ON;
     CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS inbox(
@@ -443,9 +445,19 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
     return true;
   }
 
-  const nextDelivery = db.prepare(`SELECT id, body, note_id, result_ticket, state, attempts, image_resume_until,
+  const nextDelivery = db.prepare(`SELECT id, body, note_id, result_ticket, result_text, state, attempts, image_resume_until,
       image IS NOT NULL AS has_image, CASE WHEN state='pending_image' THEN image END AS image
     FROM outbox WHERE state IN ('pending','pending_image') AND next_try<=? ORDER BY rowid LIMIT 1`);
+
+  async function resultText(row, task, ownUrl, ticket, signal) {
+    if (row.result_text) return row.result_text;
+    // Older queued replies only recorded the initial receipt number in the completion text.
+    const original = row.result_ticket ?? Number(/^投递 #(\d+) 的笔记已完成。$/.exec(row.body)?.[1] ?? ticket);
+    const name = compactVideoResultTitle({ title: workbench.readArchivedNote?.(row.note_id)?.title,
+      sourceTitle: task.source?.title || task.label, platform: task.source?.platform });
+    const url = await shortenVideoUrl?.(ownUrl, { signal }) ?? ownUrl;
+    return rememberResultText(row.id, `${name}解析#${original} ${url}`);
+  }
 
   async function deliverOne(signal) {
     const context = getMeta("context");
@@ -475,12 +487,7 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
         let task = await workbench.getVideoTask(row.note_id, undefined, { refreshPlayback: !readingUrl });
         linkedResult = task.source?.platform === "douyin" && Boolean(readingUrl);
         if (linkedResult) {
-          // Older pending replies only recorded the original receipt in the completion text.
-          const original = row.result_ticket ?? Number(/^投递 #(\d+) 的笔记已完成。$/.exec(row.body)?.[1] ?? ticket);
-          const title = [task.source.title, task.label].find(value => typeof value === "string" && value.trim())
-            ?? workbench.readArchivedNote?.(row.note_id)?.title;
-          const name = typeof title === "string" && title.trim() ? title.trim().replace(/[\r\n\u2028\u2029]+/gu, " ") : "抖音视频";
-          await transport.send(`${name}解析#${original} ${readingUrl}`, context, clientId, signal);
+          await transport.send(await resultText(row, task, readingUrl, ticket, signal), context, clientId, signal);
         } else {
           if (readingUrl && task.source?.platform !== "upload") {
             task = await workbench.getVideoTask(row.note_id, undefined, { refreshPlayback: true });
@@ -489,8 +496,8 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
           await transport.sendFile({ bytes, filename, context, clientId, signal });
           detail = `HTML 附件，${bytes.length} 字节。`;
           if (readingUrl) {
-            const text = task.source?.platform === "upload" ? "在手机上打开阅读笔记：" : "在手机上打开网页，可点时间码和连播精华：";
-            attachmentLink = text + "\n" + readingUrl;
+            attachmentLink = task.source?.platform === "upload" ? await resultText(row, task, readingUrl, ticket, signal) :
+              "在手机上打开网页，可点时间码和连播精华：\n" + readingUrl;
           }
         }
       } else if (row.state === "pending_image") {
@@ -503,7 +510,8 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
         }
       }
       transaction(() => {
-        db.prepare("UPDATE outbox SET state='sent',image=NULL,body=CASE WHEN ? THEN '' ELSE body END WHERE id=?").run(Number(loginCode), row.id);
+        db.prepare("UPDATE outbox SET state='sent',image=NULL,result_text=NULL,body=CASE WHEN ? THEN '' ELSE body END WHERE id=?")
+          .run(Number(loginCode), row.id);
         const label = loginCode ? "微信已确认发送工作台登录码" :
           linkedResult || row.id.startsWith("browser:") ? "微信已确认发送阅读链接" :
           row.note_id ? "微信已确认发送笔记附件" : finalReply ? "微信已确认发送回复" : receiptDeliveryLabel;
@@ -528,8 +536,10 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
         return true;
       }
       record(ticket, "error", paused ? "微信发送未获确认，已暂停" : "微信发送未获确认，等待重试", `第 ${attempts} 次尝试。`);
-      db.prepare("UPDATE outbox SET state=?,attempts=?,next_try=?,body=CASE WHEN ? THEN '' ELSE body END WHERE id=?")
-        .run(paused ? "undelivered" : row.state, attempts, Date.now() + 5000 * 2 ** attempts, Number(loginCode && paused), row.id);
+      db.prepare(`UPDATE outbox SET state=?,attempts=?,next_try=?,
+        body=CASE WHEN ? THEN '' ELSE body END,result_text=CASE WHEN ? THEN NULL ELSE result_text END WHERE id=?`)
+        .run(paused ? "undelivered" : row.state, attempts, Date.now() + 5000 * 2 ** attempts,
+          Number(loginCode && paused), Number(paused), row.id);
       console.warn(paused ? "微信回复未获确认，可在该会话发“查结果”重新获取。" : "微信回复暂未获确认，稍后重试。");
     }
     return true;
@@ -556,7 +566,11 @@ export async function runReceiver({ account, directory, dataDirectory, signal })
     remoteWorkspace = await configureRemoteWorkspace(dataDirectory, account);
     await chmod(dbPath, 0o600);
     const transport = createIlink(account);
-    const receiver = createReceiver({ db, account, workbench, transport, dataDirectory, urlFor: readingLinks?.urlFor, remoteWorkspace });
+    const shortenVideoUrl = readingLinks && process.env.WORKBENCH_WECHAT_VIDEO_SHORTLINK_PROVIDER === "suol"
+      ? createSuolShortener({ origin: process.env.WORKBENCH_WECHAT_PUBLIC_BASE_URL }) : undefined;
+    const receiver = createReceiver({ db, account, workbench, transport, dataDirectory,
+      urlFor: readingLinks?.urlFor, remoteWorkspace, shortenVideoUrl });
+    if (shortenVideoUrl) console.log("微信视频解析短链已启用缩连网。");
     stopPlugins = await startConfiguredPlugins({
       file: process.env.WORKBENCH_PLUGINS_FILE, signal: stop,
       notify: receiver.notify, readArchivedNote: workbench.readArchivedNote, registerWechatCommand: receiver.registerWechatCommand,
