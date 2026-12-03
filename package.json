@@ -9,7 +9,7 @@
     "wechat": "node scripts/workbench-wechat.mjs",
     "knowledge": "node scripts/workbench-knowledge.mjs",
     "web": "node scripts/workbench-web.mjs",
-    "test": "node --test"
+    "test": "node --test \"test/**/*.test.mjs\""
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.29.0",

@@ -13,8 +13,9 @@ import { recommendWithCodex } from "./video-notes/codex-personalization.mjs";
 
 export function openLocalWorkbench(options = {}) {
   const defaultDirectory = fileURLToPath(new URL("../.workbench", import.meta.url));
+  const configuredDirectory = resolve(process.env.WORKBENCH_DATA_DIR || defaultDirectory);
   try {
-    process.loadEnvFile(join(defaultDirectory, "local.env"));
+    process.loadEnvFile(join(configuredDirectory, "local.env"));
   } catch (error) {
     if (error.code !== "ENOENT") throw error;
   }

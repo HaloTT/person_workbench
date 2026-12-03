@@ -7,7 +7,9 @@ param(
     [Parameter(Mandatory)][string]$NodePath,
     [int]$PreviousWebProcessId,
     [int]$PreviousWechatProcessId,
-    [switch]$Resume
+    [switch]$Resume,
+    [string]$MigrateFromWorktree,
+    [string]$MigrationPluginsConfig
 )
 
 $ErrorActionPreference = 'Stop'
@@ -207,6 +209,18 @@ function Save-RunningState([string]$Tree, [string]$Revision, $Apps) {
     Write-Output "$Revision 已运行。网页 PID $($state.web.ProcessId)，微信 PID $($state.wechat.ProcessId)。"
 }
 
+function Save-PluginConfig([string]$Destination, [byte[]]$Contents) {
+    $temporary = "$Destination.$([guid]::NewGuid().ToString('N')).tmp"
+    try {
+        [System.IO.File]::WriteAllBytes($temporary, $Contents)
+        [System.IO.File]::Move($temporary, $Destination, $true)
+    } finally {
+        if (Test-Path -LiteralPath $temporary) { Remove-Item -LiteralPath $temporary }
+    }
+}
+
+if ($MigrateFromWorktree -and !$Resume) { throw '迁移运行目录时请使用 -Resume。' }
+if ($MigrationPluginsConfig -and !$MigrateFromWorktree) { throw '迁移插件配置时需要指定原运行目录。' }
 if ($Resume) {
     if ($SourceWorktree -or $PreviousWebProcessId -or $PreviousWechatProcessId) {
         throw '恢复运行时只需要运行工作树、数据目录和 Node。'
@@ -234,7 +248,26 @@ $common = Invoke-Git $RunWorktree @('rev-parse', '--path-format=absolute', '--gi
 if ((Invoke-Git $SourceWorktree @('rev-parse', '--path-format=absolute', '--git-common-dir')) -ine $common) {
     throw '开发工作树和运行工作树必须属于同一个仓库。'
 }
-$legacyTree = [System.IO.Path]::GetFullPath((Split-Path -Parent $common))
+$repository = [System.IO.Path]::GetFullPath((Split-Path -Parent $common))
+if ($RunWorktree -ine $repository) { throw '正式运行目录必须是主体仓库根目录。' }
+if ($MigrateFromWorktree) {
+    $MigrateFromWorktree = (Get-Item -LiteralPath $MigrateFromWorktree).FullName
+    if ($MigrateFromWorktree -ieq $RunWorktree -or
+        [System.IO.Path]::GetFullPath((Invoke-Git $MigrateFromWorktree @('rev-parse', '--show-toplevel'))) -ine $MigrateFromWorktree -or
+        (Invoke-Git $MigrateFromWorktree @('rev-parse', '--path-format=absolute', '--git-common-dir')) -ine $common) {
+        throw '原运行目录需要是同一仓库的另一个工作树。'
+    }
+}
+$pluginsPath = Join-Path $DataDirectory 'plugins.json'
+$pluginsBefore = $null
+$pluginsAfter = $null
+if ($MigrationPluginsConfig) {
+    $MigrationPluginsConfig = (Get-Item -LiteralPath $MigrationPluginsConfig).FullName
+    $pluginsAfter = [System.IO.File]::ReadAllBytes($MigrationPluginsConfig)
+    if ((Get-Content -LiteralPath $MigrationPluginsConfig -Raw | ConvertFrom-Json).plugins -isnot [array]) {
+        throw '迁移插件配置需要 plugins 数组。'
+    }
+}
 $runtimeDirectory = Join-Path $DataDirectory 'runtime'
 [void][System.IO.Directory]::CreateDirectory($runtimeDirectory)
 $statePath = Join-Path $runtimeDirectory 'running.json'
@@ -242,7 +275,7 @@ $lock = [System.IO.File]::Open((Join-Path $runtimeDirectory 'release.lock'), 'Op
 $uploadDrain = @{ MayNeedResume = $false }
 
 try {
-    if ((Invoke-Git $RunWorktree @('branch', '--show-current')) -ne 'codex/run') { throw '运行工作树需要检出 codex/run。' }
+    if ((Invoke-Git $RunWorktree @('branch', '--show-current')) -ne 'codex/local-run') { throw '仓库根目录需要检出 codex/local-run。' }
     Assert-Clean $SourceWorktree
     Assert-Clean $RunWorktree
     $previous = Invoke-Git $RunWorktree @('rev-parse', 'HEAD')
@@ -253,6 +286,7 @@ try {
     if ($dependenciesChanged) { [void](Get-Command pnpm) }
 
     $managed = Test-Path -LiteralPath $statePath -PathType Leaf
+    if ($MigrateFromWorktree -and !$managed) { throw '迁移需要原运行记录。' }
     $adopting = $PreviousWebProcessId -gt 0 -and $PreviousWechatProcessId -gt 0
     if ($PreviousWebProcessId -lt 0 -or $PreviousWechatProcessId -lt 0 -or
         ((!!$PreviousWebProcessId -or !!$PreviousWechatProcessId) -and !$adopting) -or ($managed -and $adopting)) {
@@ -261,11 +295,18 @@ try {
     $old = @{}
     $oldExecutables = @{ web = $NodePath; wechat = $NodePath }
     $oldTree = $RunWorktree
+    $oldRevision = $previous
     if ($managed) {
         $running = Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json
         $oldTree = $running.Checkout
-        if ($oldTree -ine $RunWorktree -and $oldTree -ine $legacyTree) { throw '运行记录中的工作树与此工作台不匹配。' }
-        if ($running.Revision -ne $previous) { throw '运行分支提交与上次记录不一致。' }
+        $expectedTree = if ($MigrateFromWorktree) { $MigrateFromWorktree } else { $RunWorktree }
+        if ($oldTree -ine $expectedTree) { throw '运行记录中的目录与本次指定的目录不匹配。' }
+        if ($MigrateFromWorktree) {
+            Assert-Clean $oldTree
+            $oldRevision = Invoke-Git $oldTree @('rev-parse', 'HEAD')
+            [void](Invoke-Git $RunWorktree @('merge-base', '--is-ancestor', $oldRevision, $candidate))
+        }
+        if ($running.Revision -ne $oldRevision) { throw '运行分支提交与上次记录不一致。' }
         foreach ($role in 'web', 'wechat') {
             $entry = $running.$role
             if (!$entry.ProcessId -or !$entry.StartedAt) { throw "运行记录缺少 $role 的进程身份。" }
@@ -273,7 +314,7 @@ try {
             $oldExecutables[$role] = $entry.Executable
         }
     } elseif ($adopting) {
-        $oldTree = $legacyTree
+        $oldTree = $repository
         $old.web = Read-Process $PreviousWebProcessId 'web' $oldTree 0 -AllowRelative
         $old.wechat = Read-Process $PreviousWechatProcessId 'wechat' $oldTree 0 -AllowRelative
         if (!$old.web -or !$old.wechat) { throw '旧网页或微信进程已退出。请重新核对进程。' }
@@ -293,7 +334,7 @@ try {
     if (!$Resume) {
         Push-Location -LiteralPath $SourceWorktree
         try {
-            & $NodePath --test
+            & $NodePath --test 'test/**/*.test.mjs'
             if ($LASTEXITCODE -ne 0) { throw '候选版本测试失败，未切换运行版本。' }
         } finally { Pop-Location }
     }
@@ -305,9 +346,15 @@ try {
 
     $started = @{}
     $installAttempted = $false
+    $pluginsReplaced = $false
+    if ($pluginsAfter) { $pluginsBefore = [System.IO.File]::ReadAllBytes($pluginsPath) }
     if ($old.web) { Wait-WorkBenchUploads $old.web $oldTree $uploadDrain -AllowRelative:$adopting }
     try {
         foreach ($role in 'wechat', 'web') { Stop-Application $old[$role] $role $oldTree -AllowRelative:$adopting }
+        if ($pluginsAfter) {
+            Save-PluginConfig $pluginsPath $pluginsAfter
+            $pluginsReplaced = $true
+        }
         [void](Invoke-Git $RunWorktree @('merge', '--ff-only', $candidate))
         if ($dependenciesChanged) {
             $installAttempted = $true
@@ -331,12 +378,13 @@ try {
                 [void](Invoke-Git $RunWorktree @('reset', '--keep', $previous))
             }
             if ($installAttempted) { Install-Dependencies }
+            if ($pluginsReplaced) { Save-PluginConfig $pluginsPath $pluginsBefore }
             if ($managed -or $adopting) {
                 $restored = @{}
                 foreach ($role in 'wechat', 'web') { Stop-Application $old[$role] $role $oldTree -AllowRelative:$adopting }
                 foreach ($role in 'web', 'wechat') { $restored[$role] = Start-Application $role $oldTree $oldExecutables[$role] }
-                Wait-Healthy $restored -WithWechat:($oldTree -ieq $RunWorktree)
-                Save-RunningState $oldTree $previous $restored
+                Wait-Healthy $restored -WithWechat:(!$adopting)
+                Save-RunningState $oldTree $oldRevision $restored
             }
         } catch { throw "发布失败：$failure。恢复也失败：$_" }
         throw "发布失败，已恢复先前版本：$failure"
