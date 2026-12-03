@@ -32,7 +32,7 @@ test("viewer shows actual incoming messages, outcomes, tool activity and deliver
     return { action: message.includes("新建") ? "development" : "reply", ticket: 0, facts: [], text: "在，上午好。" };
   });
   const request = "在吗？ https://example.test/?token=sample-secret https://notes.example/s/SampleShortTokenABC12g " +
-    "https://notes.example/session/open#login=SampleLoginTokenABC12Q";
+    "https://notes.example/session/open#login=SampleLoginTokenABC12Q https://suol.cc/ExampleSuol";
   receiver.accept({ msgs: [message("outside", "无权的消息", { from_user_id: "outside" }),
     message("one", request, { create_time_ms: earlier }), message("one", request), message("two", "请新建一份合成开发方案。", { create_time_ms: -3 }) ] });
   const unread = await viewer.read({ summary: true });
@@ -66,7 +66,7 @@ test("viewer shows actual incoming messages, outcomes, tool activity and deliver
   assert.ok(second.events.some(event => event.type === "handoff"));
   assert.match(second.receipt, /助手任务/);
   assert.match(second.reply, /合成示例/);
-  assert.doesNotMatch(JSON.stringify(conversation), /sample-secret|SampleShortTokenABC12g|SampleLoginTokenABC12Q|synthetic-context|not-a-real-token|无权的消息/);
+  assert.doesNotMatch(JSON.stringify(conversation), /sample-secret|SampleShortTokenABC12g|SampleLoginTokenABC12Q|ExampleSuol|synthetic-context|not-a-real-token|无权的消息/);
 });
 
 test("a seen cursor is shared, monotonic, and does not consume arrivals after the displayed snapshot", async (t) => {

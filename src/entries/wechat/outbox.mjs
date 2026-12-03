@@ -27,17 +27,18 @@ export function createWechatOutbox(db) {
     CREATE TABLE IF NOT EXISTS outbox(
       id TEXT PRIMARY KEY, body TEXT NOT NULL, note_id TEXT, state TEXT NOT NULL DEFAULT 'pending',
       attempts INTEGER NOT NULL DEFAULT 0, next_try INTEGER NOT NULL DEFAULT 0, result_ticket INTEGER, image BLOB,
-      image_resume_until INTEGER
+      image_resume_until INTEGER, result_text TEXT
     );`);
   const columns = () => new Set(db.prepare("PRAGMA table_info(outbox)").all().map(column => column.name));
+  const migrations = { result_ticket: "INTEGER", image: "BLOB", image_resume_until: "INTEGER", result_text: "TEXT" };
   const existing = columns();
-  if (!existing.has("result_ticket") || !existing.has("image") || !existing.has("image_resume_until")) {
+  if (Object.keys(migrations).some(column => !existing.has(column))) {
     db.exec("BEGIN IMMEDIATE");
     try {
       const locked = columns();
-      if (!locked.has("result_ticket")) db.exec("ALTER TABLE outbox ADD COLUMN result_ticket INTEGER");
-      if (!locked.has("image")) db.exec("ALTER TABLE outbox ADD COLUMN image BLOB");
-      if (!locked.has("image_resume_until")) db.exec("ALTER TABLE outbox ADD COLUMN image_resume_until INTEGER");
+      for (const [column, type] of Object.entries(migrations)) {
+        if (!locked.has(column)) db.exec(`ALTER TABLE outbox ADD COLUMN ${column} ${type}`);
+      }
       db.exec("COMMIT");
     } catch (error) {
       db.exec("ROLLBACK");
@@ -45,6 +46,7 @@ export function createWechatOutbox(db) {
     }
   }
   const insert = db.prepare("INSERT OR IGNORE INTO outbox(id,body,note_id,result_ticket,image) VALUES(?,?,?,?,?)");
+  const saveResultText = db.prepare("UPDATE outbox SET result_text=COALESCE(result_text,?) WHERE id=? RETURNING result_text");
 
   function enqueue(id, body, noteId = null, resultTicket = null, image = null) {
     return Boolean(insert.run(id, body, noteId, resultTicket, image).changes);
@@ -60,5 +62,7 @@ export function createWechatOutbox(db) {
     return { id, status: enqueue(pluginNoticeKey(pluginId, id), text, null, null, bytes) ? "queued" : "duplicate" };
   }
 
-  return { enqueue, notify };
+  function rememberResultText(id, text) { return saveResultText.get(text, id).result_text; }
+
+  return { enqueue, notify, rememberResultText };
 }

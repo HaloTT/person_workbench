@@ -150,30 +150,40 @@ test("only bound owner's DM is queued, replays after reopen are idempotent, resu
   assert.match(transport.messages.at(-1).text, /没有找到/);
 });
 
-test("a completed Douyin result sends one titled link with the selected WeChat receipt number", async t => {
+test("a completed Douyin result sends a compact title and stable short link, and falls back on lookup", async t => {
   const db = new DatabaseSync(":memory:");
   t.after(() => db.close());
   const transport = logger();
-  const title = "课堂示例｜镜头衔接的三个方法";
+  const title = "孙哥最新采访来了！林克Clean对话孙宇晨：AI低垂的果实已摘完 #AI";
   const share = "https://v.douyin.com/example/";
   const task = { task_id: "shared-note", status: "complete", reading_path: "example.html",
     source: { platform: "douyin", title, url: share } };
-  const url = "https://reader.example/results/shared-note?signature=test-only";
-  const result = ticket => title + "解析#" + ticket + " " + url;
+  const url = "https://reader.example/s/ABCDEFGHIJKLMNOPQRSTUA";
+  const suolUrl = number => "https://suol.cc/Example" + number;
+  const result = (ticket, address) => "孙宇晨采访解析#" + ticket + " " + address;
   const workbench = {
     async submitVideo(input) { assert.equal(input, share); return task; },
     async getVideoTask(id) { assert.equal(id, task.task_id); return task; },
+    readArchivedNote() { return { title: "林克Clean对话孙宇晨：AI进入平台期，下一阶段的硬仗是什么" }; },
   };
   let attachmentReads = 0;
-  const receiver = createReceiver({ db, account, workbench, transport, dataDirectory: await workspace(t),
+  let shortenerCalls = 0;
+  const directory = await workspace(t);
+  const openReceiver = () => createReceiver({ db, account, workbench, transport, dataDirectory: directory,
     urlFor: id => { assert.equal(id, task.task_id); return url; },
+    async shortenVideoUrl(target) {
+      assert.equal(target, url);
+      shortenerCalls++;
+      return shortenerCalls === 3 ? undefined : suolUrl(shortenerCalls);
+    },
     async readResult() { attachmentReads++; return { bytes: Buffer.from("<title>课堂示例</title>"), filename: "课堂示例.html" }; },
   });
+  let receiver = openReceiver();
 
   const send = transport.send;
   const firstAttempts = [];
   transport.send = async function (text, context, clientId) {
-    if (text === result(1) && context === "context-share-one") {
+    if (text === result(1, suolUrl(1)) && context === "context-share-one") {
       firstAttempts.push(clientId);
       if (firstAttempts.length === 1) throw new Error("delivery interrupted");
     }
@@ -192,29 +202,32 @@ test("a completed Douyin result sends one titled link with the selected WeChat r
   assert.equal(firstAttempts.length, 1);
   assert.equal(transport.messages.length, firstStart);
   db.exec("UPDATE outbox SET next_try=0 WHERE state='pending'");
+  receiver = openReceiver();
   await drain(receiver.deliverOne);
   assert.equal(firstAttempts.length, 2);
   assert.ok(firstAttempts[0]);
   assert.equal(firstAttempts[1], firstAttempts[0]);
-  assert.deepEqual(transport.messages.slice(firstStart).map(message => message.text), [result(1)]);
+  assert.deepEqual(transport.messages.slice(firstStart).map(message => message.text), [result(1, suolUrl(1))]);
+  assert.equal(shortenerCalls, 1);
 
   // Both WeChat submissions refer to the same internal video note.
   const secondStart = await submit("share-two", 2);
   await drain(receiver.deliverOne);
-  assert.deepEqual(transport.messages.slice(secondStart).map(message => message.text), [result(2)]);
+  assert.deepEqual(transport.messages.slice(secondStart).map(message => message.text), [result(2, suolUrl(2))]);
 
-  async function query(id, text, originalTicket) {
+  async function query(id, text, originalTicket, address) {
     const before = transport.messages.length;
     receiver.accept({ msgs: [inbound(id, [textItem(text)])] });
     await drain(() => receiver.processOne(undefined, "control"));
     await drain(receiver.deliverOne);
     const replies = transport.messages.slice(before);
-    assert.deepEqual(replies.map(message => message.text), [result(originalTicket)]);
+    assert.deepEqual(replies.map(message => message.text), [result(originalTicket, address)]);
     assert.equal(replies[0].context, "context-" + id);
     assert.notEqual(replies[0].clientId, firstAttempts[0]);
   }
-  await query("older-query", "查结果 1", 1);
-  await query("latest-query", "查结果", 2);
+  await query("older-query", "查结果 1", 1, url);
+  await query("latest-query", "查结果", 2, suolUrl(4));
+  assert.equal(shortenerCalls, 4);
   assert.equal(attachmentReads, 0);
   assert.deepEqual(transport.files, []);
 });
@@ -229,6 +242,10 @@ test("file delivery retries with one client ID; a new query can request a signed
     async getVideoTask() { return { task_id: "n", status: "complete", reading_path: "example.html", source: { platform: "upload", id: "fixture" } }; },
   };
   const receiver = createReceiver({ db, account, transport, workbench, dataDirectory: await workspace(t),
+    shortenVideoUrl: async target => {
+      assert.equal(target, "https://reader.example/results/n");
+      return "https://suol.cc/Video01";
+    },
     urlFor: id => "https://reader.example/results/" + id, readResult: async task => {
       assert.equal(task.reading_path, "example.html");
       return { bytes: Buffer.from("<title>样例笔记</title>"), filename: "样例笔记.html" };
@@ -259,7 +276,7 @@ test("file delivery retries with one client ID; a new query can request a signed
   assert.equal(transport.files.at(-1).context, "context-refresh");
   assert.notEqual(transport.files.at(-1).clientId, failedClientIds[0]);
   assert.equal(transport.messages.length, 2);
-  assert.match(transport.messages.at(-1).text, /^在手机上打开阅读笔记：\nhttps:\/\/reader\.example\/results\/n$/);
+  assert.equal(transport.messages.at(-1).text, "录播解析#1 https://suol.cc/Video01");
   assert.equal(transport.messages.at(-1).context, "context-refresh");
   assert.equal(db.prepare("SELECT payload FROM inbox WHERE ticket=1").get().payload, null);
 });
