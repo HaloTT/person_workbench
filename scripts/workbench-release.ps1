@@ -275,7 +275,7 @@ $lock = [System.IO.File]::Open((Join-Path $runtimeDirectory 'release.lock'), 'Op
 $uploadDrain = @{ MayNeedResume = $false }
 
 try {
-    if ((Invoke-Git $RunWorktree @('branch', '--show-current')) -ne 'codex/local-run') { throw '仓库根目录需要检出 codex/local-run。' }
+    if ((Invoke-Git $RunWorktree @('branch', '--show-current')) -ne 'codex/run') { throw '仓库根目录需要检出 codex/run。' }
     Assert-Clean $SourceWorktree
     Assert-Clean $RunWorktree
     $previous = Invoke-Git $RunWorktree @('rev-parse', 'HEAD')
