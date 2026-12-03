@@ -157,6 +157,86 @@ test("complete external workspace requires a browser session and validates mutat
   }
 });
 
+test("only the owner session that opened an opted-in form can submit it to that page", async t => {
+  const directory = await mkdtemp(join(tmpdir(), "workbench-owner-form-"));
+  const remote = openRemoteWorkspace({ file:join(directory, "remote.sqlite"), account, origin, signInKey });
+  const received = [];
+  function page(id, remoteForm) {
+    return { id, title:id, remoteForm, render:({formAction}) => formAction?.token || "只读",
+      submit:({form}) => {
+        received.push([...form]);
+        return new URLSearchParams({saved:id});
+      } };
+  }
+  const pluginWorkspaces = [{id:"sample",path:"/plugins/sample",title:"合成插件",
+    pages:[page("alerts",true), page("settings",true), page("journal",false)]}];
+  const server = createWebServer({workbench:{},dataDirectory:directory,readingOnly:true,remoteWorkspace:remote,pluginWorkspaces});
+  t.after(async () => {
+    await new Promise(resolve => server.close(resolve));
+    remote.close();
+    await rm(directory, {recursive:true,force:true});
+  });
+  server.listen(0,"127.0.0.1");
+  await once(server,"listening");
+  const base = "http://127.0.0.1:" + server.address().port;
+  const request = (path, init) => fetch(base + path,{redirect:"manual", ...init});
+  const login = async () => {
+    const response = await request("/session/login",{method:"POST",headers:{Origin:origin},
+      body:new URLSearchParams({code:remote.issueSignIn().code})});
+    assert.equal(response.status,303);
+    return response.headers.get("set-cookie").split(";",1)[0];
+  };
+  const cookie = await login();
+  const other = await login();
+  const get = (path, session) => request(path,{headers:session ? {Cookie:session} : {}});
+  const save = (path, token, headers) => request(path,{method:"POST",headers,
+    body:new URLSearchParams({_workbench_form:token,operation:"新增"})});
+  const owner = {Cookie:cookie,Origin:origin};
+  const menu = await (await get("/api/workbench/plugins",cookie)).json();
+  assert.deepEqual(menu.plugins[0].pages,[
+    {id:"alerts",title:"alerts",remoteForm:true}, {id:"settings",title:"settings",remoteForm:true}, {id:"journal",title:"journal"},
+  ]);
+  const path = "/api/plugins/sample/pages/alerts";
+  const frame = menu.frameBase + "/plugins/sample/pages/alerts";
+  const edit = await get(path,cookie);
+  assert.equal(edit.status,200);
+  const token = await edit.text();
+  assert.match(token,/^\d{13}\.[a-f0-9]{64}$/u);
+  assert.equal(edit.headers.get("referrer-policy"),"same-origin");
+  const policies = edit.headers.get("content-security-policy").split("; ");
+  assert.ok(policies.includes("default-src 'none'"));
+  assert.ok(policies.includes("form-action " + origin + path));
+  assert.ok(policies.includes("sandbox allow-same-origin allow-forms allow-top-navigation-by-user-activation"));
+  for (const session of [undefined,cookie]) {
+    const read = await get(frame,session);
+    assert.equal(await read.text(),"只读");
+    assert.doesNotMatch(read.headers.get("content-security-policy"),/allow-same-origin/u);
+    assert.equal(read.headers.get("referrer-policy"),"no-referrer");
+  }
+  assert.equal((await get(path)).status,401);
+  assert.equal((await save(path,token,{Origin:origin})).status,401);
+  assert.equal((await save(frame,token,owner)).status,404);
+  assert.equal((await get("/api/plugins/sample/pages/journal",cookie)).status,200);
+  assert.equal(await (await get("/api/plugins/sample/pages/journal",cookie)).text(),"只读");
+  assert.equal((await save("/api/plugins/sample/pages/journal",token,owner)).status,404);
+  assert.equal((await save("/api/plugins/sample/pages/settings",token,owner)).status,403);
+  assert.equal((await save(path,"invalid",owner)).status,403);
+  assert.equal((await save(path,token,{Cookie:other,Origin:origin})).status,403);
+  for (const headers of [{Cookie:cookie},{Cookie:cookie,Origin:"null"},
+    {Cookie:cookie,Origin:"https://external.example"},{...owner,"Sec-Fetch-Site":"cross-site"}]) {
+    assert.equal((await save(path,token,headers)).status,403);
+  }
+  assert.deepEqual(received,[]);
+  const result = await save(path,token,owner);
+  assert.equal(result.status,303);
+  assert.equal(result.headers.get("location"),path+"?saved=alerts");
+  assert.deepEqual(received,[[["operation","新增"]]]);
+  await request("/session/logout",{method:"POST",headers:owner});
+  assert.equal((await save(path,token,owner)).status,401);
+  assert.equal((await save(path,token,{Cookie:other,Origin:origin})).status,403);
+  assert.equal(received.length,1);
+});
+
 test("compact login links are stored by digest and scoped to the current binding, origin and key", async () => {
   const directory = await mkdtemp(join(tmpdir(), "workbench-compact-sign-in-"));
   const file = join(directory, "remote.sqlite");

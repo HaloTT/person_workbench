@@ -21,6 +21,9 @@ export async function loadPluginWorkspaces({ file, dataDirectory }) {
             (page.submit !== undefined && typeof page.submit !== "function")) {
           throw new Error("工作台页面需要唯一的短路径、标题和渲染函数。");
         }
+        if (page.remoteForm !== undefined && (typeof page.remoteForm !== "boolean" || (page.remoteForm && !page.submit))) {
+          throw new Error("公网表单需要明确启用并提供提交函数。");
+        }
         ids.add(page.id);
       }
       return { id: entry.id, title: workspace.title, path, pages: workspace.pages };
@@ -34,23 +37,25 @@ export async function loadPluginWorkspaces({ file, dataDirectory }) {
 export function pluginForms() {
   const key = randomBytes(32);
   const ttl = 2 * 60 * 60_000;
-  const signature = (host, path, expires) => createHmac("sha256", key)
-    .update(JSON.stringify([host, path, expires])).digest("hex");
+  const signature = (scope, path, expires) => createHmac("sha256", key)
+    .update(JSON.stringify([scope, path, expires])).digest("hex");
   return {
-    issue(host, path) {
+    issue(scope, path) {
       const expires = Date.now() + ttl;
-      return { path, token: `${expires}.${signature(host, path, expires)}` };
+      return { path, token: `${expires}.${signature(scope, path, expires)}` };
     },
-    verify(host, path, token) {
+    verify(scope, path, token) {
       const match = /^(\d{13})\.([a-f0-9]{64})$/u.exec(token ?? "");
       if (!match || Number(match[1]) < Date.now()) return false;
-      return timingSafeEqual(Buffer.from(match[2], "hex"), Buffer.from(signature(host, path, Number(match[1])), "hex"));
+      return timingSafeEqual(Buffer.from(match[2], "hex"), Buffer.from(signature(scope, path, Number(match[1])), "hex"));
     }
   };
 }
 
-export function pluginNavigation(workspaces) {
+export function pluginNavigation(workspaces, remote = false) {
   return workspaces.map(({ id, title, pages, unavailable }) => ({
-    id, title, unavailable, pages: pages.map(({ id, title }) => ({ id, title })),
+    id, title, unavailable, pages: pages.map(({ id, title, remoteForm, submit }) => ({
+      id, title, ...(remote && remoteForm === true && typeof submit === "function" && { remoteForm: true }),
+    })),
   }));
 }

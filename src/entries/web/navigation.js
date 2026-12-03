@@ -68,7 +68,10 @@ try {
     if (page) {
       document.title = page.title + " · " + plugin.title + " · 个人工作台";
       frame.title = page.title;
-      frame.src = frameBase + "/plugins/" + currentId + "/pages/" + page.id + location.search;
+      const ownerForm = remoteSession && page.remoteForm === true;
+      // The owner form needs the login cookie on each request. Scripts remain disabled.
+      if (ownerForm) frame.sandbox.add("allow-same-origin");
+      frame.src = (ownerForm ? "/api" : frameBase) + "/plugins/" + currentId + "/pages/" + page.id + location.search;
       frame.hidden = false;
       pageStatus.hidden = true;
     } else {

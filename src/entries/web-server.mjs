@@ -299,12 +299,13 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
         const [file, type] = assets.get(url.pathname);
         return response(res, 200, type, await readFile(file, "utf8"));
       }
-      const formTarget = !remoteWorkspace && req.method === "POST" && pluginFrameRoute.exec(pathname);
-      if (mutation && !fromWorkspace && !(formTarget && req.headers.origin === "null")) {
+      const formTarget = req.method === "POST" && pluginFrameRoute.exec(pathname);
+      const localOpaqueForm = !remoteWorkspace && formTarget && req.headers.origin === "null";
+      if (mutation && !fromWorkspace && !localOpaqueForm) {
         throw error(403, "请在工作台页面发起此请求。");
       }
       if (req.method === "GET" && pathname === "/api/workbench/plugins") {
-        return json(res, { plugins: pluginNavigation(pluginWorkspaces), ...(remoteWorkspace && {
+        return json(res, { plugins: pluginNavigation(pluginWorkspaces, Boolean(remoteWorkspace)), ...(remoteWorkspace && {
           remoteSession: true, frameBase: "/plugin-frame/" + remoteWorkspace.frameKey(req),
         }) });
       }
@@ -317,13 +318,16 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
         if (!workspace) throw error(404, "找不到这个插件。");
         const page = workspace.pages.find(item => item.id === pageId);
         if (pageId && !page) throw error(404, "找不到这个插件页面。");
+        const remoteEdit = remoteWorkspace && !remoteFrame && page?.remoteForm === true && typeof page.submit === "function";
+        const formScope = remoteEdit ? [remoteWorkspace.origin, remoteWorkspace.frameKey(req)] : req.headers.host;
         if (formTarget) {
-          if (!page.submit) throw error(404, "这个插件页面没有表单。");
+          if (!page.submit || (remoteWorkspace && !remoteEdit)) throw error(404, "这个插件页面没有表单。");
           if (req.headers["content-type"]?.split(";", 1)[0] !== "application/x-www-form-urlencoded") {
             throw error(415, "请使用插件页面提交表单。");
           }
           const form = new URLSearchParams(await textBody(req, 64_000));
-          if (!forms.verify(req.headers.host, pathname, form.get("_workbench_form"))) {
+          if (remoteEdit && !remoteWorkspace.hasSession(req)) throw error(401, "请先登录个人工作台。");
+          if (!forms.verify(formScope, pathname, form.get("_workbench_form"))) {
             throw error(403, "表单已失效，请刷新页面后重试。");
           }
           form.delete("_workbench_form");
@@ -334,11 +338,13 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
           return res.end();
         }
         if (!frame) return response(res, 200, "text/html", await readFile(pluginShell, "utf8"));
-        const formAction = !remoteWorkspace && page.submit ? forms.issue(req.headers.host, pathname) : undefined;
+        const formAction = page.submit && (!remoteWorkspace || remoteEdit) ? forms.issue(formScope, pathname) : undefined;
         const html = await page.render({ searchParams: url.searchParams, workspacePath: workspace.path, formAction });
         if (typeof html !== "string") throw error(500, "插件页面无法显示。");
-        res.setHeader("Referrer-Policy", "no-referrer");
-        res.setHeader("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'self'; sandbox allow-forms allow-top-navigation-by-user-activation");
+        const formDestination = remoteEdit ? remoteWorkspace.origin + pathname : "'self'";
+        const sandbox = remoteEdit ? "allow-same-origin allow-forms allow-top-navigation-by-user-activation" : "allow-forms allow-top-navigation-by-user-activation";
+        res.setHeader("Referrer-Policy", remoteEdit ? "same-origin" : "no-referrer");
+        res.setHeader("Content-Security-Policy", `default-src 'none'; style-src 'unsafe-inline'; form-action ${formDestination}; base-uri 'none'; frame-ancestors 'self'; sandbox ${sandbox}`);
         return response(res, 200, "text/html", html);
       }
       if (pathname === "/api/wechat/capabilities" && ["GET", "PATCH"].includes(req.method)) {

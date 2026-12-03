@@ -51,7 +51,18 @@
 
 每个页面声明 `{ id, title, render }`。页面 ID 只用小写英文字母、数字和连接号。调用 `render({ searchParams, workspacePath })` 返回单文件 HTML，可异步。日期等筛选参数通过 `URLSearchParams` 读取。插件可使用 GET 表单以及指向 `workspacePath` 下其他页面的链接。页面在受限框架里显示，可使用内联 CSS，站点结构、导航与访问限制由主体管理。历史数据和业务查询由插件负责。没有提供子页面的已安装插件仍出现在菜单中。
 
-有本机表单的页面可声明 `submit({ form })`。主体在通过本机或局域网工作台打开页面时，为 `render` 提供 `formAction: { path, token }`。使用 `method="post"`、`action=path` 及名为 `_workbench_form` 的隐藏字段提交该 token。校验通过后，`submit` 收到移除 token 的 `URLSearchParams`，并返回用于重定向到同一页面的 `URLSearchParams`。主体验证来源、页面凭据和请求体大小，插件验证输入并执行保存。外网插件页继续使用只读视图，此时 `formAction` 为空。
+有表单的页面可声明 `submit({ form })`。主体在通过本机或局域网工作台打开页面时，为 `render` 提供 `formAction: { path, token }`。使用 `method="post"`、`action=path` 及名为 `_workbench_form` 的隐藏字段提交该 token。校验通过后，`submit` 收到移除 token 的 `URLSearchParams`，并返回用于重定向到同一页面的 `URLSearchParams`。主体验证来源、页面凭据和请求体大小，插件验证输入并执行保存。
+
+外网插件页默认只读，`formAction` 为空。有 `submit` 的页面可单独声明 `remoteForm: true`，允许已登录的本人通过工作台菜单提交该页表单。主体将凭据绑定到当前登录会话和页面，每次提交都校验会话。此时页面使用允许同源表单的无脚本框架，表单只能提交到该页的 `formAction.path`。只读框架链接和微信分享的阅读页沿用原有权限。
+
+例如，一个插件可以只为设置页声明远程编辑。渲染函数收到 `formAction` 时显示表单，其他情况下显示已保存的设置。
+
+```js
+const pages = [
+  { id: "summary", title: "摘要", render: renderSummary },
+  { id: "settings", title: "设置", remoteForm: true, render: renderSettings, submit: saveSettings },
+];
+```
 
 插件页面在桌面和手机使用同一个地址。页面声明视口，筛选和菜单支持触摸操作，宽表格使用自己的横向滚动区。开发和发布时按[桌面与手机验收](agents/engineering.md#桌面与手机验收)检查受影响的流程。
 
