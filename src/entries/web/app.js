@@ -83,10 +83,11 @@ function upload(file) {
     xhr.upload.addEventListener("progress", (event) => showProgress(event.loaded, false));
     xhr.upload.addEventListener("load", () => showProgress(file.size, true));
     xhr.addEventListener("load", () => {
-      if (xhr.status >= 200 && xhr.status < 300) resolve(xhr.response);
+      if (xhr.status === 202 && typeof xhr.response?.task_id === "string") resolve(xhr.response);
+      else if (xhr.status >= 200 && xhr.status < 300) reject(requestError(502, { message: "没有收到工作台的任务确认。" }));
       else reject(requestError(xhr.status, xhr.response));
     });
-    xhr.addEventListener("error", () => reject(new Error("连接中断，请检查网络后重试。")));
+    xhr.addEventListener("error", () => reject(requestError(0, { message: "上传连接中断。" })));
     xhr.addEventListener("abort", () => reject(new Error("上传已中断。")));
     xhr.send(file);
   });
@@ -114,8 +115,14 @@ async function choose(files) {
     message($("upload-message"), "视频已接收，可在最近任务中查看进度。");
     await refreshTasks();
   } catch (error) {
-    $("transfer-speed").textContent = "上传未完成";
-    message($("upload-message"), error.message, true);
+    if ([0, 502, 504].includes(error.status)) {
+      $("transfer-speed").textContent = "等待核对任务";
+      message($("upload-message"), error.message + " 请在最近任务里确认是否已收到这段录像，再决定是否重试。", true);
+      await refreshTasks();
+    } else {
+      $("transfer-speed").textContent = "上传未完成";
+      message($("upload-message"), error.message, true);
+    }
   } finally {
     uploading = false;
     controls();

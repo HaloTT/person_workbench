@@ -64,6 +64,91 @@ function Read-PortOwners {
         Select-Object -ExpandProperty OwningProcess -Unique
 }
 
+function Test-ReleaseWebOwner($Process, [string]$Tree, [switch]$AllowRelative) {
+    $processId = [int]$Process.ProcessId
+    $current = Read-Process $processId 'web' $Tree $Process.CreationDate.ToUniversalTime().Ticks -AllowRelative:$AllowRelative
+    $owners = @(Read-PortOwners)
+    if (!$current -and !$owners.Count) { return $false }
+    if (!$current -or $owners.Count -ne 1 -or $owners[0] -ne $processId) {
+        throw "无法核对端口 $webPort 的旧网页服务，发布已中止。"
+    }
+    return $true
+}
+
+function Invoke-UploadIntake([string]$Action, [switch]$AllowLegacy) {
+    $request = @{
+        Uri = "http://127.0.0.1:$webPort/internal/runtime/uploads/$Action"
+        Method = 'Post'
+        Headers = @{ 'X-Workbench-Release' = '1' }
+        NoProxy = $true
+        MaximumRedirection = 0
+        SkipHttpErrorCheck = $true
+        ConnectionTimeoutSeconds = 3
+        OperationTimeoutSeconds = 3
+    }
+    for ($attempt = 1; $attempt -le 3; $attempt++) {
+        try {
+            $response = Invoke-WebRequest @request
+        } catch {
+            if ($attempt -eq 3) { throw "请求网页上传控制失败：$_" }
+            Start-Sleep -Milliseconds 500
+            continue
+        }
+        if ($response.StatusCode -eq 200) {
+            $state = $response.Content | ConvertFrom-Json -AsHashtable -NoEnumerate
+            $active = $state.activeUploads
+            if ($state -isnot [System.Collections.IDictionary] -or
+                ($active -isnot [int] -and $active -isnot [long]) -or $active -lt 0 -or
+                $state.draining -isnot [bool] -or $state.draining -ne ($Action -eq 'drain')) {
+                throw '网页上传控制返回了无效状态。'
+            }
+            return $state
+        }
+        if ($AllowLegacy -and $response.StatusCode -eq 404) { return }
+        if ($response.StatusCode -notin 502, 503, 504 -or $attempt -eq 3) {
+            throw "网页上传控制返回 HTTP $($response.StatusCode)。"
+        }
+        Start-Sleep -Milliseconds 500
+    }
+}
+
+function Wait-WorkBenchUploads($Process, [string]$Tree, $Drain, [switch]$AllowRelative, [timespan]$Timeout = [timespan]::FromMinutes(15)) {
+    $until = [datetime]::UtcNow + $Timeout
+    $uploads = Join-Path $DataDirectory 'uploads'
+    $startedAt = $Process.CreationDate.ToUniversalTime()
+    $legacy = $false
+    $notified = $false
+    do {
+        if (!(Test-ReleaseWebOwner $Process $Tree -AllowRelative:$AllowRelative)) { return }
+        if (!$legacy) {
+            # The request may set the gate even when its response cannot be read.
+            $allowLegacy = !$Drain.MayNeedResume
+            $Drain.MayNeedResume = $true
+            $state = Invoke-UploadIntake 'drain' -AllowLegacy:$allowLegacy
+            if ($null -eq $state) {
+                $Drain.MayNeedResume = $false
+                $legacy = $true
+            } elseif ($state.activeUploads -eq 0) {
+                return
+            }
+        }
+        if ($legacy) {
+            # Only the running version can finish partial files opened since its launch.
+            $partials = @(if (Test-Path -LiteralPath $uploads -PathType Container) {
+                Get-ChildItem -LiteralPath $uploads -Filter '.upload-*.part' -File -Force |
+                    Where-Object { $_.CreationTimeUtc -ge $startedAt }
+            })
+            if (!$partials.Count) { return }
+        }
+        if (!$notified) {
+            Write-Host '工作台正在接收视频。发布会等待上传完成，最多等待约 15 分钟。'
+            $notified = $true
+        }
+        Start-Sleep -Seconds 2
+    } while ([datetime]::UtcNow -lt $until)
+    throw '等待视频上传完成超时，保留当前运行版本。'
+}
+
 function Test-Web([switch]$WithWechat) {
     try {
         $tasks = Invoke-RestMethod "http://127.0.0.1:$webPort/api/tasks" -TimeoutSec 2
@@ -154,6 +239,7 @@ $runtimeDirectory = Join-Path $DataDirectory 'runtime'
 [void][System.IO.Directory]::CreateDirectory($runtimeDirectory)
 $statePath = Join-Path $runtimeDirectory 'running.json'
 $lock = [System.IO.File]::Open((Join-Path $runtimeDirectory 'release.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
+$uploadDrain = @{ MayNeedResume = $false }
 
 try {
     if ((Invoke-Git $RunWorktree @('branch', '--show-current')) -ne 'codex/run') { throw '运行工作树需要检出 codex/run。' }
@@ -219,6 +305,7 @@ try {
 
     $started = @{}
     $installAttempted = $false
+    if ($old.web) { Wait-WorkBenchUploads $old.web $oldTree $uploadDrain -AllowRelative:$adopting }
     try {
         foreach ($role in 'wechat', 'web') { Stop-Application $old[$role] $role $oldTree -AllowRelative:$adopting }
         [void](Invoke-Git $RunWorktree @('merge', '--ff-only', $candidate))
@@ -254,4 +341,15 @@ try {
         } catch { throw "发布失败：$failure。恢复也失败：$_" }
         throw "发布失败，已恢复先前版本：$failure"
     }
-} finally { $lock.Dispose() }
+} finally {
+    try {
+        if ($uploadDrain.MayNeedResume) {
+            $oldWeb = Read-Process $old.web.ProcessId 'web' $oldTree $old.web.CreationDate.ToUniversalTime().Ticks -AllowRelative:$adopting
+            if ($oldWeb -and (Test-ReleaseWebOwner $oldWeb $oldTree -AllowRelative:$adopting)) {
+                [void](Invoke-UploadIntake 'resume')
+            }
+        }
+    } catch {
+        Write-Warning "未能确认原网页服务已恢复接收上传：$_"
+    } finally { $lock.Dispose() }
+}

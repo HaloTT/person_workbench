@@ -33,6 +33,7 @@ const remoteFrameRoute = /^\/plugin-frame\/([a-f0-9]{64})\/plugins\/([^/]+)\/pag
 const pluginShell = new URL("./web/plugin.html", import.meta.url);
 const signInPage = new URL("./web/sign-in.html", import.meta.url);
 const signInScript = new URL("./web/sign-in.js", import.meta.url);
+const uploadControlPath = /^\/internal\/runtime\/uploads\/(drain|resume)$/u;
 
 function response(res, code, type, body) {
   res.writeHead(code, { "Content-Type": type + "; charset=utf-8" });
@@ -96,6 +97,49 @@ async function streamVideo(req, res, upload) {
   await pipeline(createReadStream(upload.path, { highWaterMark: 512 * 1024, ...range }), res);
 }
 
+async function acceptWebUpload(req, res, { name, workbench, dataDirectory, maxBytes, uploads, remote }) {
+  if (uploads.draining) {
+    res.setHeader("Retry-After", "5");
+    throw error(503, "工作台正在更新，请稍等后重新上传。");
+  }
+  uploads.active++;
+  let handling = true;
+  let released = false;
+  function releaseUpload() {
+    if (handling || released || !(res.writableFinished || res.destroyed)) return;
+    released = true;
+    uploads.active--;
+  }
+  res.once("finish", releaseUpload);
+  res.once("close", releaseUpload);
+
+  const started = Date.now();
+  let receivedBytes = 0;
+  let phase = "receiving";
+  try {
+    const source = await receiveVideo(req, {
+      name, directory: join(dataDirectory, "uploads"), maxBytes,
+      onProgress: size => { receivedBytes = size; },
+    });
+    phase = "registering";
+    const task = await workbench.submitUpload(source);
+    phase = "accepted";
+    return json(res, webTask(task), 202);
+  } catch (failure) {
+    console.warn("[upload]", JSON.stringify({
+      remote, phase, receivedBytes, elapsedMs: Date.now() - started,
+      status: failure.statusCode || 500, disconnected: req.aborted || res.destroyed,
+    }));
+    throw failure;
+  } finally {
+    if (phase === "accepted") {
+      console.info("[upload]", JSON.stringify({ remote, phase, receivedBytes, elapsedMs: Date.now() - started }));
+    }
+    handling = false;
+    releaseUpload();
+  }
+}
+
 const privateIPv4 = new BlockList();
 for (const [base, bits] of [["10.0.0.0", 8], ["172.16.0.0", 12], ["192.168.0.0", 16], ["169.254.0.0", 16]]) {
   privateIPv4.addSubnet(base, bits);
@@ -130,7 +174,8 @@ export function workspaceAccess(lanInterfaces = []) {
   };
 }
 
-export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBytes, readingLinks, readingOnly = false, remoteWorkspace, pluginWorkspaces = [],
+export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBytes, readingLinks, readingOnly = false, remoteWorkspace,
+  uploads = { active: 0, draining: false }, pluginWorkspaces = [],
   wechatConversation = createWechatConversationViewer(dataDirectory) }) {
   const canOpenWorkspace = workspaceAccess(lanInterfaces);
   const forms = pluginForms();
@@ -179,6 +224,15 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
         return response(res, 200, "text/html", await readFile(task.reading_path, "utf8"));
       }
       const pathname = url.pathname;
+      const uploadControl = uploadControlPath.exec(pathname);
+      if (uploadControl) {
+        const local = req.socket.localAddress?.replace(/^::ffff:/i, "");
+        if (readingOnly || remoteWorkspace || req.method !== "POST" || local !== "127.0.0.1" ||
+            req.headers["x-workbench-release"] !== "1" || req.headers.origin || req.headers["sec-fetch-site"] ||
+            !canOpenWorkspace(req)) throw error(404, "找不到此页面。");
+        uploads.draining = uploadControl[1] === "drain";
+        return json(res, { activeUploads: uploads.active, draining: uploads.draining });
+      }
       const mutation = !["GET", "HEAD"].includes(req.method);
       const remoteFrame = remoteWorkspace && req.method === "GET" && remoteFrameRoute.exec(pathname);
       const readFrame = remoteFrame && remoteWorkspace.canReadFrame(remoteFrame[1]);
@@ -312,8 +366,9 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
         return json(res, { goal });
       }
       if (req.method === "POST" && pathname === "/api/upload") {
-        const source = await receiveVideo(req, { name: url.searchParams.get("name"), directory: join(dataDirectory, "uploads"), maxBytes });
-        return json(res, webTask(await workbench.submitUpload(source)), 202);
+        return await acceptWebUpload(req, res, {
+          name: url.searchParams.get("name"), workbench, dataDirectory, maxBytes, uploads, remote: Boolean(remoteWorkspace),
+        });
       }
       if (req.method === "POST" && pathname === "/api/submissions") {
         const input = await jsonBody(req);

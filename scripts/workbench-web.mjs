@@ -28,6 +28,7 @@ const pluginWorkspaces = await loadPluginWorkspaces({ file: pluginsFile, dataDir
   return [];
 });
 const servers = [];
+const uploads = { active: 0, draining: false };
 
 function listen(server, host, port, announce) {
   servers.push(server);
@@ -39,12 +40,12 @@ function listen(server, host, port, announce) {
   server.listen(port, host, () => announce(server.address().port));
 }
 
-listen(createWebServer({ workbench, dataDirectory, lanInterfaces, readingLinks, pluginWorkspaces }), host, port, actualPort => {
+listen(createWebServer({ workbench, dataDirectory, lanInterfaces, readingLinks, uploads, pluginWorkspaces }), host, port, actualPort => {
   console.log(`电脑  http://127.0.0.1:${actualPort}/`);
   for (const { address } of lanInterfaces) console.log(`局域网  http://${address}:${actualPort}/`);
 });
 if (publicPortValue) {
-  listen(createWebServer({ workbench, dataDirectory, readingLinks, readingOnly: true, remoteWorkspace, pluginWorkspaces }), "127.0.0.1", publicPort,
+  listen(createWebServer({ workbench, dataDirectory, readingLinks, readingOnly: true, remoteWorkspace, uploads, pluginWorkspaces }), "127.0.0.1", publicPort,
     actualPort => console.log(`公网转发端口  http://127.0.0.1:${actualPort}/`));
 }
 

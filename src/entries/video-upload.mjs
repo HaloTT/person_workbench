@@ -43,7 +43,7 @@ function matchesContainer(header, mediaType) {
   }
 }
 
-export async function receiveVideo(request, { name, directory, maxBytes = 4 * 1024 ** 3 }) {
+export async function receiveVideo(request, { name, directory, maxBytes = 4 * 1024 ** 3, onProgress }) {
   if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0) throw new RangeError("上传大小上限无效。");
   const { title, mediaType } = videoName(name);
   const headers = request.headers;
@@ -76,6 +76,7 @@ export async function receiveVideo(request, { name, directory, maxBytes = 4 * 10
         }
       }
       size += chunk.length;
+      onProgress?.(size);
       hash.update(chunk);
       yield chunk;
     }
