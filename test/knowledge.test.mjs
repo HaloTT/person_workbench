@@ -86,3 +86,31 @@ test("CLI finds Q&A, reports broken links and spots modified timestamps", (t) =>
   assert.equal(check.status, 1);
   assert.match(check.stdout, /没有可核对的区间/);
 });
+
+test("the knowledge CLI can retrieve answer evidence and its original timestamp without a Wiki page", (t) => {
+  const { store, archive, dataDirectory } = fixture(t);
+  const taskId = archive("示例原片", 1);
+  const goal = store.goals.save({ title: "影像判断" });
+  store.readingFeedback.saveQuestions(taskId, [{
+    id: "q1", topic: "原话判断", prompt: "哪一项来自原片？", options: ["第 1 段原话。", "材料之外的猜测"],
+    correct_choice: 0, explanation: "原片第一段给出这句。", goal_id: goal.id, goal_title: goal.title,
+    evidence: { start: 1.25, end: 4, quote: "第 1 段原话。" }
+  }]);
+  store.readingFeedback.answer(taskId, "q1", 1);
+  const entry = fileURLToPath(new URL("../scripts/workbench-knowledge.mjs", import.meta.url));
+  function search(...args) {
+    const result = spawnSync(process.execPath, [entry, ...args], {
+      env: { ...process.env, WORKBENCH_DATA_DIR: dataDirectory }, encoding: "utf8"
+    });
+    assert.equal(result.status, 0, result.stderr);
+    return JSON.parse(result.stdout);
+  }
+  const [result] = search("evidence", "影像判断");
+  assert.equal(result.goal_id, goal.id);
+  assert.equal(result.task_id, taskId);
+  assert.equal(result.topic, "原话判断");
+  assert.equal(result.correct, false);
+  assert.deepEqual(result.evidence, { start: 1.25, end: 4, quote: "第 1 段原话。" });
+  assert.deepEqual(search("evidence", "没有匹配"), []);
+  assert.deepEqual(search("list"), []);
+});

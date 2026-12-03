@@ -3,6 +3,7 @@ import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { createGoalStore } from "../knowledge/goals.mjs";
+import { createReadingFeedbackStore } from "../knowledge/reading-feedback.mjs";
 
 const leaseDuration = 60 * 1000;
 
@@ -287,6 +288,7 @@ export function openStore(path) {
 
   return {
     goals: createGoalStore(db),
+    readingFeedback: createReadingFeedbackStore(db),
     findByShareUrl, findById, findBySource, listRecent, findPendingUploadSummary,
     listArchivedSources, recordResolutionFailure, registerSource,
     claimTranscription, renewTranscription, markTranscriptReady, markTranscriptionFailed,

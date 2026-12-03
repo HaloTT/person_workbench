@@ -8,6 +8,7 @@ const help = `用法：node scripts/workbench-knowledge.mjs <命令>
   sources [标题关键词]  查找最近的已归档视频与任务 UUID，最多 50 条
   source <任务 UUID>   读取已归档原作、笔记和逐段时间稿
   list [关键词]       在页面标题、知识点、问答和关联页中检索，可用空格分隔多个词
+  evidence [关键词]   检索答题证据，包括目标、知识点、结果和原片时间码
   read <页面名>       读取页面 JSON 和当前 revision
   save               从标准输入读取一页完整 JSON，核验原片引用并保存 Markdown
   check              检查库中来源、页间链接和孤立页面，有错误时退出码为 1
@@ -27,7 +28,8 @@ try {
   if (!command || ["help", "-h", "--help"].includes(command)) {
     console.log(help);
   } else {
-    const usage = { sources: [0, Infinity], source: [1, 1], read: [1, 1], list: [0, Infinity], save: [0, 0], check: [0, 0] };
+    const usage = { sources: [0, Infinity], source: [1, 1], read: [1, 1], list: [0, Infinity], evidence: [0, Infinity],
+      save: [0, 0], check: [0, 0] };
     const count = Object.hasOwn(usage, command) && usage[command];
     if (!count || args.length < count[0] || args.length > count[1]) throw new Error("命令或参数不正确。使用 --help 查看示例。");
     const defaultDirectory = fileURLToPath(new URL("../.workbench", import.meta.url));
@@ -42,6 +44,7 @@ try {
     if (command === "save") result = wiki.save(JSON.parse(readFileSync(0, "utf8").replace(/^\uFEFF/, "")));
     else if (command === "sources") result = store.listArchivedSources(args.join(" "));
     else if (command === "list") result = wiki.list(args.join(" "));
+    else if (command === "evidence") result = store.readingFeedback.listEvidence({ query: args.join(" ") });
     else result = wiki[command](...args);
     console.log(JSON.stringify(result, null, 2));
     if (command === "check" && !result.ok) process.exitCode = 1;

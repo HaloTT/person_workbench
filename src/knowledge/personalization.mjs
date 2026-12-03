@@ -117,6 +117,18 @@ export function createPersonalizationContext({ goals, wiki, store }) {
       evidence.push({ id, ...item });
       if (evidence.length === 8) break;
     }
-    return { goals: selected, evidence };
+    const mastery = [];
+    for (const goal of selected) {
+      const latest = new Set();
+      for (const row of store.readingFeedback?.listEvidence({ goalId: goal.id, limit: 20 }) ?? []) {
+        if (row.task_id === taskId || latest.has(row.topic)) continue;
+        latest.add(row.topic);
+        const score = overlap(personalizationTerms(row.topic + " " + row.evidence.quote), current);
+        if (score) mastery.push({ score, goal_id: goal.id, topic: compact(row.topic, 64),
+          result: row.correct ? "correct" : "review" });
+      }
+    }
+    return { goals: selected, evidence, mastery: mastery.sort((a, b) => b.score - a.score).slice(0, 8)
+      .map(({ goal_id, topic, result }) => ({ goal_id, topic, result })) };
   };
 }

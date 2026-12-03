@@ -67,6 +67,9 @@ export async function recommendWithCodex({ source, note, context }, { signal, ge
     }));
 
   const goalMap = new Map(goals.map((item) => [item.id, item]));
+  const mastery = (context?.mastery ?? []).filter(item => goalMap.has(item?.goal_id) &&
+    ["correct", "review"].includes(item.result) && excerpt(item.topic, 64)).slice(0, 8)
+    .map(item => ({ goal_id: item.goal_id, topic: excerpt(item.topic, 64), result: item.result }));
   const candidateMap = new Map(candidates.map((item) => [item.id, item]));
   const evidenceMap = new Map(evidence.map((item) => [item.id, item]));
   const schema = { type: "object", additionalProperties: false, required: ["items"], properties: {
@@ -85,10 +88,11 @@ export async function recommendWithCodex({ source, note, context }, { signal, ge
     "covered 指某条既有资料明确讲过同一方法或观点；additional 指对相关既有资料增添具体条件、例子或不同结论，这两类都必须选择对应 evidence_id。",
     "当有明确重复的片段和有用的新增片段、且两者都与当前目标有关时，各选一段，指出哪处讲过、哪处补充了什么。只有一个名额时优先选有用的新增片段。不要为了凑数作比较。",
     "没有能直接比较的既有资料时填 unknown，evidence_id 填 null。没有找到资料不能据此断言内容是全新的。",
+    "mastery 是用户对相关知识点最近一次自测的记录。与本片确有关系时，可优先推荐能解释 review 知识点的片段，或在 correct 的基础上补充适用条件和新例子。单次结果只是一项观察，不能判断整体掌握或不会。",
     "reason 用一到两句中文具体说明本段如何帮助该目标；有比较时交代重合或新增的内容并保留限定条件。不要推断用户已经掌握、看过或不会某项技能，也不要把作者观点包装成事实。",
     JSON.stringify({ title: excerpt(note.title || source?.title, 140), summary: excerpt(note.summary, 650), goals,
       candidates: candidates.map(({ id, text, title }) => ({ id, ...(id.startsWith("h") ? { title } : {}), text })),
-      evidence: evidence.map(({ id, type, title, text }) => ({ id, type, title, text })) })
+      evidence: evidence.map(({ id, type, title, text }) => ({ id, type, title, text })), mastery })
   ].join("\n");
   const deadline = AbortSignal.timeout(60_000);
   const reply = await generate(prompt, schema, signal ? AbortSignal.any([signal, deadline]) : deadline, { disableExtraTools: true });

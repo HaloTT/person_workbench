@@ -1,0 +1,54 @@
+const marker = "<!-- READING_FEEDBACK -->";
+
+const styles = `  <style>
+    header:has(.reading-feedback-link) { justify-content:flex-start; gap:clamp(.55rem,4vw,1.25rem); }
+    header:has(.reading-feedback-link) .brand { margin-inline-end:auto; }
+    .reading-feedback-link { display:inline-block; padding:.4rem 0; white-space:nowrap; }
+    .reading-feedback { max-width:48rem; margin:2rem auto 0; padding:1.1rem 0 0; border-top:2px solid var(--ink); scroll-margin-top:5rem; overflow-wrap:anywhere; }
+    .reading-feedback p { margin:.45rem 0; }
+    .reading-feedback [data-feedback-status], .reading-feedback .feedback-meta { color:var(--muted); font-size:.91rem; }
+    .reading-feedback .feedback-reading { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:.4rem 1rem; margin:.5rem 0 1rem; padding-bottom:1rem; border-bottom:1px solid var(--line); }
+    .reading-feedback h3 { margin:0; font-size:1.06rem; }
+    .reading-feedback button { min-height:2.75rem; padding:.4rem .8rem; border-radius:.45rem; border:1px solid var(--line); background:#fff; color:var(--green); font-weight:650; }
+    .reading-feedback .feedback-primary { background:var(--green); color:#fff; border-color:var(--green); }
+    .reading-feedback button:disabled { opacity:.6; }
+    .reading-feedback .feedback-question { min-width:0; margin:.8rem 0 0; padding:.85rem; border:1px solid var(--line); border-radius:.65rem; background:#fff; }
+    .reading-feedback .feedback-question legend { max-width:100%; padding:0 .25rem; font-weight:700; }
+    .reading-feedback .feedback-options { display:grid; gap:.3rem; margin:.65rem 0; }
+    .reading-feedback .feedback-options label { display:flex; align-items:baseline; gap:.5rem; min-height:2.75rem; padding:.45rem .55rem; border:1px solid var(--line); border-radius:.4rem; cursor:pointer; }
+    .reading-feedback .feedback-options label:has(:checked) { background:var(--wash); border-color:var(--green); }
+    .reading-feedback input { flex:none; margin:0; accent-color:var(--green); }
+    .reading-feedback .feedback-result { padding:.65rem .8rem; border-inline-start:3px solid var(--green); background:var(--wash); }
+    .reading-feedback .feedback-result[data-correct="false"] { border-color:#975827; background:#fbf1e3; }
+    .reading-feedback .feedback-result blockquote { margin:.2rem 0 .65rem; }
+    .reading-feedback [data-feedback-error], .reading-feedback .feedback-error { color:#893a26; }
+    #transcript .transcript-line:focus { outline:2px solid var(--green); outline-offset:2px; background:var(--wash); }
+  </style>`;
+
+export function renderReadingFeedbackPanel(html, taskId) {
+  const endpoint = "/api/reading-feedback/" + encodeURIComponent(taskId);
+  const panel = `  <section class="reading-feedback" id="reading-feedback" aria-labelledby="reading-feedback-title" data-endpoint="${endpoint}">
+    <h2 id="reading-feedback-title">阅读反馈</h2>
+    <noscript><p>在支持脚本的浏览器中打开这篇笔记，即可提交阅读反馈。</p></noscript>
+    <p data-feedback-status role="status" hidden></p>
+    <p data-feedback-error role="alert" hidden></p>
+    <button type="button" data-feedback-reload hidden>重试加载</button>
+    <p data-feedback-sign-in hidden><a href="/">打开工作台登录</a>，登录后返回这篇笔记即可反馈。</p>
+    <div data-feedback-content hidden>
+      <div class="feedback-reading">
+        <p data-feedback-read-state></p>
+        <button type="button" data-feedback-read></button>
+      </div>
+      <h3>自测</h3>
+      <p data-feedback-quiz-state role="status" tabindex="-1"></p>
+      <button type="button" class="feedback-primary" data-feedback-prepare>生成自测题</button>
+      <div data-feedback-questions></div>
+    </div>
+  </section>
+  <script defer src="/reading-feedback.js"></script>`;
+  const document = html.replace("</head>", () => styles + "\n</head>").replace("</header>",
+    '<a class="reading-feedback-link" href="#reading-feedback">阅读反馈</a></header>');
+  return document.includes(marker)
+    ? document.replace(marker, () => panel)
+    : document.replace("</main>", () => panel + "\n</main>");
+}

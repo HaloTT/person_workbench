@@ -194,6 +194,18 @@ progress::-webkit-progress-value { background: var(--green); }
 .plan-detail { color:var(--muted); font-size:.9rem; }
 .saved-plan { margin-top:.35rem; }
 .goal-description { color: var(--muted); margin-top: .25rem; font-size: .88rem; overflow-wrap: anywhere; white-space: pre-line; }
+.goal-evidence { grid-column: 1 / -1; border-top: 1px solid var(--line); min-width: 0; }
+.goal-evidence summary { cursor: pointer; min-height: 44px; padding: .65rem .25rem; font-size: .9rem; }
+.goal-evidence > summary { color: var(--green); font-weight: 680; }
+.goal-evidence-status { padding: .45rem .25rem; font-size: .86rem; }
+.goal-evidence-topics, .goal-evidence-attempts { padding: 0; margin: 0; list-style: none; }
+.goal-evidence-topic { border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.goal-evidence-topics > :last-child .goal-evidence-topic { border-bottom: 0; }
+.goal-evidence-count { color: var(--muted); font-size: .78rem; font-variant-numeric: tabular-nums; }
+.goal-evidence-topic summary .goal-evidence-count { display: inline-block; margin-inline-start: .65rem; }
+.goal-evidence-attempt { border-inline-start: 2px solid var(--line); padding: .2rem .75rem; margin: .2rem 0 .75rem .3rem; }
+.goal-evidence-attempt .action-link { justify-content: flex-start; padding-inline: 0 .25rem; }
+.goal-evidence-attempt blockquote { margin: 0; font-size: .88rem; }
 @media (max-width: 46rem) {
   .entry-grid { grid-template-columns: 1fr; }
   .bar { min-height: 3.6rem; }

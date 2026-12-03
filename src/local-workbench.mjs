@@ -6,6 +6,7 @@ import { transcribeVideo } from "./submissions/transcription.mjs";
 import { createWorkbench } from "./submissions/workbench.mjs";
 import { createKnowledgeWiki } from "./knowledge/wiki.mjs";
 import { createPersonalizationContext } from "./knowledge/personalization.mjs";
+import { createReadingFeedbackService } from "./knowledge/reading-exercises.mjs";
 import { createGoalInterviewService } from "./knowledge/goal-interviews.mjs";
 import { generateGoalInterviewTurn } from "./knowledge/codex-goal-interview.mjs";
 import { recommendWithCodex } from "./video-notes/codex-personalization.mjs";
@@ -23,6 +24,7 @@ export function openLocalWorkbench(options = {}) {
   const workbench = createWorkbench({
     store, dataDirectory, personalizationContext: createPersonalizationContext({ goals: store.goals, wiki, store }),
     goalInterviews: createGoalInterviewService({ goals: store.goals, generateTurn: generateGoalInterviewTurn }),
+    readingFeedback: createReadingFeedbackService({ store }),
     recommend: recommendWithCodex,
     extractShareUrl, resolveSource: resolveDouyin, transcribe: transcribeVideo, ...options
   });

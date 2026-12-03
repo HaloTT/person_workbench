@@ -6,6 +6,7 @@ import { networkInterfaces } from "node:os";
 import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { renderReadingLibrary } from "./reading-library.mjs";
+import { renderReadingFeedbackPanel } from "./reading-feedback-panel.mjs";
 import { pluginForms, pluginNavigation } from "./plugin-workspaces.mjs";
 import { readPluginReadingPage } from "./plugin-reading.mjs";
 import { pluginReadingRoute } from "./reading-links.mjs";
@@ -22,7 +23,8 @@ const assets = new Map([
 ]);
 const uuid = "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}";
 const taskPath = new RegExp(`^/api/tasks/(${uuid})(?:/(retry|summarize))?$`, "i");
-const goalPath = new RegExp(`^/api/goals/(${uuid})(/interview)?$`, "i");
+const goalPath = new RegExp(`^/api/goals/(${uuid})(?:/(interview|evidence))?$`, "i");
+const feedbackPath = new RegExp(`^/api/reading-feedback/(${uuid})$`, "i");
 const readingPath = new RegExp(`^/(notes|transcripts)/(${uuid})/$`, "i");
 const mediaPath = /^\/uploads\/([0-9a-f]{64})$/;
 const resultPath = new RegExp(`^/results/(${uuid})/(video)?$`);
@@ -32,6 +34,7 @@ const remoteFrameRoute = /^\/plugin-frame\/([a-f0-9]{64})\/plugins\/([^/]+)\/pag
 const pluginShell = new URL("./web/plugin.html", import.meta.url);
 const signInPage = new URL("./web/sign-in.html", import.meta.url);
 const signInScript = new URL("./web/sign-in.js", import.meta.url);
+const feedbackScript = new URL("./web/reading-feedback.js", import.meta.url);
 const uploadControlPath = /^\/internal\/runtime\/uploads\/(drain|resume)$/u;
 
 function response(res, code, type, body) {
@@ -187,6 +190,10 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
     try {
       const url = new URL(req.url, "http://localhost");
       const head = req.method === "HEAD";
+      const canUseFeedback = workbench.readingFeedback && (!readingOnly || remoteWorkspace);
+      if (canUseFeedback && req.method === "GET" && url.pathname === "/reading-feedback.js") {
+        return response(res, 200, "text/javascript", await readFile(feedbackScript, "utf8"));
+      }
       const sharedPluginPage = pluginReadingRoute.exec(url.pathname);
       if (sharedPluginPage && (req.method === "GET" || head)) {
         const [, id] = sharedPluginPage;
@@ -215,7 +222,8 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
         if (!task.reading_path) throw error(404, "阅读页尚未生成。");
         const uploaded = task.source.platform === "upload";
         if (video) return await streamVideo(req, res, uploaded && workbench.getUpload(task.source.id));
-        return response(res, 200, "text/html", await readFile(task.reading_path, "utf8"));
+        const html = await readFile(task.reading_path, "utf8");
+        return response(res, 200, "text/html", canUseFeedback ? renderReadingFeedbackPanel(html, id) : html);
       }
       const pathname = url.pathname;
       const uploadControl = uploadControlPath.exec(pathname);
@@ -348,7 +356,11 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
         if (req.method === "POST") return json(res, { goal: await workbench.saveGoal(await jsonBody(req)) }, 201);
       }
       const goalMatch = goalPath.exec(pathname);
-      if (goalMatch?.[2] && ["GET", "POST"].includes(req.method)) {
+      const goalAction = goalMatch?.[2]?.toLowerCase();
+      if (goalAction === "evidence" && req.method === "GET" && workbench.readingFeedback) {
+        return json(res, { evidence: workbench.readingFeedback.forGoal(goalMatch[1].toLowerCase()) });
+      }
+      if (goalAction === "interview" && ["GET", "POST"].includes(req.method)) {
         const result = req.method === "GET" ? await workbench.getGoalInterview(goalMatch[1])
           : await workbench.advanceGoalInterview(goalMatch[1], await jsonBody(req));
         if (!result) throw error(404, "找不到这个目标。");
@@ -358,6 +370,18 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
         const goal = await workbench.saveGoal(await jsonBody(req), goalMatch[1]);
         if (!goal) throw error(404, "找不到这个目标。");
         return json(res, { goal });
+      }
+      const feedbackMatch = feedbackPath.exec(pathname);
+      if (feedbackMatch && workbench.readingFeedback) {
+        const id = feedbackMatch[1].toLowerCase();
+        if (req.method === "GET") return json(res, workbench.readingFeedback.get(id));
+        if (req.method === "POST") {
+          if (req.headers["content-type"]?.split(";", 1)[0] !== "application/json") {
+            throw error(415, "请在阅读页提交反馈。");
+          }
+          const state = workbench.readingFeedback.submit(id, await jsonBody(req));
+          return json(res, state, state.preparing ? 202 : 200);
+        }
       }
       if (req.method === "POST" && pathname === "/api/upload") {
         return await acceptWebUpload(req, res, {
@@ -390,7 +414,9 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
         }
         const result = await workbench.getVideoTask(id, undefined, { refreshPlayback: Boolean(remoteWorkspace) });
         if (!result.reading_path) throw error(404, "阅读页尚未生成。");
-        return response(res, 200, "text/html", await readFile(result.reading_path, "utf8"));
+        const html = await readFile(result.reading_path, "utf8");
+        return response(res, 200, "text/html",
+          workbench.readingFeedback ? renderReadingFeedbackPanel(html, result.task_id || id.toLowerCase()) : html);
       }
       const media = mediaPath.exec(pathname);
       if (media && (head || req.method === "GET")) return await streamVideo(req, res, workbench.getUpload(media[1]));

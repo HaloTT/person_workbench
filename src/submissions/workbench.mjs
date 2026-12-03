@@ -43,7 +43,7 @@ async function writeArtifact(path, content) {
 }
 
 export function createWorkbench({ store, dataDirectory, extractShareUrl, resolveSource, transcribe, summarize,
-  autoSummarizeUploads = false, personalizationContext, recommend, goalInterviews }) {
+  autoSummarizeUploads = false, personalizationContext, recommend, goalInterviews, readingFeedback }) {
   const activeJobs = new Map();
   const playbackSources = new Map();
   let closing = false;
@@ -301,5 +301,5 @@ export function createWorkbench({ store, dataDirectory, extractShareUrl, resolve
 
   return { submitVideo, submitUpload, getVideoTask, saveVideoNote, readArchivedNote, listTasks, listReadingNotes, retryTask, summarizeTask,
     getTranscript, getUpload, listGoals: store.goals.list, saveGoal: store.goals.save,
-    getGoalInterview: goalInterviews?.get, advanceGoalInterview: goalInterviews?.advance, close };
+    getGoalInterview: goalInterviews?.get, advanceGoalInterview: goalInterviews?.advance, readingFeedback, close };
 }

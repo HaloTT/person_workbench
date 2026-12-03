@@ -187,8 +187,85 @@ function element(tag, className, content) {
   return node;
 }
 
+function goalEvidenceTopics(evidence) {
+  const grouped = new Map();
+  for (const record of evidence) {
+    const records = grouped.get(record.topic) || [];
+    records.push(record);
+    grouped.set(record.topic, records);
+  }
+  const topics = element("ul", "goal-evidence-topics");
+  for (const [topic, records] of grouped) {
+    const item = element("li", "");
+    const detail = element("details", "goal-evidence-topic");
+    const summary = element("summary", "");
+    const correct = records.filter(record => record.correct).length;
+    summary.append(element("strong", "", topic),
+      element("span", "goal-evidence-count", `答对 ${correct} 次 · 待复习 ${records.length - correct} 次`));
+    const attempts = element("ul", "goal-evidence-attempts");
+    for (const record of records) {
+      const attempt = element("li", "goal-evidence-attempt");
+      const { start, end, quote } = record.evidence;
+      const date = new Date(record.answered_at);
+      const metadata = [
+        record.correct ? "答对" : "待复习",
+        `原片 ${start}–${end} 秒`,
+        date.toLocaleDateString("zh-CN")
+      ];
+      const source = localLink(`/notes/${encodeURIComponent(record.task_id)}/#reading-feedback`, record.note_title);
+      attempt.append(element("p", "goal-evidence-count", metadata.join(" · ")));
+      if (source) attempt.append(source);
+      attempt.append(element("blockquote", "", quote));
+      attempts.append(attempt);
+    }
+    detail.append(summary, attempts);
+    item.append(detail);
+    topics.append(item);
+  }
+  return topics;
+}
+
+function goalEvidencePanel(goalId, expanded) {
+  const panel = element("details", "goal-evidence");
+  panel.dataset.evidenceGoal = goalId;
+  const status = element("p", "goal-evidence-status");
+  status.setAttribute("role", "status");
+  const retry = element("button", "text-btn", "重试读取");
+  retry.type = "button";
+  retry.hidden = true;
+  const content = element("div", "");
+  panel.append(element("summary", "", "掌握证据"), status, retry, content);
+  let pending = false;
+  async function load() {
+    if (!panel.isConnected || !panel.open || pending) return;
+    pending = true;
+    retry.hidden = true;
+    message(status, "正在读取答题记录…");
+    try {
+      const result = await api("/api/goals/" + encodeURIComponent(goalId) + "/evidence");
+      const evidence = result?.evidence;
+      if (!Array.isArray(evidence)) throw new Error("无法读取工作台返回的答题记录。");
+      content.replaceChildren();
+      if (evidence.length) content.append(goalEvidenceTopics(evidence));
+      const summary = evidence.length === 100 ? "显示最近 100 条答题记录。" : "";
+      message(status, evidence.length ? summary : "还没有答题记录。在相关阅读笔记中完成自测后，这里会显示证据。");
+    } catch (error) {
+      message(status, error.message, true);
+      retry.hidden = false;
+    } finally {
+      pending = false;
+    }
+  }
+  panel.addEventListener("toggle", load);
+  retry.addEventListener("click", load);
+  panel.open = expanded;
+  return panel;
+}
+
 function renderGoals() {
-  $("goal-list").replaceChildren(...goals.map(goal => {
+  const list = $("goal-list");
+  const expanded = new Set([...list.querySelectorAll("details[data-evidence-goal][open]")].map(panel => panel.dataset.evidenceGoal));
+  list.replaceChildren(...goals.map(goal => {
     const row = element("li", "task");
     const details = element("div", "task-details");
     details.append(element("h3", "task-title", goal.title));
@@ -208,7 +285,7 @@ function renderGoals() {
       button.setAttribute("aria-label", label + "目标「" + goal.title + "」");
       actions.append(button);
     }
-    row.append(details, state, actions);
+    row.append(details, state, actions, goalEvidencePanel(goal.id, expanded.has(goal.id)));
     return row;
   }));
   message($("goals-notice"), goals.length ? "" : "还没有目标，可以先记下一个想持续关注的方向。");
