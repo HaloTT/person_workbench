@@ -72,7 +72,7 @@ function readingRequestUrl(req, readingLinks) {
   return url;
 }
 
-async function bytesBody(req, limit) {
+async function boundedBody(req, limit) {
   if (Number(req.headers["content-length"]) > limit) throw error(413, "提交的内容过长。");
   const chunks = [];
   let bytes = 0;
@@ -81,11 +81,11 @@ async function bytesBody(req, limit) {
     if (bytes > limit) throw error(413, "提交的内容过长。");
     chunks.push(chunk);
   }
-  return Buffer.concat(chunks, bytes);
+  return Buffer.concat(chunks);
 }
 
 async function textBody(req, limit) {
-  return (await bytesBody(req, limit)).toString("utf8");
+  return (await boundedBody(req, limit)).toString("utf8");
 }
 
 async function jsonBody(req) {
@@ -431,7 +431,7 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
         uploadingWechatAttachment = true;
         uploads.active++;
         try {
-          const bytes = await bytesBody(req, maxMediaBytes);
+          const bytes = await boundedBody(req, maxMediaBytes);
           return json(res, await wechatConversation.sendAttachment({ id, filename, source, bytes }), 202);
         } finally {
           uploads.active--;
