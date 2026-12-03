@@ -158,11 +158,12 @@ test("web uploads and existing ready transcripts produce text-only reading notes
     });
 
     await waitFor(existing.id, task => task.status === "complete");
-    const archived = await workbench.getVideoTask(existing.id);
-    await writeFile(archived.reading_path, '<video src="../../uploads/old"></video>');
+    const legacyExport = await workbench.exportReadingPage(await workbench.getVideoTask(existing.id));
+    await writeFile(legacyExport.reading_path, '<video src="../../uploads/old"></video>');
     const migrated = await (await fetch(base + `/notes/${existing.id}/`)).text();
     assert.match(migrated, /class="reading-only"/);
     assert.doesNotMatch(migrated, /<video\b/);
+    assert.match(await readFile(legacyExport.reading_path, "utf8"), /uploads\/old/);
 
     const response = await upload();
     assert.equal(response.status, 202);
@@ -179,6 +180,7 @@ test("web uploads and existing ready transcripts produce text-only reading notes
     assert.match(reading, /00:01–00:04/);
     assert.match(reading, /这里有一条原文/);
     assert.doesNotMatch(reading, /<video\b|\/uploads\//);
+    await assert.rejects(readFile(join(temporary.path, "notes", id, "index.html")), { code: "ENOENT" });
     assert.equal(transcriptions, 1);
     assert.deepEqual(attempts, [existing.source.id, finished.source.id, finished.source.id]);
   } finally {

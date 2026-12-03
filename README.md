@@ -48,7 +48,7 @@ pnpm wechat run
 
 抖音视频在微信预览未执行页面脚本时，每个精华时段都有独立的原生播放器。完整的跨段连播在可执行脚本的浏览器里使用。回放卡住时可试「重试播放」。录屏的 HTML 附件可直接阅读摘要、精华和带时间码的逐字稿。
 
-需要从手机打开阅读链接时，在 `.workbench/local.env` 配置 `WORKBENCH_WECHAT_PUBLIC_BASE_URL=https://notes.example.com` 和 `WORKBENCH_WECHAT_PUBLIC_PORT=8788`，把 HTTPS 隧道指向本机的专用阅读端口 `127.0.0.1:8788`。已配置时，抖音结果仅发送一条链接消息，格式为 `精简视频名解析#任务编号 URL`。「查结果」沿用原投递编号。录屏会收到 HTML 和同格式的链接。工作台同域短链的映射保存在本机，默认有效期为三天。旧链接沿用原有效期。打开抖音笔记时，工作台会重新取得播放地址。
+需要从手机打开阅读链接时，在 `.workbench/local.env` 配置 `WORKBENCH_WECHAT_PUBLIC_BASE_URL=https://notes.example.com` 和 `WORKBENCH_WECHAT_PUBLIC_PORT=8788`，把 HTTPS 隧道指向本机的专用阅读端口 `127.0.0.1:8788`。配置后，抖音和录屏的解析结果发一条阅读链接，格式为 `精简视频名解析#任务编号 URL`。「查结果」沿用原投递编号。工作台同域短链的映射保存在本机，默认有效期为三天。旧链接沿用原有效期。打开抖音笔记时，工作台会重新取得播放地址。没有配置 HTTPS 阅读入口时，微信发送独立 HTML 附件。
 
 设置 `WORKBENCH_WECHAT_VIDEO_SHORTLINK_PROVIDER=suol` 后，微信的视频解析结果优先发送缩连网的 HTTPS 短链。免费接口无需令牌。缩连网接收的是单篇笔记的工作台短链，并可能在连续 30 天无人访问后清除这条跳转。可以通过「查结果」再次获取。缩连网不可用时直接发工作台短链。插件阅读页和登录走工作台同域地址。
 
@@ -82,7 +82,7 @@ WORKBENCH_SENSEVOICE_DIR=C:/models/sensevoice
 WORKBENCH_VAD_MODEL=C:/models/silero_vad.onnx
 ```
 
-可选的 `WORKBENCH_BROWSER_PATH` 指定其他 Chromium 浏览器，`WORKBENCH_DATA_DIR` 改变本地存放位置。默认在 `.workbench/` 保存 SQLite 投递记录以及 JSON 和 HTML，抖音原片由来源平台提供。临时播放地址可能失效，阅读页仍可阅读摘要、时间码和文字稿，并打开原作链接。
+可选的 `WORKBENCH_BROWSER_PATH` 指定其他 Chromium 浏览器，`WORKBENCH_DATA_DIR` 改变本地存放位置。在线阅读页用 SQLite 存档及当前工作台样式生成，页顶提供「下载 HTML」。独立 HTML 可离线阅读，阅读反馈和自测在在线阅读页使用。抖音原片由来源平台提供，临时播放地址失效后仍可查看摘要、时间码和文字稿，并打开原作链接。
 
 ## 本地知识库
 
@@ -179,7 +179,7 @@ person_workbench/
 | 路径 | 用途 |
 | --- | --- |
 | `.workbench/workbench.sqlite` | 当前工作台的持久化数据，备份时优先保留。 |
-| `.workbench/notes/` | 每条任务导出的 JSON 和 HTML，可由数据库记录重新生成。 |
+| `.workbench/notes/` | 结构化笔记的 JSON 副本，以及本地 MCP 请求生成的独立 HTML。 |
 | `.workbench/uploads/` | 录播原片的本地存储，共用内容哈希去重。 |
 | `.workbench/reading-link-key` | 签发单条结果链接的凭据。 |
 | `.workbench/wechat/` | 微信绑定凭据和收件进度。 |

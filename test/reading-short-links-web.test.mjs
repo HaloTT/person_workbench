@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -31,7 +31,7 @@ test("short reading routes serve signed content directly and cannot reach privat
     const permanent = createReadingLinks({ ...options, permanent: true });
     const notePath = join(directory, "example.html");
     const source = { platform: "upload", id: "0".repeat(64) };
-    await writeFile(notePath, "<html><head></head><body><main><h1>录像笔记</h1></main></body></html>");
+    await writeFile(notePath, "<html><head></head><body><main><header></header><h1>录像笔记</h1></main></body></html>");
     const note = relative(canonical.urlFor(taskId));
     const plugin = relative(await publishPluginReadingPage({ dataDirectory: directory, readingLinks: canonical,
       id: "example", pluginId: "test-plugin", html: "<h1>插件阅读页</h1>" }));
@@ -47,9 +47,9 @@ test("short reading routes serve signed content directly and cannot reach privat
     const readingLinks = { ...permanent, resolveShort: code => records.get(code) ?? null };
     const workbench = {
       readingFeedback: {},
-      getVideoTask(id) {
+      renderReadingPage(id) {
         assert.equal(id, taskId);
-        return { task_id: id, source, reading_path: notePath };
+        return readFile(notePath, "utf8");
       },
       listReadingNotes: (_limit, offset) => offset === 0 ? [{ task_id: taskId, title: "录像笔记" }] : [],
     };
@@ -67,7 +67,15 @@ test("short reading routes serve signed content directly and cannot reach privat
     assert.equal(response.headers.get("location"), null);
     assert.equal(response.url, base + shortPath);
     assert.equal(response.headers.get("referrer-policy"), "no-referrer");
-    assert.match(await response.text(), /录像笔记[\s\S]*id="reading-feedback"/u);
+    const html = await response.text();
+    assert.match(html, /录像笔记[\s\S]*id="reading-feedback"/u);
+    const downloadHref = html.match(/href="([^"]+)" download>下载 HTML/)[1].replaceAll("&amp;", "&");
+    assert.equal(downloadHref, note + "&download=html");
+    const download = await request(downloadHref);
+    assert.equal(download.status, 200);
+    assert.match(download.headers.get("content-disposition"), /^attachment;.*\.html"/);
+    assert.doesNotMatch(await download.text(), /reading-feedback|下载 HTML/);
+    assert.equal((await request(downloadHref.replace(/signature=[^&]+/, "signature=wrong"))).status, 403);
     assert.equal((await request(note)).status, 200);
     assert.equal((await request("/api/reading-feedback/" + taskId)).status, 401);
 
@@ -89,6 +97,7 @@ test("short reading routes serve signed content directly and cannot reach privat
     }
 
     now += 4 * 24 * 60 * 60 * 1000;
+    assert.equal((await request(downloadHref)).status, 403);
     assert.equal((await request("/s/" + noteCode)).status, 403);
     records.delete(noteCode);
     assert.equal((await request("/s/" + noteCode)).status, 404);

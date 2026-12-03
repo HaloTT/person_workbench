@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { mkdtempDisposable, readFile } from "node:fs/promises";
+import { mkdtempDisposable } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { setTimeout as delay } from "node:timers/promises";
 import { test } from "node:test";
@@ -84,8 +84,9 @@ test("signed notes contain owner feedback controls without exposing or accepting
     const html = await publicPage.text();
     assert.match(html, /reading-feedback\.js/);
     assert.doesNotMatch(html, /<video\b|导出之前需要先保存剪辑项目|学习剪辑/);
-    const archived = await workbench.getVideoTask(task.id);
-    assert.doesNotMatch(await readFile(archived.reading_path, "utf8"), /reading-feedback\.js/);
+    const downloaded = await request(signed.pathname + signed.search + "&download=html");
+    assert.equal(downloaded.status, 200);
+    assert.doesNotMatch(await downloaded.text(), /reading-feedback\.js/);
     assert.equal((await request("/reading-feedback.js")).status, 200);
     assert.equal((await request(taskApi + signed.search)).status, 401);
     assert.equal((await post({ action: "read", read: true }, { Origin: origin })).status, 401);

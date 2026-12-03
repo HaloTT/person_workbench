@@ -123,8 +123,8 @@ test("local goal edits inform two video notes across instances without conflatin
     ["additional", additional.start, additional.end, first.task_id]
   ]);
   const html = await (await request(`/notes/${second.task_id}/`, "GET")).text();
-  const attachment = await buildResultAttachment(completed);
-  assert.equal(attachment.bytes.toString("utf8"), html);
+  const attachment = await buildResultAttachment(completed, receiver.workbench.renderReadingPage);
+  assert.match(attachment.bytes.toString("utf8"), /data-personal-start="8\.25"/);
   assert.match(html, /对你值得看/);
   assert.match(html, /资料库已有相关内容/);
   assert.match(html, /对已有资料有新补充/);

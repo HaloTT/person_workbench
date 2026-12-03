@@ -56,7 +56,7 @@
     let activeLine;
     let followedLine;
     const header = document.querySelector("header");
-    const hasOriginal = Boolean(header.querySelector("a[href]"));
+    const hasOriginal = Boolean(header.querySelector("a[data-original]"));
 
     function clock(seconds) {
       const value = Math.max(0, Math.floor(seconds));

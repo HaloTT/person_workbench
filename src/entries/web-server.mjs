@@ -14,7 +14,6 @@ import { renderTimedTranscript } from "./timed-transcript.mjs";
 import { receiveVideo } from "./video-upload.mjs";
 import { createWechatConversationViewer } from "./wechat/activity.mjs";
 import { loadWechatCapabilities, saveWechatCapabilities } from "./wechat/capabilities.mjs";
-import { applyReadingAppearance } from "../video-notes/render.mjs";
 
 const appearanceAssets = new Map([
   ["/appearance.css", [new URL("../appearance.css", import.meta.url), "text/css"]],
@@ -89,10 +88,25 @@ async function jsonBody(req) {
 }
 
 function webTask(task) {
-  const { task_id, status, source, label, error, reading_path, has_transcript } = task;
+  const { task_id, status, source, label, error, has_transcript } = task;
   return { task_id, status, source, label, error,
-    ...(reading_path ? { reading_url: `/notes/${task_id}/` } : {}),
+    ...(status === "complete" ? { reading_url: `/notes/${task_id}/` } : {}),
     ...(has_transcript ? { transcript_url: `/transcripts/${task_id}/` } : {}) };
+}
+
+async function sendReadingPage(res, workbench, id, url, { feedback, refreshPlayback }) {
+  const download = url.searchParams.get("download") === "html";
+  const html = await workbench.renderReadingPage(id, { online: !download, refreshPlayback });
+  if (!html) throw error(404, "阅读页尚未生成。");
+  if (download) {
+    res.setHeader("Content-Disposition", `attachment; filename="video-note-${id.slice(0, 8)}.html"`);
+    return response(res, 200, "text/html", html);
+  }
+  const parameters = new URLSearchParams(url.searchParams);
+  parameters.set("download", "html");
+  const href = url.pathname + "?" + parameters.toString().replaceAll("&", "&amp;");
+  const page = html.replace("</header>", () => `<a href="${href}" download>下载 HTML</a></header>`);
+  return response(res, 200, "text/html", feedback ? renderReadingFeedbackPanel(page, id) : page);
 }
 
 function byteRange(value, size) {
@@ -243,12 +257,12 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
       if (sharedResult && (req.method === "GET" || (head && sharedResult[2]))) {
         const [, id, video] = sharedResult;
         if (!readingLinks?.verify(id, url.searchParams)) throw error(403, "结果链接无效或已过期。请在微信里查询结果。");
-        const task = await workbench.getVideoTask(id, undefined, { refreshPlayback: !video });
-        if (!task.reading_path) throw error(404, "阅读页尚未生成。");
-        const uploaded = task.source.platform === "upload";
-        if (video) return await streamVideo(req, res, uploaded && workbench.getUpload(task.source.id));
-        const html = applyReadingAppearance(await readFile(task.reading_path, "utf8"));
-        return response(res, 200, "text/html", canUseFeedback ? renderReadingFeedbackPanel(html, id) : html);
+        if (video) {
+          const task = await workbench.getVideoTask(id);
+          if (task.status !== "complete") throw error(404, "阅读页尚未生成。");
+          return await streamVideo(req, res, task.source.platform === "upload" && workbench.getUpload(task.source.id));
+        }
+        return await sendReadingPage(res, workbench, id, url, { feedback: canUseFeedback, refreshPlayback: true });
       }
       const pathname = url.pathname;
       const uploadControl = uploadControlPath.exec(pathname);
@@ -453,11 +467,8 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
           if (!transcript) throw error(404, "时间稿尚未生成。");
           return response(res, 200, "text/html", renderTimedTranscript(transcript));
         }
-        const result = await workbench.getVideoTask(id, undefined, { refreshPlayback: Boolean(remoteWorkspace) });
-        if (!result.reading_path) throw error(404, "阅读页尚未生成。");
-        const html = applyReadingAppearance(await readFile(result.reading_path, "utf8"));
-        return response(res, 200, "text/html",
-          workbench.readingFeedback ? renderReadingFeedbackPanel(html, result.task_id || id.toLowerCase()) : html);
+        return await sendReadingPage(res, workbench, id.toLowerCase(), url,
+          { feedback: workbench.readingFeedback, refreshPlayback: Boolean(remoteWorkspace) });
       }
       const media = mediaPath.exec(pathname);
       if (media && (head || req.method === "GET")) return await streamVideo(req, res, workbench.getUpload(media[1]));

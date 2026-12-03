@@ -17,6 +17,9 @@ function tool(operation) {
 }
 
 export function createMcpServer(workbench) {
+  async function withLocalReadingPage(task) {
+    return workbench.exportReadingPage(await task);
+  }
   const server = new McpServer({ name: "person-workbench", version: "0.1.0" }, {
     instructions: "用户投递公开抖音分享文案时，先调用 submit_video。调用 get_video_task 查看进度，转录就绪后读完所有分页。根据原片时间稿写摘要、精炼稿和精华片段，并逐段清理全文，使用原始起止时间保存有内容的段落到 cleaned_transcript，再调用 save_video_note。阅读页路径来自工具结果。已完成的投递直接返回已有阅读页。"
   });
@@ -24,12 +27,12 @@ export function createMcpServer(workbench) {
   server.registerTool("submit_video", {
     description: "投递抖音分享文案或链接，返回任务 ID 和状态；同一原作共用已有结果。对失败的投递，用同一链接再次调用可重试。",
     inputSchema: { share_text: text(4096) }
-  }, tool(({ share_text }) => workbench.submitVideo(share_text)));
+  }, tool(({ share_text }) => withLocalReadingPage(workbench.submitVideo(share_text))));
 
   server.registerTool("get_video_task", {
     description: "查询任务。transcribing 表示正在本机转录，稍后再查；ready 时返回带原片时间码的文字，若 next_transcript_offset 有值，继续读取下一页。complete 时返回已有阅读页。",
     inputSchema: { task_id: taskId, transcript_offset: z.number().int().nonnegative().optional() }
-  }, tool(({ task_id, transcript_offset }) => workbench.getVideoTask(task_id, transcript_offset)));
+  }, tool(({ task_id, transcript_offset }) => withLocalReadingPage(workbench.getVideoTask(task_id, transcript_offset))));
 
   server.registerTool("save_video_note", {
     description: "把 Codex 根据原片时间稿整理的笔记存档，并生成本地 HTML。片段以原片秒数填写，按时间排序且互不重叠。每段要有独立的看点和依据。",
@@ -44,7 +47,7 @@ export function createMcpServer(workbench) {
         emphasis: z.array(text(64)).max(2).optional() })).min(1).optional()
         .describe("清理逐字稿。逐段保留原文中的事实、例子及顺序，调整标点、删除口癖和无关闲聊。仅有废话的整段可略过。保留段使用原始起止秒数。对少数关键段可用 emphasis 标记从本段文字逐字摘取的短词组，每条 2 至 32 字。")
     }
-  }, tool(({ task_id, ...note }) => workbench.saveVideoNote(task_id, note)));
+  }, tool(({ task_id, ...note }) => withLocalReadingPage(workbench.saveVideoNote(task_id, note))));
 
   return server;
 }

@@ -65,7 +65,7 @@ function actions(message, commands) {
 }
 
 export function createReceiver({ db, account, workbench, transport, dataDirectory, urlFor, shortenVideoUrl, remoteWorkspace,
-  readResult = buildResultAttachment, generate, runAssistant = runAssistantTask, searchWeb = searchWechatWeb }) {
+  readResult = task => buildResultAttachment(task, workbench.renderReadingPage), generate, runAssistant = runAssistantTask, searchWeb = searchWechatWeb }) {
   const { enqueue: queue, notify, rememberResultText } = createWechatOutbox(db);
   db.exec(`PRAGMA busy_timeout=3000; PRAGMA secure_delete=ON;
     CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -480,27 +480,19 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
     const deliveryId = row.note_id ? "html:" + row.id : row.state === "pending_image" ? "image:" + row.id : row.id;
     const clientId = createHash("sha256").update(JSON.stringify([account.bot, account.owner, deliveryId])).digest("hex").slice(0, 32);
     try {
-      let attachmentLink;
       let linkedResult = false;
       let detail = "";
       if (row.note_id) {
         record(ticket, "tool", "准备视频解析结果");
         const readingUrl = urlFor ? await urlFor(row.note_id) : undefined;
-        let task = await workbench.getVideoTask(row.note_id, undefined, { refreshPlayback: !readingUrl });
-        linkedResult = task.source?.platform === "douyin" && Boolean(readingUrl);
+        const task = await workbench.getVideoTask(row.note_id);
+        linkedResult = Boolean(readingUrl);
         if (linkedResult) {
           await transport.send(await resultText(row, task, readingUrl, ticket, signal), context, clientId, signal);
         } else {
-          if (readingUrl && task.source?.platform !== "upload") {
-            task = await workbench.getVideoTask(row.note_id, undefined, { refreshPlayback: true });
-          }
           const { bytes, filename } = await readResult(task);
           await transport.sendFile({ bytes, filename, context, clientId, signal });
           detail = `HTML 附件，${bytes.length} 字节。`;
-          if (readingUrl) {
-            attachmentLink = task.source?.platform === "upload" ? await resultText(row, task, readingUrl, ticket, signal) :
-              "在手机上打开网页，可点时间码和连播精华：\n" + readingUrl;
-          }
         }
       } else if (row.state === "pending_image") {
         await transport.sendImage({ bytes: row.image, context, clientId, signal });
@@ -518,7 +510,6 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
           linkedResult || row.id.startsWith("browser:") ? "微信已确认发送阅读链接" :
           row.note_id ? "微信已确认发送笔记附件" : finalReply ? "微信已确认发送回复" : receiptDeliveryLabel;
         record(ticket, "delivery", label, detail, { notify: finalReply });
-        if (attachmentLink) queue("browser:" + row.id, attachmentLink);
       });
     } catch (error) {
       if (signal?.aborted) throw error;

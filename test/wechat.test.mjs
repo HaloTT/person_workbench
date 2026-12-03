@@ -88,7 +88,6 @@ test("only bound owner's DM is queued, replays after reopen are idempotent, resu
   const html = Buffer.from("<!doctype html><title>课堂示例</title><p>测试摘要</p>");
   await writeFile(readingPath, html);
   let submissions = 0;
-  let playbackRefreshes = 0;
   let status = "ready";
   const workbench = {
     async submitVideo(url) {
@@ -96,8 +95,7 @@ test("only bound owner's DM is queued, replays after reopen are idempotent, resu
       submissions++;
       return { task_id: "task-1", status: "transcribing" };
     },
-    async getVideoTask(_id, _offset, options) {
-      if (options?.refreshPlayback) playbackRefreshes++;
+    async getVideoTask() {
       return { task_id: "task-1", status, reading_path: readingPath, source: { platform: "douyin", title: "课堂示例" } };
     },
     async summarizeTask() { status = "complete"; },
@@ -140,7 +138,6 @@ test("only bound owner's DM is queued, replays after reopen are idempotent, resu
   await drain(receiver.deliverOne);
   assert.equal(transport.messages.length, 1);
   assert.equal(transport.files.length, 2);
-  assert.equal(playbackRefreshes, 2);
   assert.deepEqual(transport.files[1].bytes, html);
   assert.equal(transport.files[1].context, "context-2");
   assert.notEqual(transport.files[0].clientId, transport.files[1].clientId);
@@ -232,7 +229,7 @@ test("a completed Douyin result sends a compact title and stable short link, and
   assert.deepEqual(transport.files, []);
 });
 
-test("file delivery retries with one client ID; a new query can request a signed attachment again", async t => {
+test("file delivery retries with one client ID and configured upload links replace attachments", async t => {
   const db = new DatabaseSync(":memory:");
   t.after(() => db.close());
   const transport = logger();
@@ -241,12 +238,13 @@ test("file delivery retries with one client ID; a new query can request a signed
     async submitUpload(source) { assert.equal(source.id, "课堂.MOV"); return { task_id: "n" }; },
     async getVideoTask() { return { task_id: "n", status: "complete", reading_path: "example.html", source: { platform: "upload", id: "fixture" } }; },
   };
+  let publicReading = false;
   const receiver = createReceiver({ db, account, transport, workbench, dataDirectory: await workspace(t),
     shortenVideoUrl: async target => {
       assert.equal(target, "https://reader.example/results/n");
       return "https://suol.cc/Video01";
     },
-    urlFor: id => "https://reader.example/results/" + id, readResult: async task => {
+    urlFor: id => publicReading ? "https://reader.example/results/" + id : undefined, readResult: async task => {
       assert.equal(task.reading_path, "example.html");
       return { bytes: Buffer.from("<title>样例笔记</title>"), filename: "样例笔记.html" };
     } });
@@ -275,9 +273,15 @@ test("file delivery retries with one client ID; a new query can request a signed
   assert.equal(transport.files.at(-1).filename, "样例笔记.html");
   assert.equal(transport.files.at(-1).context, "context-refresh");
   assert.notEqual(transport.files.at(-1).clientId, failedClientIds[0]);
+  assert.equal(transport.messages.length, 1);
+  publicReading = true;
+  receiver.accept({ msgs: [inbound("public", [textItem("查结果")])] });
+  await drain(receiver.processOne);
+  await drain(receiver.deliverOne);
+  assert.equal(transport.files.length, 1);
   assert.equal(transport.messages.length, 2);
   assert.equal(transport.messages.at(-1).text, "录播解析#1 https://suol.cc/Video01");
-  assert.equal(transport.messages.at(-1).context, "context-refresh");
+  assert.equal(transport.messages.at(-1).context, "context-public");
   assert.equal(db.prepare("SELECT payload FROM inbox WHERE ticket=1").get().payload, null);
 });
 

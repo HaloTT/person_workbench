@@ -189,12 +189,12 @@ function renderCleanedTranscript(rows, note) {
     + paragraphs.join("\n        ") + "\n      </details>";
 }
 
-export function applyReadingAppearance(html) {
+export function applyReadingAppearance(html, { online = false } = {}) {
   const readingOnly = /^\s*<!doctype html>\s*<html lang="zh-CN" class="reading-only">/i.test(html);
-  return addAppearance(html, { css: readingCss, interactive: !readingOnly });
+  return addAppearance(html, { css: readingCss, interactive: online || !readingOnly });
 }
 
-export async function renderVideoNote(note, { output, video, poster, embeddedVideo }) {
+export async function renderVideoNote(note, { output, video, poster, embeddedVideo, online = false }) {
   validateVideoNote(note);
   const readingOnly = note.source.platform === "upload" && !video && !embeddedVideo;
   const [template, player] = await Promise.all([
@@ -210,7 +210,7 @@ export async function renderVideoNote(note, { output, video, poster, embeddedVid
     TITLE: escapeHtml(note.title),
     DESCRIPTION: escapeHtml(note.summary),
     SOURCE_LINK: note.source.url
-      ? `<a href="${escapeHtml(new URL(note.source.url).href)}">${label}</a>`
+      ? `<a data-original href="${escapeHtml(new URL(note.source.url).href)}">${label}</a>`
       : "",
     META: escapeHtml([note.source.author, note.published_at].filter(Boolean).join(" · ")),
     SUMMARY: escapeHtml(note.summary),
@@ -243,7 +243,7 @@ export async function renderVideoNote(note, { output, video, poster, embeddedVid
     if (!Object.hasOwn(substitutions, name)) throw new Error("未知模板字段 " + name);
     return substitutions[name];
   });
-  return applyReadingAppearance(html);
+  return applyReadingAppearance(html, { online });
 }
 
 function inlineVideoAttribute({ type, bytes }) {

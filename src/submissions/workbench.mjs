@@ -1,21 +1,11 @@
 import { randomUUID } from "node:crypto";
-import { access, mkdir, open, rename, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { renderVideoNote, validatePersonalPoints, validateVideoNote } from "../video-notes/render.mjs";
 
 const transcriptPageSize = 60;
-
-async function hasUploadReadingLayout(path) {
-  const file = await open(path);
-  try {
-    const { buffer, bytesRead } = await file.read({ buffer: Buffer.alloc(256) });
-    return buffer.toString("utf8", 0, bytesRead).includes('<html lang="zh-CN" class="reading-only">');
-  } finally {
-    await file.close();
-  }
-}
 
 function failure(stage, error) {
   const message = error instanceof Error ? error.message : String(error);
@@ -49,34 +39,48 @@ export function createWorkbench({ store, dataDirectory, extractShareUrl, resolve
   let closing = false;
   let uploadSummaryTimer;
 
-  async function materialize(task, refreshPlayback) {
-    const directory = join(dataDirectory, "notes", task.id);
+  function noteDirectory(task) { return join(dataDirectory, "notes", task.id); }
+
+  async function saveNoteJson(task) {
+    const directory = noteDirectory(task);
     const notePath = join(directory, "note.json");
-    const pagePath = join(directory, "index.html");
+    try {
+      await access(notePath);
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+      await mkdir(directory, { recursive: true });
+      await writeArtifact(notePath, JSON.stringify(task.note, null, 2) + "\n");
+    }
+    return notePath;
+  }
+
+  async function renderReadingPage(taskId, { online = false, refreshPlayback = false } = {}) {
+    const task = store.findById(taskId);
+    if (task?.status !== "complete" || !task.note) return null;
     let freshVideo = playbackSources.get(task.id);
-    const uploaded = task.source.platform === "upload";
-    const validPage = uploaded ? hasUploadReadingLayout(pagePath) : access(pagePath).then(() => true);
-    const filesExist = await Promise.all([access(notePath), validPage]).then(([, valid]) => valid, () => false);
-    const refreshRemote = Boolean(refreshPlayback && !uploaded && task.source.url);
-    if (!uploaded && (refreshRemote || (!filesExist && !freshVideo))) {
+    playbackSources.delete(task.id);
+    if (task.source.platform !== "upload" && task.source.url && (refreshPlayback || !freshVideo)) {
       const playback = await resolveSource(task.source.url, { playbackOnly: true }).catch(() => null);
       freshVideo = playback?.id === task.source.id && playback.platform === task.source.platform
         ? playback.mediaUrl : undefined;
     }
-    if (freshVideo || !filesExist || refreshRemote) {
-      const html = await renderVideoNote(task.note, { output: pagePath, video: freshVideo });
-      await mkdir(directory, { recursive: true });
-      await writeArtifact(notePath, JSON.stringify(task.note, null, 2) + "\n");
-      await writeArtifact(pagePath, html);
-      if (freshVideo === playbackSources.get(task.id)) playbackSources.delete(task.id);
-    }
-    return { note_id: task.id, note_path: notePath, reading_path: pagePath, reading_url: pathToFileURL(pagePath).href };
+    return renderVideoNote(task.note, { output: join(noteDirectory(task), "index.html"), video: freshVideo, online });
   }
 
-  async function taskView(task, transcriptOffset, refreshPlayback) {
+  async function exportReadingPage(result, { refreshPlayback = false } = {}) {
+    if (result.status !== "complete") return result;
+    const directory = join(dataDirectory, "notes", result.task_id);
+    const pagePath = join(directory, "index.html");
+    const html = await renderReadingPage(result.task_id, { refreshPlayback });
+    await mkdir(directory, { recursive: true });
+    await writeArtifact(pagePath, html);
+    return { ...result, reading_path: pagePath, reading_url: pathToFileURL(pagePath).href };
+  }
+
+  async function taskView(task, transcriptOffset) {
     const result = { task_id: task.id, status: task.status, source: task.source, label: task.label,
       error: task.error, has_transcript: task.hasTranscript ?? Boolean(task.transcript?.length) };
-    if (task.status === "complete") return { ...result, ...await materialize(task, refreshPlayback) };
+    if (task.status === "complete") return { ...result, note_id: task.id, note_path: await saveNoteJson(task) };
     if (task.status !== "ready" || transcriptOffset === undefined) return result;
     const transcript = task.transcript.slice(transcriptOffset, transcriptOffset + transcriptPageSize);
     const next = transcriptOffset + transcript.length;
@@ -157,10 +161,10 @@ export function createWorkbench({ store, dataDirectory, extractShareUrl, resolve
     return taskView(store.findById(task.id));
   }
 
-  async function getVideoTask(taskId, transcriptOffset = 0, { refreshPlayback = false } = {}) {
+  async function getVideoTask(taskId, transcriptOffset = 0) {
     const task = store.findById(taskId);
     if (!task) throw new Error("找不到这条投递，请检查任务 ID。");
-    return taskView(task, transcriptOffset, refreshPlayback);
+    return taskView(task, transcriptOffset);
   }
 
   async function saveVideoNote(taskId, content, token) {
@@ -299,7 +303,8 @@ export function createWorkbench({ store, dataDirectory, extractShareUrl, resolve
 
   if (autoSummarizeUploads && summarize) void processUploadNotes();
 
-  return { submitVideo, submitUpload, getVideoTask, saveVideoNote, readArchivedNote, listTasks, listReadingNotes, retryTask, summarizeTask,
+  return { submitVideo, submitUpload, getVideoTask, saveVideoNote, renderReadingPage, exportReadingPage,
+    readArchivedNote, listTasks, listReadingNotes, retryTask, summarizeTask,
     getTranscript, getUpload, listGoals: store.goals.list, saveGoal: store.goals.save,
     getGoalInterview: goalInterviews?.get, advanceGoalInterview: goalInterviews?.advance, readingFeedback, close };
 }

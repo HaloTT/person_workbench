@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { get } from "node:http";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -64,7 +64,7 @@ test("a WeChat attachment contains the same text-only upload note", async () => 
     ] };
     const html = await renderVideoNote(note, { output: readingPath });
     await writeFile(readingPath, html);
-    const standalone = await buildResultAttachment({ task_id: taskId, source, reading_path: readingPath });
+    const standalone = await buildResultAttachment({ task_id: taskId }, async () => html);
     assert.match(standalone.filename, /\.html$/);
     assert.equal(standalone.bytes.toString(), html);
     assert.match(html, /class="reading-only"/);
@@ -94,11 +94,12 @@ test("a signed result opens the upload note without a player or workbench sessio
     await writeFile(uploadPath, "video-content");
     const refreshes = [];
     const workbench = {
-      getVideoTask: async (id, _offset, options) => {
+      renderReadingPage: async (id, options) => {
         assert.equal(id, taskId);
-        refreshes.push(options?.refreshPlayback);
-        return { task_id: id, source, status: "complete", reading_path: readingPath };
+        refreshes.push(options.refreshPlayback);
+        return readFile(readingPath, "utf8");
       },
+      getVideoTask: async id => ({ task_id: id, source, status: "complete" }),
       getUpload: (id) => {
         assert.equal(id, source.id);
         return { path: uploadPath, type: "video/mp4" };
@@ -125,7 +126,7 @@ test("a signed result opens the upload note without a player or workbench sessio
     assert.equal((await fetch(origin + `/uploads/${source.id}` + url.search, { headers: proxyHeaders })).status, 403);
     now += 4 * 24 * 60 * 60 * 1000;
     assert.equal((await fetch(origin + url.pathname + url.search)).status, 403);
-    assert.deepEqual(refreshes, [true, false]);
+    assert.deepEqual(refreshes, [true]);
   } finally {
     if (server?.listening) await new Promise((resolve) => server.close(resolve));
     await rm(directory, { recursive: true, force: true });
@@ -155,7 +156,8 @@ test("the public listener exposes a signed library and permanent per-note links 
         ? Array.from({ length: 51 }, () => ({ task_id: taskId, title: "<script>片段</script>" }))
         : [{ task_id: otherId, title: "第二页" }];
     },
-    getVideoTask: async id => ({ task_id: id, source, reading_path: readingPath }),
+    renderReadingPage: () => readFile(readingPath, "utf8"),
+    getVideoTask: async id => ({ task_id: id, source, status: "complete" }),
     getUpload: () => ({ path: rangePath, type: "video/mp4" })
   };
   const server = createWebServer({ workbench, dataDirectory: directory, readingLinks, readingOnly: true });
