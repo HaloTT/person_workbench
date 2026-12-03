@@ -292,7 +292,8 @@ progress::-webkit-progress-value { background: var(--green); }
 .rail-toggle { display: none; padding: .45rem .75rem; border: 1px solid var(--line); border-radius: 7px; background: #fff; color: var(--green); }
 .plugin-shell { display: flex; flex-direction: column; height: 100vh; height: 100dvh; overflow: hidden; }
 .plugin-shell > .masthead { flex: none; }
-.plugin-shell .workspace-shell { width: 100%; min-height: 0; flex: 1; }
+.plugin-shell .bar { max-width: none; }
+.plugin-shell .workspace-shell { width: 100%; max-width: none; min-height: 0; flex: 1; }
 .plugin-shell .workspace-rail { overflow-y: auto; }
 .plugin-shell .workspace-rail nav { position: static; }
 .plugin-shell #top { display: none; }
