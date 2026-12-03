@@ -3,6 +3,7 @@ import { mkdtemp, readFile, rm, rmdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
+import { doubaoSettings, generateWithDoubao } from "./doubao-generation.mjs";
 import { exactPhrases } from "./transcript-emphasis.mjs";
 
 const text = { type: "string" };
@@ -47,14 +48,18 @@ export function restrictedCodexEnvironment() {
   return Object.fromEntries(Object.entries(process.env).filter(([key]) => allowed.test(key)));
 }
 
-export async function runCodex(prompt, outputSchema, signal, { disableExtraTools = false, environment, onWebSearch } = {}) {
+class CodexGenerationError extends Error {}
+export class DoubaoFallbackError extends Error {}
+
+export async function runCodex(prompt, outputSchema, signal, { disableExtraTools = false, environment, onWebSearch,
+  timeoutMs = 5 * 60_000 } = {}) {
   signal?.throwIfAborted();
   const directory = await mkdtemp(join(tmpdir(), "workbench-summary-"));
   const schema = join(directory, "schema.json");
   const output = join(directory, "note.json");
   try {
     await writeFile(schema, JSON.stringify(outputSchema), "utf8");
-    const deadline = AbortSignal.timeout(5 * 60_000);
+    const deadline = AbortSignal.timeout(timeoutMs);
     const runSignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
     runSignal.throwIfAborted();
     const args = [
@@ -65,8 +70,10 @@ export async function runCodex(prompt, outputSchema, signal, { disableExtraTools
       "-c", "mcp_servers={}", "-c", onWebSearch ? 'web_search="live"' : 'web_search="disabled"', "--sandbox", "read-only",
       ...(onWebSearch ? ["--json"] : []), "--output-schema", schema, "-o", output, "-"
     ];
+    const env = Object.fromEntries(Object.entries(environment ?? process.env)
+      .filter(([name]) => name.toUpperCase() !== "ARK_API_KEY"));
     const child = spawn(process.env.WORKBENCH_CODEX || "codex", args, {
-      cwd: directory, env: environment, stdio: ["pipe", onWebSearch ? "pipe" : "ignore", "ignore"], windowsHide: true, signal: runSignal
+      cwd: directory, env, stdio: ["pipe", onWebSearch ? "pipe" : "ignore", "ignore"], windowsHide: true, signal: runSignal
     });
     let failure;
     child.on("error", (error) => { failure = error; });
@@ -80,11 +87,16 @@ export async function runCodex(prompt, outputSchema, signal, { disableExtraTools
     child.stdin.on("error", () => {});
     child.stdin.end(prompt, "utf8");
     const code = await new Promise((resolve) => child.once("close", resolve));
-    if (deadline.aborted) throw new Error("Codex 生成笔记超时，可以重试。");
     signal?.throwIfAborted();
-    if (failure?.code === "ENOENT") throw new Error("找不到 Codex CLI，请检查 WORKBENCH_CODEX 或本机 PATH。");
-    if (code !== 0 || failure) throw new Error("Codex 生成笔记失败，请检查本机 Codex 登录和网络后重试。");
-    return JSON.parse(await readFile(output, "utf8"));
+    if (deadline.aborted) throw new CodexGenerationError("Codex 生成笔记超时，可以重试。");
+    if (failure?.code === "ENOENT") throw new CodexGenerationError("找不到 Codex CLI，请检查 WORKBENCH_CODEX 或本机 PATH。");
+    if (code !== 0 || failure) throw new CodexGenerationError("Codex 生成笔记失败，请检查本机 Codex 登录和网络后重试。");
+    try {
+      return JSON.parse(await readFile(output, "utf8"));
+    } catch (error) {
+      if (error.code !== "ENOENT" && !(error instanceof SyntaxError)) throw error;
+      throw new CodexGenerationError("Codex 未返回可读取的结果。");
+    }
   } finally {
     await Promise.all([rm(schema, { force: true }), rm(output, { force: true })]);
     // Codex may create local diagnostic files in its working directory.
@@ -92,7 +104,25 @@ export async function runCodex(prompt, outputSchema, signal, { disableExtraTools
   }
 }
 
-export async function summarizeWithCodex({ source, transcript }, { signal, generate = runCodex } = {}) {
+export async function generateTextWithFallback(prompt, schema, signal, { onFallback, fallbackSchema = schema, ...options } = {}) {
+  try {
+    return await runCodex(prompt, schema, signal, options);
+  } catch (error) {
+    signal?.throwIfAborted();
+    const settings = doubaoSettings();
+    if (!(error instanceof CodexGenerationError) || !settings || options.onWebSearch) throw error;
+    const deadline = AbortSignal.timeout(Math.min(options.timeoutMs ?? 120_000, 120_000));
+    onFallback?.();
+    try {
+      return await generateWithDoubao(prompt, fallbackSchema, settings, signal ? AbortSignal.any([signal, deadline]) : deadline);
+    } catch {
+      signal?.throwIfAborted();
+      throw new DoubaoFallbackError(deadline.aborted ? "Codex 未能完成，备用豆包也已超时。" : "Codex 和备用豆包均未能完成，请稍后重试。");
+    }
+  }
+}
+
+export async function summarizeWithCodex({ source, transcript }, { signal, generate = generateTextWithFallback } = {}) {
   if (!Array.isArray(transcript) || !transcript.length) throw new Error("没有可整理的原始时间稿。");
   const cleaned = [];
   let overviews = [];
@@ -121,7 +151,7 @@ export async function summarizeWithCodex({ source, transcript }, { signal, gener
       !Number.isInteger(first_row) || !Number.isInteger(last_row) || first_row < rows[0].row ||
       first_row > last_row || last_row > rows.at(-1).row ||
       !kept.some((edit) => edit.row >= first_row && edit.row <= last_row))) {
-      throw new Error("Codex 返回的精华片段未对应原始行号，请重试。");
+      throw new Error("模型返回的精华片段未对应原始行号，请重试。");
     }
     const suggestions = Array.isArray(emphasis) ? emphasis.slice(0, 8) : [];
     for (const edit of kept) {

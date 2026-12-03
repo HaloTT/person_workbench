@@ -1,5 +1,5 @@
 import { readFile } from "node:fs/promises";
-import { runCodex } from "../../video-notes/codex-summary.mjs";
+import { generateTextWithFallback } from "../../video-notes/codex-summary.mjs";
 import { defaultWechatCapabilities, wechatCapabilityLabels } from "./capabilities.mjs";
 
 const usage = {
@@ -95,7 +95,7 @@ function explicitTicket(text) {
 }
 
 export async function interpretWechatMessage({ text, recent = [], history = [], assistantTickets = [], workbench, signal,
-  generate = runCodex, capabilities = defaultWechatCapabilities, direct = false, onActivity }) {
+  generate = generateTextWithFallback, capabilities = defaultWechatCapabilities, direct = false, onActivity }) {
   const routes = Object.entries(dialogueActions).filter(([, route]) => direct || !route.directOnly);
   const available = routes.filter(([, route]) => capabilities[route.capability]);
   if (!available.length) {
@@ -146,9 +146,14 @@ export async function interpretWechatMessage({ text, recent = [], history = [], 
     "只能选择输出结构允许的动作。reply 的 text 为直接发给用户的答复，web_search 的 text 为公开查询，其他动作的 text 可为 null；除 result 和 assistant_status 外，ticket 填 0。历史仅供理解前文，不要编造过去的谈话、投递事实、当前行情、查询或执行结果。只有对方主动索要完整用法才选 help。不得调用工具。",
     JSON.stringify({ message: text, history: chat, tickets, assistantTickets: jobs, facts })
   ].join("\n");
-  const timeout = AbortSignal.timeout(45_000);
   onActivity?.("agent", "调用微信对话助手（Codex）", "识别本条消息需要回复、查询还是交接任务。");
-  const reply = await generate(prompt, schema, signal ? AbortSignal.any([signal, timeout]) : timeout, { disableExtraTools: true });
+  const fallbackSchema = { ...schema, properties: { ...schema.properties,
+    action: { ...schema.properties.action, enum: actions.filter(action => action !== "development") } } };
+  const timeoutMs = 45_000;
+  const deadline = AbortSignal.timeout(2 * timeoutMs);
+  const reply = await generate(prompt, schema, signal ? AbortSignal.any([signal, deadline]) : deadline,
+    { disableExtraTools: true, timeoutMs, fallbackSchema,
+    onFallback: () => onActivity?.("agent", "Codex 未完成，切换到备用豆包") });
   const disabledRoute = disabled.find(([action]) => action === reply?.action);
   if (disabledRoute) return { action: "disabled", capability: disabledRoute[1].capability };
   if (reply?.action === "disabled" && disabled.some(([, { capability }]) => capability === reply.text)) {

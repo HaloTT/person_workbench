@@ -605,7 +605,7 @@ function renderTask(task) {
   }
   if (canSummarize || task.status === "failed") {
     const button = element("button", "text-btn",
-      canSummarize ? (summaryFailure ? "用 Codex 重新生成笔记" : "用 Codex 生成笔记") : "重试");
+      canSummarize ? (summaryFailure ? "重新生成笔记" : "生成笔记") : "重试");
     button.type = "button";
     button.dataset.task = task.task_id;
     button.dataset.action = canSummarize ? "summarize" : "retry";
@@ -613,7 +613,7 @@ function renderTask(task) {
     actions.append(button);
     if (canSummarize) {
       const privacy = element("span", "privacy-note", task.source?.platform === "upload"
-        ? "仅发送时间稿给 Codex，视频保留在电脑上。" : "仅发送时间稿给 Codex。");
+        ? "模型会整理时间稿，视频保留在电脑上。" : "模型会整理时间稿。");
       privacy.id = "summary-notice-" + task.task_id;
       button.setAttribute("aria-describedby", privacy.id);
       actions.append(privacy);

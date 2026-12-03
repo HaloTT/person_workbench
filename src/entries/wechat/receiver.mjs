@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as sleep } from "node:timers/promises";
 import { extractShareUrl } from "../../submissions/douyin.mjs";
+import { DoubaoFallbackError } from "../../video-notes/codex-summary.mjs";
 import { startConfiguredPlugins } from "../local-plugins.mjs";
 import { asksForInstructions, disabledCapabilityMessage, instructions, interpretWechatMessage } from "./conversation.mjs";
 import { createIlink } from "./ilink.mjs";
@@ -339,7 +340,8 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
         catch (error) {
           if (signal?.aborted) throw error;
           const detail = asksForInstructions(text) ? "\n" + instructions(capabilities) : "，你方便时可以再发一次。";
-          finish(row, "刚才没能接通本机 Codex" + detail, null, false);
+          const failure = error instanceof DoubaoFallbackError ? "刚才 Codex 和备用豆包都未能完成" : "刚才没能接通本机 Codex";
+          finish(row, failure + detail, null, false);
           return true;
         }
         const reference = reply.ticket ? `对应${reply.action === "assistant_status" ? "助手任务" : "投递"} #${reply.ticket}` : "";
