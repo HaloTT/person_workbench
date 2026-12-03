@@ -1,3 +1,5 @@
+import { addAppearance } from "../appearance.mjs";
+
 const entities = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
 const escape = (value) => String(value).replace(/[&<>"']/g, (character) => entities[character]);
 
@@ -16,13 +18,38 @@ export function renderTimedTranscript({ source, transcript }) {
     const time = `${clock(start)}–${clock(end)}`;
     return `<li>${upload ? `<button type="button" data-time="${start}">${time}</button>` : `<time>${time}</time>`}<p>${escape(text)}</p></li>`;
   }).join("");
-  return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title} · 时间稿</title><style>
-  :root{color-scheme:light dark;font-family:system-ui,sans-serif;background:Canvas;color:CanvasText}body{margin:0}main{max-width:54rem;margin:auto;padding:clamp(1rem,4vw,3rem)}a{color:#32877b}h1{font-size:clamp(1.6rem,5vw,2.5rem);margin:.9rem 0}.video{position:sticky;top:0;background:Canvas;padding:.3rem 0 .8rem}video{display:block;width:100%;max-height:42vh;background:#12171d;border-radius:12px}ol{list-style:none;padding:0}li{display:flex;align-items:baseline;gap:1rem;border-block-start:1px solid #78898144;padding:.65rem 0}p{margin:.35rem 0;line-height:1.7}button,time{white-space:nowrap;font:inherit;font-variant-numeric:tabular-nums;color:#32877b}button{cursor:pointer;border:1px solid #32877b88;border-radius:8px;background:transparent;padding:.55rem}.back{font-weight:650}@media(max-width:480px){li{display:block}}
-  </style></head><body><main><a class="back" href="/">个人工作台</a><h1>${title}</h1><div class="video">${media}</div><h2>原片时间稿</h2><ol>${rows}</ol></main><script>
+  const document = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title} · 时间稿</title><style>
+  :root { font-family: system-ui, "Microsoft YaHei UI", sans-serif; }
+  body { margin: 0; color: var(--wb-text); }
+  main { box-sizing: border-box; max-width: 58rem; margin: auto; padding: clamp(1rem, 4vw, 3rem); }
+  a, button, time { color: var(--wb-accent); }
+  a:focus-visible, button:focus-visible { outline: 2px solid var(--wb-accent); outline-offset: 2px; }
+  header { display: flex; justify-content: space-between; align-items: center; gap: .75rem; padding: .6rem .85rem; }
+  h1 { font-size: clamp(1.6rem, 5vw, 2.5rem); line-height: 1.2; margin: 1.25rem 0 1rem; overflow-wrap: anywhere; }
+  h2 { margin-top: 1.35rem; }
+  header, .video, ol {
+    border: 1px solid var(--wb-glass-rim);
+    border-radius: .85rem;
+    background: var(--wb-glass);
+    backdrop-filter: var(--wb-glass-filter);
+  }
+  .video { position: sticky; z-index: 1; top: .35rem; padding: .5rem; }
+  .video > a { display: inline-block; padding: .3rem; }
+  video { display: block; width: 100%; max-height: 42vh; background: #100d13; border-radius: .55rem; }
+  ol { list-style: none; padding: .2rem clamp(.75rem, 2vw, 1.25rem); }
+  li { display: flex; align-items: baseline; gap: 1rem; padding: .65rem 0; }
+  li + li { border-block-start: 1px solid var(--wb-border); }
+  p { margin: .35rem 0; line-height: 1.7; overflow-wrap: anywhere; }
+  button, time { white-space: nowrap; font: inherit; font-variant-numeric: tabular-nums; }
+  button { cursor: pointer; border: 1px solid var(--wb-border); border-radius: .5rem; background: var(--wb-glass-overlay); padding: .55rem; }
+  .back { font-weight: 650; }
+  @media (max-width: 480px) { li { display: block; } }
+  </style></head><body><main><header><a class="back" href="/">个人工作台</a></header><h1>${title}</h1><div class="video">${media}</div><h2>原片时间稿</h2><ol>${rows}</ol></main><script>
   document.querySelector('ol').addEventListener('click', (event) => {
     const button = event.target.closest('button[data-time]');
     const video = document.querySelector('video');
     if (button && video) { video.currentTime = Number(button.dataset.time); video.play().catch(() => {}); }
   });
   </script></body></html>`;
+  return addAppearance(document);
 }

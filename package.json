@@ -9,7 +9,6 @@
     "wechat": "node scripts/workbench-wechat.mjs",
     "knowledge": "node scripts/workbench-knowledge.mjs",
     "web": "node scripts/workbench-web.mjs",
-    "preview:ui": "node scripts/preview-workbench-ui.mjs",
     "test": "node --test"
   },
   "dependencies": {

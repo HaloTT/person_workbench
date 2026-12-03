@@ -6,6 +6,11 @@ const statuses = {
   summarizing: "正在生成笔记", complete: "已完成", failed: "处理失败"
 };
 const pendingActions = new Set();
+const taskQueues = { "pending-tasks": "pending", "running-tasks": "running", tasks: "history" };
+const shanghai = "Asia/Shanghai";
+const homeDay = new Intl.DateTimeFormat("zh-CN", { timeZone: shanghai, year: "numeric", month: "long", day: "numeric" });
+const homeDate = new Intl.DateTimeFormat("zh-CN", { timeZone: shanghai, month: "long", day: "numeric", weekday: "long" });
+const homeTime = new Intl.DateTimeFormat("zh-CN", { timeZone: shanghai, hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 let uploading = false;
 let postingLink = false;
 let tasks = [];
@@ -17,6 +22,10 @@ let goalsLoaded = false;
 let editingGoal = null;
 let savingGoal = false;
 let goalsSequence = 0;
+let chartMode = "statuses";
+let wechatActivity;
+let wechatActivityUnavailable = false;
+const recentActions = [];
 let interviewGoal = null;
 let interview = null;
 let interviewBusy = false;
@@ -111,6 +120,10 @@ async function choose(files) {
   message($("upload-message"), "");
   try {
     await upload(file);
+    rememberActivity("已接收本地视频", file.name);
+    $("transfer-bar").value = 100;
+    $("transfer-percent").textContent = "100%";
+    $("transfer-bytes").textContent = size(file.size) + " / " + size(file.size);
     $("transfer-speed").textContent = "已上传";
     message($("upload-message"), "视频已接收，将自动转录并生成阅读笔记。可在最近任务中查看进度。");
     await refreshTasks();
@@ -169,6 +182,7 @@ $("link-form").addEventListener("submit", async (event) => {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ share_text: shareText })
     });
+    rememberActivity("已接收抖音链接", "网页投递");
     if ($("share-text").value.trim() === shareText) $("share-text").value = "";
     message($("link-message"), "链接已接收，可在最近任务中查看。");
     await refreshTasks();
@@ -185,6 +199,107 @@ function element(tag, className, content) {
   node.className = className;
   if (content !== undefined) node.textContent = content;
   return node;
+}
+
+function setupSubmissionPanel() {
+  const panel = $("submission-panel");
+  const opener = $("open-submission");
+  const search = $("submission-search");
+  const choices = [...$("submission-commands").querySelectorAll("[data-command]")];
+  let visible = choices;
+  let selected = 0;
+  let previousFocus = opener;
+
+  function highlight(index) {
+    selected = index;
+    for (const option of choices) option.setAttribute("aria-selected", String(option === visible[index]));
+    if (visible[index]) search.setAttribute("aria-activedescendant", visible[index].id);
+    else search.removeAttribute("aria-activedescendant");
+  }
+
+  function filter() {
+    const query = search.value.trim().toLowerCase();
+    const hasLink = /https?:\/\//i.test(query);
+    for (const option of choices) {
+      option.hidden = hasLink ? option.dataset.command !== "link" :
+        !query.split(/\s+/).every(word => option.dataset.keywords.includes(word));
+    }
+    visible = choices.filter(option => !option.hidden);
+    $("submission-empty").hidden = visible.length > 0;
+    search.setAttribute("aria-expanded", String(visible.length > 0));
+    highlight(0);
+  }
+
+  function show(mode = "menu") {
+    const menu = mode === "menu";
+    $("submission-menu").hidden = !menu;
+    $("submission-forms").hidden = menu;
+    $("submission-back").hidden = menu;
+    $("submission-title").textContent = menu ? "快捷操作" : "新建投递";
+    $("submission-upload").hidden = mode !== "upload";
+    $("submission-link").hidden = mode !== "link";
+    if (menu) {
+      filter();
+      search.focus();
+    } else if (mode === "link") {
+      if (/https?:\/\//i.test(search.value)) $("share-text").value = search.value;
+      $("share-text").focus();
+    } else {
+      ($("choose-file").disabled ? $("submission-back") : $("choose-file")).focus();
+    }
+    panel.scrollTop = 0;
+  }
+
+  function open() {
+    if (panel.open) return;
+    previousFocus = document.activeElement;
+    search.value = "";
+    panel.showModal();
+    show();
+  }
+
+  function select(option) {
+    const command = option?.dataset.command;
+    if (!command) return;
+    if (command === "link" || command === "upload") {
+      show(command);
+      return;
+    }
+    panel.close(command);
+    const target = $(command);
+    target.focus({ preventScroll: true });
+    target.scrollIntoView();
+  }
+
+  if (/Mac|iPhone|iPad/.test(navigator.userAgent)) $("submission-key").textContent = "⌘ K";
+  opener.addEventListener("click", open);
+  $("submission-close").addEventListener("click", () => panel.close());
+  $("submission-back").addEventListener("click", () => show());
+  search.addEventListener("input", filter);
+  search.addEventListener("keydown", event => {
+    if (event.isComposing || !visible.length) return;
+    if (event.key === "Enter") {
+      event.preventDefault();
+      select(visible[selected]);
+    } else if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+      event.preventDefault();
+      const step = event.key === "ArrowUp" ? -1 : 1;
+      highlight((selected + step + visible.length) % visible.length);
+      visible[selected].scrollIntoView({ block: "nearest" });
+    }
+  });
+  $("submission-commands").addEventListener("click", event => select(event.target.closest("[data-command]")));
+  panel.addEventListener("click", event => { if (event.target === panel) panel.close(); });
+  panel.addEventListener("close", () => {
+    if (!panel.returnValue) previousFocus?.focus({ preventScroll: true });
+    panel.returnValue = "";
+  });
+  document.addEventListener("keydown", event => {
+    if (event.key.toLowerCase() !== "k" || (!event.ctrlKey && !event.metaKey) || event.altKey || event.repeat) return;
+    if (document.querySelector("dialog[open]")) return;
+    event.preventDefault();
+    open();
+  });
 }
 
 function goalEvidenceTopics(evidence) {
@@ -582,11 +697,22 @@ function awaitingUploadNote(task) {
   return task.source?.platform === "upload" && task.status === "ready" && !task.error;
 }
 
-function renderTask(task) {
+function isTaskRunning(task) {
+  return awaitingUploadNote(task) || ["queued", "transcribing", "summarizing"].includes(task.status);
+}
+
+function isTaskPending(task) {
+  return task.status === "failed" || (task.status === "ready" && !awaitingUploadNote(task));
+}
+
+function taskTitle(task) {
+  return task.source?.title || task.label || (task.source?.platform === "upload" ? "上传的视频" : "视频投递");
+}
+
+function renderTask(task, scope) {
   const row = element("li", "task");
   const details = element("div", "task-details");
-  const title = task.source?.title || task.label || (task.source?.platform === "upload" ? "上传的视频" : "视频投递");
-  details.append(element("h3", "task-title", title));
+  details.append(element("h3", "task-title", taskTitle(task)));
   const meta = taskMeta(task);
   if (meta) details.append(element("p", "task-meta", meta));
   if (task.error?.message) details.append(element("p", "task-error", task.error.message));
@@ -594,12 +720,13 @@ function renderTask(task) {
   const waitingForNote = awaitingUploadNote(task);
   const canSummarize = (task.status === "ready" && !waitingForNote) || (task.status === "failed" && summaryFailure);
   const stateClass = task.status === "failed" || (task.status === "ready" && summaryFailure) ? "is-failed" :
-    waitingForNote || ["queued", "transcribing", "summarizing"].includes(task.status) ? "is-active" :
+    isTaskRunning(task) ? "is-active" :
     ["ready", "complete"].includes(task.status) ? "is-done" : "";
   const label = task.status === "ready" && summaryFailure ? "笔记生成失败" :
     waitingForNote ? "等待生成笔记" : statuses[task.status] || "状态待更新";
   const state = element("span", "status " + stateClass, label);
   const actions = element("div", "task-actions");
+  let homePrivacy;
   for (const link of [localLink(task.transcript_url, "查看时间稿"), localLink(task.reading_url, "阅读笔记")]) {
     if (link) actions.append(link);
   }
@@ -614,53 +741,162 @@ function renderTask(task) {
     if (canSummarize) {
       const privacy = element("span", "privacy-note", task.source?.platform === "upload"
         ? "模型会整理时间稿，视频保留在电脑上。" : "模型会整理时间稿。");
-      privacy.id = "summary-notice-" + task.task_id;
+      privacy.id = "summary-notice-" + (scope === "history" ? "" : scope + "-") + task.task_id;
       button.setAttribute("aria-describedby", privacy.id);
-      actions.append(privacy);
+      if (scope === "history") actions.append(privacy);
+      else homePrivacy = privacy;
     }
   }
   row.append(details, state, actions);
+  if (homePrivacy) row.append(homePrivacy);
   return row;
 }
 
-function renderTasks() {
-  const signature = JSON.stringify([tasks, [...pendingActions]]);
-  if (signature === lastList) return;
-  lastList = signature;
-  const active = document.activeElement;
-  const focusedAction = active?.closest("#tasks button[data-task]");
-  const focusKey = focusedAction && [focusedAction.dataset.task, focusedAction.dataset.action];
-  $("tasks").replaceChildren(...tasks.map(renderTask));
-  if (focusKey) {
-    const candidates = $("tasks").querySelectorAll("button[data-task]");
-    Array.from(candidates).find((button) =>
-      button.dataset.task === focusKey[0] && button.dataset.action === focusKey[1])?.focus({ preventScroll: true });
+function rememberActivity(title, detail) {
+  recentActions.unshift({ title, detail, time: Date.now() });
+  if (recentActions.length > 30) recentActions.pop();
+  renderTodayActivity();
+}
+
+function activityTimestamp(timestamp) {
+  if (!Number.isFinite(timestamp) || timestamp <= 0) return null;
+  const time = new Date(timestamp < 1e12 ? timestamp * 1000 : timestamp);
+  return Number.isNaN(time.getTime()) ? null : time;
+}
+
+function renderTodayActivity() {
+  const now = new Date();
+  $("home-date").textContent = homeDate.format(now);
+  const today = homeDay.format(now);
+  const activity = [...recentActions, ...(wechatActivity || [])].flatMap(event => {
+    const time = activityTimestamp(event.time);
+    return time && homeDay.format(time) === today ? [{ ...event, time }] : [];
+  }).sort((a, b) => b.time - a.time).slice(0, 6);
+  $("today-activity").replaceChildren(...activity.map(event => {
+    const item = element("li", "home-activity-entry");
+    const marker = element("span", "home-activity-icon", "✓");
+    marker.setAttribute("aria-hidden", "true");
+    const detail = element("div", "home-activity-text");
+    detail.append(element("strong", "", event.title), element("small", "", event.detail));
+    const time = element("time", "", homeTime.format(event.time));
+    time.dateTime = event.time.toISOString();
+    item.append(marker, detail, time);
+    return item;
+  }));
+  message($("activity-notice"), wechatActivityUnavailable ? "暂时无法读取微信动态。" :
+    activity.length ? "" : wechatActivity ? "今天暂无活动记录。" : "正在读取今日活动…");
+}
+
+function updateWechatActivity(data) {
+  wechatActivityUnavailable = !data.available;
+  wechatActivity = (data.available ? data.entries : []).flatMap(entry => {
+    const records = [];
+    if (entry.receivedAt) records.push({ title: "收到微信消息", detail: "微信会话", time: entry.receivedAt });
+    if (entry.replyAt) records.push({ title: "通过微信发出回复", detail: "微信会话", time: entry.replyAt });
+    return records;
+  });
+  renderTodayActivity();
+}
+
+function renderDashboard() {
+  const total = tasks.length;
+  const pending = tasks.filter(isTaskPending).length;
+  const running = tasks.filter(isTaskRunning).length;
+  const done = tasks.filter(task => task.status === "complete").length;
+  const metrics = [["投递", total], ["待处理", pending], ["正在运行", running], ["已完成", done]];
+  $("dashboard-content").hidden = !total;
+  message($("dashboard-notice"), total ? "" : "收到投递后，会在这里显示任务统计。");
+  $("dashboard-metrics").replaceChildren(...metrics.map(([label, value]) => {
+    const card = element("div", "dashboard-metric");
+    card.append(element("dt", "", label), element("dd", "", String(value)));
+    return card;
+  }));
+  const counts = chartMode === "sources" ? [
+    ["抖音原作", tasks.filter(task => task.source?.platform === "douyin").length],
+    ["本地视频", tasks.filter(task => task.source?.platform === "upload").length],
+    ["其他或待识别", tasks.filter(task => !["douyin", "upload"].includes(task.source?.platform)).length],
+  ] : [["待处理", pending], ["正在运行", running], ["已完成", done], ["其他状态", total - pending - running - done]];
+  $("dashboard-bars").replaceChildren(...counts.map(([label, value]) => {
+    const item = element("li", "dashboard-bar");
+    const bar = element("meter", "", "");
+    bar.max = total || 1;
+    bar.value = value;
+    bar.setAttribute("aria-label", label);
+    bar.setAttribute("aria-valuetext", `${value} 项，共 ${total} 项`);
+    item.append(element("span", "", label), bar, element("strong", "", String(value)));
+    return item;
+  }));
+}
+
+function renderQueue(id, rows, empty, restoreFocus) {
+  const list = $(id);
+  const visibleRows = id === "tasks" ? rows : rows.slice(0, 3);
+  list.replaceChildren(...visibleRows.map(task => renderTask(task, taskQueues[id])));
+  if (id !== "tasks") {
+    const scope = taskQueues[id];
+    $(scope + "-count").textContent = rows.length;
+    message($(scope + "-notice"), rows.length ? "" : empty);
+  }
+  if (restoreFocus?.id === id) {
+    const candidates = Array.from(list.querySelectorAll("button[data-task]"));
+    const target = candidates.find(button => button.dataset.task === restoreFocus.task && button.dataset.action === restoreFocus.action);
+    if (target && !target.disabled) target.focus({ preventScroll: true });
+    else if (restoreFocus.pending) $(id === "tasks" ? "history" : "home-queues").focus({ preventScroll: true });
   }
 }
 
-$("tasks").addEventListener("click", async (event) => {
+function renderTasks() {
+  const signature = JSON.stringify([tasks, [...pendingActions], homeDay.format(new Date())]);
+  if (signature === lastList) return;
+  lastList = signature;
+  const active = document.activeElement;
+  const focusedAction = active?.closest("button[data-task]");
+  const focusKey = focusedAction && {
+    id: focusedAction.closest("ul")?.id, task: focusedAction.dataset.task,
+    action: focusedAction.dataset.action, pending: pendingActions.has(focusedAction.dataset.task),
+  };
+  renderQueue("pending-tasks", tasks.filter(isTaskPending), "当前没有待处理的任务。", focusKey);
+  renderQueue("running-tasks", tasks.filter(isTaskRunning), "当前没有正在运行的任务。", focusKey);
+  renderQueue("tasks", tasks, "", focusKey);
+  renderDashboard();
+  renderTodayActivity();
+}
+
+async function runTaskAction(event) {
   const button = event.target.closest("button[data-task]");
   if (!button || button.disabled) return;
+  const notice = $(event.currentTarget.id === "tasks" ? "history-notice" : "overview-status");
   const id = button.dataset.task;
   const action = button.dataset.action;
   if (pendingActions.has(id)) return;
+  message(notice, "");
   pendingActions.add(id);
   renderTasks();
   try {
     await api(`/api/tasks/${encodeURIComponent(id)}/${action}`, { method: "POST" });
+    rememberActivity(action === "retry" ? "已重试投递" : "已请求生成笔记", taskTitle(tasks.find(task => task.task_id === id) || {}));
     await refreshTasks();
   } catch (error) {
-    message($("history-notice"), error.message, true);
+    message(notice, error.message, true);
   } finally {
     pendingActions.delete(id);
     renderTasks();
   }
+}
+
+for (const id of Object.keys(taskQueues)) $(id).addEventListener("click", runTaskAction);
+$("dashboard").addEventListener("click", event => {
+  const button = event.target.closest("button[data-chart]");
+  if (!button || button.dataset.chart === chartMode) return;
+  chartMode = button.dataset.chart;
+  for (const tab of $("dashboard").querySelectorAll("button[data-chart]")) tab.setAttribute("aria-pressed", String(tab === button));
+  renderDashboard();
 });
 
 function scheduleRefresh() {
   clearTimeout(timer);
   if (document.hidden) return;
-  const active = tasks.some(task => awaitingUploadNote(task) || ["queued", "transcribing", "summarizing"].includes(task.status));
+  const active = tasks.some(isTaskRunning);
   timer = setTimeout(refreshTasks, active ? 2400 : 16000);
 }
 
@@ -674,9 +910,14 @@ async function refreshTasks() {
     if (!Array.isArray(data?.tasks)) throw new Error("任务列表暂时无法读取，请刷新重试。");
     tasks = data.tasks;
     renderTasks();
+    message($("overview-status"), "");
     message($("history-notice"), tasks.length ? "" : "还没有投递记录。上传视频或粘贴抖音链接后，任务会显示在这里。");
   } catch (error) {
-    if (sequence === refreshSequence) message($("history-notice"), error.message, true);
+    if (sequence === refreshSequence) {
+      message($("history-notice"), error.message, true);
+      message($("overview-status"), error.message, true);
+      if (!lastList) for (const id of ["pending-notice", "running-notice", "dashboard-notice"]) message($(id), "任务暂不可用。");
+    }
   } finally {
     if (sequence === refreshSequence) {
       $("refresh").disabled = false;
@@ -692,6 +933,8 @@ document.addEventListener("visibilitychange", () => {
 });
 loadGoals();
 refreshTasks();
+setupSubmissionPanel();
+renderTodayActivity();
 
 function enableWechatPanelDrag(panel, handle) {
   const compact = window.matchMedia("(max-width: 46rem)");
@@ -764,6 +1007,7 @@ function setupWechatPanel() {
   const chatInterval = 5 * 60_000;
   let pollTimer;
   let activeRequest;
+  let activityVersion;
   let signature = "";
   let jumpToLatest = false;
   let updatingCapabilities = false;
@@ -821,9 +1065,7 @@ function setupWechatPanel() {
   }
 
   function messageTime(timestamp) {
-    if (!Number.isFinite(timestamp) || timestamp <= 0) return null;
-    const time = new Date(timestamp < 1e12 ? timestamp * 1000 : timestamp).getTime();
-    return Number.isFinite(time) ? time : null;
+    return activityTimestamp(timestamp)?.getTime() ?? null;
   }
 
   function timeNode(date, label) {
@@ -1001,8 +1243,20 @@ function setupWechatPanel() {
       const data = await api(full ? endpoint : endpoint + "?summary=1", { signal: controller.signal });
       if (controller.signal.aborted || (panel.open && settings.hidden) !== full || document.hidden) return;
       setBadge(data);
-      if (!full) return;
+      const version = JSON.stringify([data.available, data.latestTicket, data.latestNotification]);
+      if (!full) {
+        if (activityVersion !== version) {
+          const activity = data.available ? await api(endpoint, { signal: controller.signal }) : { available: false, entries: [] };
+          if (!controller.signal.aborted && Array.isArray(activity.entries)) {
+            updateWechatActivity(activity);
+            activityVersion = version;
+          }
+        }
+        return;
+      }
       if (!Array.isArray(data.entries)) throw new Error("暂时无法读取会话内容。");
+      updateWechatActivity(data);
+      activityVersion = version;
       const entries = data.available ? data.entries : [];
       $("wechat-retry").hidden = true;
       message($("wechat-notice"), !data.available ? "暂未连接到微信会话。" : entries.length ? "" : "还没有收到微信消息。");
@@ -1022,6 +1276,10 @@ function setupWechatPanel() {
         $("wechat-retry").hidden = false;
       } else {
         bell.title = "暂时无法更新微信会话，点击重新读取";
+        if (!wechatActivity) {
+          wechatActivityUnavailable = true;
+          renderTodayActivity();
+        }
       }
     } finally {
       if (activeRequest === controller) {

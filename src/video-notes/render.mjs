@@ -1,8 +1,11 @@
+import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
+import { addAppearance } from "../appearance.mjs";
 import { exactPhrases, transcriptEmphasis } from "./transcript-emphasis.mjs";
 
+const readingCss = readFileSync(new URL("./reading-appearance.css", import.meta.url), "utf8");
 const sourceLabel = { douyin: "抖音原作", bilibili: "B 站原作" };
 const coverageLabel = { covered: "资料库已有相关内容", additional: "对已有资料有新补充", unknown: "待和已有资料对照" };
 const idPattern = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
@@ -186,6 +189,11 @@ function renderCleanedTranscript(rows, note) {
     + paragraphs.join("\n        ") + "\n      </details>";
 }
 
+export function applyReadingAppearance(html) {
+  const readingOnly = /^\s*<!doctype html>\s*<html lang="zh-CN" class="reading-only">/i.test(html);
+  return addAppearance(html, { css: readingCss, interactive: !readingOnly });
+}
+
 export async function renderVideoNote(note, { output, video, poster, embeddedVideo }) {
   validateVideoNote(note);
   const readingOnly = note.source.platform === "upload" && !video && !embeddedVideo;
@@ -231,10 +239,11 @@ export async function renderVideoNote(note, { output, video, poster, embeddedVid
   };
   const page = template.replace(/^ *\{\{#(PLAYBACK|READING_ONLY)\}\}\r?\n([\s\S]*?)^ *\{\{\/\1\}\}\r?\n/gm,
     (_, block, content) => readingOnly === (block === "READING_ONLY") ? content : "");
-  return page.replace(/\{\{([A-Z_]+)\}\}/g, (_, name) => {
+  const html = page.replace(/\{\{([A-Z_]+)\}\}/g, (_, name) => {
     if (!Object.hasOwn(substitutions, name)) throw new Error("未知模板字段 " + name);
     return substitutions[name];
   });
+  return applyReadingAppearance(html);
 }
 
 function inlineVideoAttribute({ type, bytes }) {

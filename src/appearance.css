@@ -1,0 +1,189 @@
+/* Shared workbench appearance, also inlined in single-file reading pages. */
+:root {
+  color-scheme: light;
+  --wb-bg: #f6f4f8;
+  --wb-panel: #fffcfa;
+  --wb-text: #29232b;
+  --wb-muted: #655a67;
+  --wb-accent: #9b343c;
+  --wb-on-accent: #fffafa;
+  --wb-border: #ded1d7;
+  --wb-glass-rim: #e1d6dd;
+  --wb-wash: #f4e1e3;
+  --wb-cloud-warm: #ffb093bf;
+  --wb-cloud-rose: #ecaedaad;
+  --wb-cloud-violet: #b6a6edca;
+  --wb-cloud-blue: #a3bef3ae;
+  --wb-cloud-mint: #88d7c3b8;
+  --wb-cloud-sand: #f8d6a299;
+  --wb-opacity: 52%;
+  --wb-glass: color-mix(in srgb, var(--wb-panel) var(--wb-opacity), transparent);
+  --wb-glass-overlay: color-mix(in srgb, var(--wb-panel) calc(var(--wb-opacity) + 12%), transparent);
+  --wb-glass-filter: blur(15px) saturate(120%);
+  --wb-glass-shadow: inset 0 1px #ffffff57, 0 10px 32px #48203714;
+  --wb-radius: 14px;
+  background: var(--wb-bg);
+}
+:root[data-wb-theme="dark"] {
+  color-scheme: dark;
+  --wb-bg: #09090b;
+  --wb-panel: #221e25;
+  --wb-text: #f5f0f3;
+  --wb-muted: #c3b5c1;
+  --wb-accent: #ff9b8e;
+  --wb-on-accent: #25171b;
+  --wb-border: #3b323d;
+  --wb-glass-rim: #544554;
+  --wb-wash: #412933;
+  --wb-cloud-warm: #c1715dae;
+  --wb-cloud-rose: #81495869;
+  --wb-cloud-violet: #69528c99;
+  --wb-cloud-blue: #43486b69;
+  --wb-cloud-mint: transparent;
+  --wb-cloud-sand: transparent;
+  --wb-glass-filter: blur(15px) saturate(120%) brightness(.88);
+  --wb-glass-shadow: inset 0 1px #ffffff10, 0 12px 34px #08050f50;
+}
+body {
+  isolation: isolate;
+}
+body::before, body::after {
+  content: "";
+  position: fixed;
+  inset: -9vh -7vw auto;
+  height: min(100vh, 900px);
+  z-index: -1;
+  pointer-events: none;
+  mask-image: linear-gradient(#000 38%, #000b 67%, transparent 95%);
+}
+body::before {
+  background:
+    radial-gradient(ellipse at 79% 24%, var(--wb-cloud-warm), transparent 42%),
+    radial-gradient(ellipse at 89% 44%, var(--wb-cloud-rose), transparent 38%),
+    radial-gradient(ellipse at 38% 69%, var(--wb-cloud-mint), transparent 39%);
+  animation: wb-drift-warm 37s ease-in-out infinite alternate;
+}
+body::after {
+  background:
+    radial-gradient(ellipse at 25% 31%, var(--wb-cloud-violet), transparent 38%),
+    radial-gradient(ellipse at 48% 45%, var(--wb-cloud-blue), transparent 41%),
+    radial-gradient(ellipse at 81% 65%, var(--wb-cloud-sand), transparent 32%);
+  animation: wb-drift-cool 48s ease-in-out infinite alternate;
+}
+@keyframes wb-drift-warm {
+  0% { transform: translate(2%, -1%) scale(1); opacity: .94; }
+  39% { transform: translate(-8%, 13%) scale(.93); opacity: .73; }
+  73% { transform: translate(6%, 5%) scale(1.07); opacity: .83; }
+  100% { transform: translate(-3%, 9%) scale(1.02); opacity: 1; }
+}
+@keyframes wb-drift-cool {
+  0% { transform: translate(-3%, 3%) scale(.93); opacity: .82; }
+  47% { transform: translate(8%, 13%) scale(1.03); opacity: 1; }
+  75% { transform: translate(0, -3%) scale(.97); opacity: .71; }
+  100% { transform: translate(4%, 8%) scale(1.04); opacity: .91; }
+}
+.wb-glass {
+  border-color: var(--wb-glass-rim);
+  background: var(--wb-glass);
+  box-shadow: var(--wb-glass-shadow);
+  backdrop-filter: var(--wb-glass-filter);
+}
+.wb-appearance-settings {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font: 570 11px/1.35 system-ui, sans-serif;
+  color: var(--wb-muted);
+}
+.wb-glass-adjust, .wb-mode-switch {
+  display: inline-flex;
+  align-items: center;
+  min-height: 32px;
+  border: 1px solid var(--wb-glass-rim);
+  border-radius: 9px;
+  background: var(--wb-glass-overlay);
+}
+.wb-glass-adjust {
+  gap: 6px;
+  padding-inline: 7px;
+  white-space: nowrap;
+}
+.wb-glass-adjust input {
+  width: clamp(55px, 6vw, 87px);
+  margin: 0;
+  accent-color: var(--wb-accent);
+  cursor: ew-resize;
+}
+.wb-glass-adjust output { min-width: 3.5ch; font-variant-numeric: tabular-nums; }
+.wb-mode-switch {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(37px, 1fr));
+  position: relative;
+  padding: 2px;
+  user-select: none;
+  touch-action: pan-y;
+  white-space: nowrap;
+  --wb-mode-index: 0;
+}
+:root[data-wb-mode="dark"] .wb-mode-switch { --wb-mode-index: 1; }
+:root[data-wb-mode="light"] .wb-mode-switch { --wb-mode-index: 2; }
+.wb-mode-switch > span {
+  position: absolute;
+  inset: 2px auto 2px 2px;
+  width: calc((100% - 4px) / 3);
+  border-radius: 7px;
+  border: 1px solid color-mix(in srgb, var(--wb-accent) 25%, transparent);
+  background: var(--wb-wash);
+  transform: translateX(calc(var(--wb-mode-index) * 100%));
+  transition: transform .2s cubic-bezier(.2,.8,.28,1);
+  pointer-events: none;
+}
+.wb-mode-switch label { position: relative; margin: 0; cursor: pointer; }
+.wb-mode-switch input {
+  position: absolute;
+  appearance: none;
+  inset: 0;
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+.wb-mode-switch label > span {
+  display: grid;
+  min-height: 26px;
+  padding-inline: 4px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 7px;
+}
+.wb-mode-switch input:checked + span { color: var(--wb-accent); font-weight: 700; }
+.wb-mode-switch input:focus-visible + span { outline: 2px solid var(--wb-accent); outline-offset: -2px; }
+.wb-pointer-light { display: none; }
+@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
+  :root[data-wb-theme="dark"] .wb-pointer-light {
+    display: block;
+    position: fixed;
+    z-index: 12;
+    inset: 0 auto auto 0;
+    width: 142px;
+    height: 142px;
+    border-radius: 50%;
+    background: radial-gradient(#ffccb546, #ed8f9d1d 24%, transparent 69%);
+    opacity: 0;
+    transition: opacity .12s ease-out;
+    mix-blend-mode: screen;
+    pointer-events: none;
+    will-change: opacity, transform;
+  }
+  :root[data-wb-theme="dark"] .wb-pointer-light.is-visible { opacity: .83; transition: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  body::before, body::after { animation: none; }
+  .wb-mode-switch > span, .wb-pointer-light { transition: none; }
+}
+@media print {
+  body::before, body::after, .wb-pointer-light, .wb-appearance-settings { display: none !important; }
+  .wb-glass { box-shadow: none; backdrop-filter: none; }
+}

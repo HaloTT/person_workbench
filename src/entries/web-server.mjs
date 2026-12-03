@@ -14,8 +14,15 @@ import { renderTimedTranscript } from "./timed-transcript.mjs";
 import { receiveVideo } from "./video-upload.mjs";
 import { createWechatConversationViewer } from "./wechat/activity.mjs";
 import { loadWechatCapabilities, saveWechatCapabilities } from "./wechat/capabilities.mjs";
+import { applyReadingAppearance } from "../video-notes/render.mjs";
+
+const appearanceAssets = new Map([
+  ["/appearance.css", [new URL("../appearance.css", import.meta.url), "text/css"]],
+  ["/appearance.js", [new URL("../appearance.js", import.meta.url), "text/javascript"]],
+]);
 
 const assets = new Map([
+  ...appearanceAssets,
   ["/", [new URL("./web/index.html", import.meta.url), "text/html"]],
   ["/styles.css", [new URL("./web/styles.css", import.meta.url), "text/css"]],
   ["/navigation.js", [new URL("./web/navigation.js", import.meta.url), "text/javascript"]],
@@ -240,7 +247,7 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
         if (!task.reading_path) throw error(404, "阅读页尚未生成。");
         const uploaded = task.source.platform === "upload";
         if (video) return await streamVideo(req, res, uploaded && workbench.getUpload(task.source.id));
-        const html = await readFile(task.reading_path, "utf8");
+        const html = applyReadingAppearance(await readFile(task.reading_path, "utf8"));
         return response(res, 200, "text/html", canUseFeedback ? renderReadingFeedbackPanel(html, id) : html);
       }
       const pathname = url.pathname;
@@ -282,9 +289,13 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
             feedback = '<p role="alert">这次登录未完成。请在微信助手里重新发送「工作台登录」。</p>';
           }
           res.setHeader("Referrer-Policy", "same-origin");
-          res.setHeader("Content-Security-Policy", "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
+          res.setHeader("Content-Security-Policy", "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
           const html = (await readFile(signInPage, "utf8")).replace("<!-- SIGN_IN_ERROR -->", feedback);
           return response(res, feedback ? 401 : 200, "text/html", html);
+        }
+        if (!signedIn && req.method === "GET" && appearanceAssets.has(pathname)) {
+          const [file, type] = appearanceAssets.get(pathname);
+          return response(res, 200, type, await readFile(file, "utf8"));
         }
         if (!signedIn && !readFrame) throw error(401, "请先登录个人工作台。");
         res.setHeader("Referrer-Policy", "same-origin");
@@ -438,7 +449,7 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
         }
         const result = await workbench.getVideoTask(id, undefined, { refreshPlayback: Boolean(remoteWorkspace) });
         if (!result.reading_path) throw error(404, "阅读页尚未生成。");
-        const html = await readFile(result.reading_path, "utf8");
+        const html = applyReadingAppearance(await readFile(result.reading_path, "utf8"));
         return response(res, 200, "text/html",
           workbench.readingFeedback ? renderReadingFeedbackPanel(html, result.task_id || id.toLowerCase()) : html);
       }

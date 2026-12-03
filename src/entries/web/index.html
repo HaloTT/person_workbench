@@ -3,30 +3,32 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#f5f6f1">
+  <meta name="theme-color" content="#f5f1f0">
   <meta name="referrer" content="same-origin">
-  <title>视频工作台 · 个人工作台</title>
+  <title>工作台首页 · 视频工作台 · 个人工作台</title>
+  <link rel="stylesheet" href="/appearance.css">
   <link rel="stylesheet" href="/styles.css">
+  <script src="/appearance.js" defer></script>
   <script type="module" src="/navigation.js"></script>
   <script src="/app.js" defer></script>
 </head>
 <body>
-  <header class="masthead">
+  <header class="masthead wb-glass">
     <div class="bar">
       <a class="brand" href="/"><span class="brand-mark" aria-hidden="true"></span>个人工作台</a>
       <nav class="page-nav" aria-label="页内导航">
-        <a class="nav-link" href="#goals">我的目标</a><a class="nav-link" href="#history">最近任务 <span aria-hidden="true">↓</span></a>
         <button id="wechat-bell" class="wechat-bell" type="button" aria-label="微信会话" aria-haspopup="dialog" aria-controls="wechat-panel" aria-expanded="false" title="微信会话">
           <span class="bell-symbol" aria-hidden="true"></span><span class="wechat-label" aria-hidden="true">微信会话</span><span id="wechat-unread" class="unread-count" aria-hidden="true" hidden></span>
         </button>
       </nav>
       <div class="header-actions">
+        <div class="wb-appearance-settings"></div>
         <form id="remote-logout" method="post" action="/session/logout" hidden><button class="text-btn" type="submit">退出</button></form>
         <button class="rail-toggle" type="button" aria-expanded="false" aria-controls="workspace-nav">菜单</button>
       </div>
     </div>
   </header>
-  <dialog id="wechat-panel" class="wechat-panel" aria-labelledby="wechat-title">
+  <dialog id="wechat-panel" class="wechat-panel wb-glass" aria-labelledby="wechat-title">
     <header id="wechat-head" class="wechat-head">
       <button id="wechat-settings-toggle" class="wechat-settings-toggle" type="button" aria-label="微信助手设置" aria-controls="wechat-settings" aria-expanded="false" title="微信助手设置"><span aria-hidden="true">⚙︎</span></button>
       <h2 id="wechat-title">微信会话</h2>
@@ -81,19 +83,78 @@
     </div>
   </dialog>
   <div class="workspace-shell">
-    <aside class="workspace-rail" id="workspace-nav">
+    <aside class="workspace-rail wb-glass" id="workspace-nav">
       <nav aria-label="工作台导航">
+        <span class="rail-label">工作区</span>
         <a class="rail-link" href="/" aria-current="page"><span class="rail-icon" aria-hidden="true">⌂</span>工作台首页</a>
+        <a class="rail-link" href="#history"><span class="rail-icon rail-icon--list" aria-hidden="true"></span>最近任务</a>
+        <a class="rail-link" href="#dashboard"><span class="rail-icon rail-icon--chart" aria-hidden="true"></span>图表看板</a>
+        <a class="rail-link" href="#goals"><span class="rail-icon" aria-hidden="true">◎</span>我的目标</a>
         <div id="plugin-menus"></div>
       </nav>
     </aside>
   <main id="top">
-    <div class="intro">
-      <h1>视频工作台</h1>
-      <p>投递视频，获取带时间码的文字稿和可回看的精华片段。</p>
+    <header class="intro home-intro">
+      <div><h1>工作台首页</h1><p id="home-date"></p></div>
+      <button id="open-submission" class="btn primary compose-button" type="button" aria-haspopup="dialog" aria-controls="submission-panel"><span aria-hidden="true">＋</span> 新建投递 <kbd id="submission-key" aria-hidden="true">Ctrl K</kbd></button>
+    </header>
+    <section class="home-overview" aria-label="工作台概览">
+      <p id="overview-status" class="form-message" role="status" hidden></p>
+      <div class="home-queues" id="home-queues" tabindex="-1">
+        <section class="home-card wb-glass" aria-labelledby="pending-title">
+          <div class="home-card-head"><span class="home-section-icon pending-icon" aria-hidden="true">◇</span><h2 id="pending-title">待处理</h2><span id="pending-count" class="home-count" aria-hidden="true"></span><a class="home-all" href="#history" aria-label="从最近任务查看全部待处理任务">查看全部 <span aria-hidden="true">→</span></a></div>
+          <p id="pending-notice" class="home-empty">正在读取任务…</p>
+          <ul class="tasks home-tasks" id="pending-tasks" aria-label="待处理任务"></ul>
+        </section>
+        <section class="home-card wb-glass" aria-labelledby="running-title">
+          <div class="home-card-head"><span class="home-section-icon running-icon" aria-hidden="true">∿</span><h2 id="running-title">正在运行</h2><span id="running-count" class="home-count" aria-hidden="true"></span><a class="home-all" href="#history" aria-label="从最近任务查看全部正在运行任务">查看全部 <span aria-hidden="true">→</span></a></div>
+          <p id="running-notice" class="home-empty">正在读取任务…</p>
+          <ul class="tasks home-tasks" id="running-tasks" aria-label="正在运行的任务"></ul>
+        </section>
+      </div>
+      <section class="home-card home-activity wb-glass" aria-labelledby="activity-title">
+        <div class="home-card-head"><span class="home-section-icon activity-icon" aria-hidden="true">◷</span><h2 id="activity-title">今天做了什么</h2></div>
+        <p id="activity-notice" class="home-empty">正在读取今日活动…</p>
+        <ol id="today-activity" class="home-activity-list"></ol>
+      </section>
+    </section>
+    <section class="history home-card home-dashboard wb-glass" id="dashboard" aria-labelledby="dashboard-title" tabindex="-1">
+      <div class="home-card-head"><span class="home-section-icon activity-icon rail-icon--chart" aria-hidden="true"></span><h2 id="dashboard-title">图表看板</h2></div>
+      <div class="dashboard-body">
+        <p class="dashboard-context">最近任务 · 最多 50 条投递</p>
+        <p id="dashboard-notice" class="home-empty">正在读取任务…</p>
+        <div id="dashboard-content" hidden>
+          <dl class="dashboard-metrics" id="dashboard-metrics"></dl>
+          <div class="dashboard-controls" role="group" aria-label="图表维度">
+            <button type="button" data-chart="statuses" aria-pressed="true">任务状态</button>
+            <button type="button" data-chart="sources" aria-pressed="false">投递来源</button>
+          </div>
+          <ul class="dashboard-bars" id="dashboard-bars" aria-label="统计图表"></ul>
+        </div>
+      </div>
+    </section>
+  <dialog class="submission-panel wb-glass" id="submission-panel" aria-labelledby="submission-title">
+    <header class="submission-head">
+      <button id="submission-back" class="text-btn" type="button" hidden>‹ 返回</button>
+      <h2 id="submission-title">快捷操作</h2>
+      <button id="submission-close" class="submission-close" type="button" aria-label="关闭快捷操作">×</button>
+    </header>
+    <div id="submission-menu" class="submission-menu">
+      <div class="submission-search-wrap">
+        <span aria-hidden="true" class="submission-search-icon"></span>
+        <input id="submission-search" type="search" autocomplete="off" role="combobox" aria-autocomplete="list" aria-controls="submission-commands" aria-expanded="true" aria-label="搜索快捷操作或粘贴抖音链接" placeholder="搜索操作，或粘贴抖音链接…" maxlength="4096">
+      </div>
+      <ul id="submission-commands" class="submission-commands" role="listbox" aria-label="可执行的操作">
+        <li id="command-link" class="submission-command" data-command="link" data-keywords="链接 抖音 投递 url douyin link" role="option"><span class="command-mark command-link" aria-hidden="true">↗</span><span class="command-text"><strong>投递抖音链接</strong><small>粘贴分享链接或文案</small></span><kbd aria-hidden="true">↵</kbd></li>
+        <li id="command-upload" class="submission-command" data-command="upload" data-keywords="上传 本地 视频 录屏 文件 upload video" role="option"><span class="command-mark command-upload" aria-hidden="true">▶</span><span class="command-text"><strong>选择本地视频</strong><small>从设备上传视频或录屏</small></span><kbd aria-hidden="true">↵</kbd></li>
+        <li id="command-history" class="submission-command" data-command="history" data-keywords="历史 任务 最近 history tasks" role="option"><span class="command-mark command-history" aria-hidden="true">≡</span><span class="command-text"><strong>查看最近任务</strong><small>查看任务状态与阅读笔记</small></span><kbd aria-hidden="true">↵</kbd></li>
+        <li id="command-dashboard" class="submission-command" data-command="dashboard" data-keywords="看板 图表 分布 统计 dashboard chart" role="option"><span class="command-mark command-dashboard" aria-hidden="true">▥</span><span class="command-text"><strong>打开图表看板</strong><small>查看任务与投递来源分布</small></span><kbd aria-hidden="true">↵</kbd></li>
+      </ul>
+      <p id="submission-empty" class="home-empty" role="status" hidden>没有匹配的操作。</p>
+      <p class="submission-keys"><kbd>↑</kbd> <kbd>↓</kbd> 选择 <kbd>↵</kbd> 打开 <kbd>Esc</kbd> 关闭</p>
     </div>
-    <div class="entry-grid">
-      <section class="upload-card" aria-labelledby="upload-title">
+    <div class="entry-grid" id="submission-forms" hidden>
+      <section class="upload-card" id="submission-upload" aria-labelledby="upload-title" hidden>
         <div class="card-heading"><span class="section-mark" aria-hidden="true"></span><h2 id="upload-title">上传视频</h2></div>
         <div id="drop-zone" class="drop-zone">
           <div class="media-icon" aria-hidden="true"><span></span></div>
@@ -110,7 +171,7 @@
         </div>
         <p id="upload-message" class="form-message" role="status" hidden></p>
       </section>
-      <section class="link-card" aria-labelledby="link-title">
+      <section class="link-card" id="submission-link" aria-labelledby="link-title" hidden>
         <div class="card-heading"><span class="link-mark" aria-hidden="true">↗</span><h2 id="link-title">抖音链接</h2></div>
         <form id="link-form">
           <label for="share-text">分享链接或文案</label>
@@ -120,7 +181,8 @@
         </form>
       </section>
     </div>
-    <section class="goals" id="goals" aria-labelledby="goals-title">
+  </dialog>
+    <section class="goals home-card wb-glass" id="goals" aria-labelledby="goals-title">
       <div class="history-head"><h2 id="goals-title">我的目标</h2><button id="new-goal" class="btn secondary" type="button" aria-controls="goal-form" aria-expanded="false" disabled>新增目标</button></div>
       <p class="goal-intro">工作台参考进行中的目标来标注阅读重点。在相关笔记里自测后，可查看各目标的掌握证据。</p>
       <form id="goal-form" class="goal-editor" hidden>
@@ -158,7 +220,7 @@
       <button id="reload-goals" type="button" class="text-btn" hidden>重新读取目标</button>
       <ul id="goal-list" class="tasks" aria-label="已保存的目标"></ul>
     </section>
-    <section class="history" id="history" aria-labelledby="history-title">
+    <section class="history home-card wb-glass" id="history" aria-labelledby="history-title" tabindex="-1">
       <div class="history-head"><h2 id="history-title">最近任务</h2><button id="refresh" class="text-btn" type="button">刷新</button></div>
       <div id="history-notice" class="history-notice" role="status">正在读取任务…</div>
       <ul class="tasks" id="tasks" aria-label="投递任务"></ul>
