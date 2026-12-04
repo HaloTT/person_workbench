@@ -447,7 +447,9 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
     return true;
   }
 
-  const nextDelivery = db.prepare(`SELECT id, body, note_id, result_ticket, result_text, state, attempts, image_resume_until,
+  const expireNotices = db.prepare(`UPDATE outbox SET state='expired',body='',image=NULL
+    WHERE expires_at<=? AND state IN ('pending','pending_image','waiting_plugin_text','waiting_plugin_image','undelivered')`);
+  const nextDelivery = db.prepare(`SELECT id, body, note_id, result_ticket, result_text, state, attempts, image_resume_until, expires_at,
       image IS NOT NULL AS has_image, CASE WHEN state='pending_image' THEN image END AS image, attachment, attachment_kind
     FROM outbox WHERE state IN ('pending','pending_image') AND next_try<=? ORDER BY rowid LIMIT 1`);
 
@@ -462,10 +464,12 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
   }
 
   async function deliverOne(signal) {
+    const now = Date.now();
+    expireNotices.run(now);
     const context = getMeta("context");
     if (!context) return false;
     const contextTicket = getMeta("context_ticket");
-    const row = nextDelivery.get(Date.now());
+    const row = nextDelivery.get(now);
     if (!row) return false;
     const imagePhase = row.state === "pending_image";
     const waitingPhase = imagePhase ? "waiting_plugin_image" : "waiting_plugin_text";
@@ -480,6 +484,11 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
     // Keep the original result delivery key so a retry after an upgrade also deduplicates.
     const deliveryId = row.note_id ? "html:" + row.id : row.state === "pending_image" ? "image:" + row.id : row.id;
     const clientId = createHash("sha256").update(JSON.stringify([account.bot, account.owner, deliveryId])).digest("hex").slice(0, 32);
+    const remaining = row.expires_at === null ? Infinity : row.expires_at - Date.now();
+    if (remaining <= 0) return true;
+    const deliverySignal = remaining <= 2_147_483_647
+      ? AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(remaining)])
+      : signal;
     try {
       let linkedResult = false;
       let detail = "";
@@ -500,9 +509,9 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
         if (row.attachment_kind === "image") await transport.sendImage(media);
         else await transport.sendFile(media);
       } else if (row.state === "pending_image") {
-        await transport.sendImage({ bytes: row.image, context, clientId, signal });
+        await transport.sendImage({ bytes: row.image, context, clientId, signal:deliverySignal });
       } else {
-        await transport.send(row.body, context, clientId, signal);
+        await transport.send(row.body, context, clientId, deliverySignal);
         if (row.has_image) {
           db.prepare("UPDATE outbox SET state='pending_image', attempts=0, next_try=0 WHERE id=?").run(row.id);
           return true;
@@ -518,6 +527,7 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
       });
     } catch (error) {
       if (signal?.aborted) throw error;
+      if (deliverySignal?.aborted) return true;
       const attempts = row.attempts + 1;
       const paused = attempts >= 3 || error.apiCode !== undefined;
       if (row.has_image && row.id.startsWith("plugin:") && paused) {

@@ -21,6 +21,25 @@ function setup(t, transport, db = new DatabaseSync(":memory:")) {
   return { db, receiver, open, key, view };
 }
 
+test("expired plugin notices discard pending text and images without allowing duplicate delivery", async t => {
+  const sent = [];
+  const { db, receiver, view } = setup(t, {
+    async send(body) { sent.push(body); },
+    async sendImage() { assert.fail("an expired image was sent"); },
+  });
+  const receipt = receiver.notify("example", { id:"chart", text:"当天行情", image, expiresAt:Date.now()+60_000 });
+  assert.equal(receipt.status,"queued");
+  await receiver.deliverOne();
+  assert.equal(view().state,"pending_image");
+  db.prepare("UPDATE outbox SET expires_at=1 WHERE id=?").run(pluginNoticeKey("example","chart"));
+  receiver.notify("example", { id:"late", text:"过期正文", expiresAt:1 });
+  await receiver.deliverOne();
+  assert.equal(view().state,"expired");
+  assert.equal(db.prepare("SELECT state FROM outbox WHERE id=?").get(pluginNoticeKey("example","late")).state,"expired");
+  assert.deepEqual(sent,["当天行情"]);
+  assert.equal(receiver.notify("example", { id:"chart", text:"重复提醒" }).status,"duplicate");
+});
+
 test("an API rejection resumes the original text and image IDs only after a new owner message with context", async t => {
   const texts = [], pictures = [];
   const { receiver, open, view } = setup(t, {
