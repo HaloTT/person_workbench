@@ -27,6 +27,7 @@ const assets = new Map([
   ["/", [workspaceShell, "text/html"]],
   ["/styles.css", [new URL("./web/styles.css", import.meta.url), "text/css"]],
   ["/navigation.js", [new URL("./web/navigation.js", import.meta.url), "text/javascript"]],
+  ["/plugin-live.js", [new URL("./web/plugin-live.js", import.meta.url), "text/javascript"]],
   ["/wechat-compose.js", [new URL("./web/wechat-compose.js", import.meta.url), "text/javascript"]],
   ["/app.js", [new URL("./web/app.js", import.meta.url), "text/javascript"]]
 ]);
@@ -397,7 +398,9 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
         const html = await page.render({ searchParams: url.searchParams, workspacePath: workspace.path, formAction });
         if (typeof html !== "string") throw error(500, "插件页面无法显示。");
         const formDestination = remoteEdit ? remoteWorkspace.origin + pathname : "'self'";
-        const sandbox = remoteEdit ? "allow-same-origin allow-forms allow-top-navigation-by-user-activation" : "allow-forms allow-top-navigation-by-user-activation";
+        const liveRegions = (!remoteWorkspace || remoteEdit) && page.liveRegions === true;
+        const sandbox = (remoteEdit || liveRegions ? "allow-same-origin " : "") + "allow-forms allow-top-navigation-by-user-activation";
+        if (liveRegions) res.setHeader("Cache-Control", "private, no-store");
         res.setHeader("Referrer-Policy", remoteEdit ? "same-origin" : "no-referrer");
         res.setHeader("Content-Security-Policy", `default-src 'none'; style-src 'unsafe-inline'; form-action ${formDestination}; base-uri 'none'; frame-ancestors 'self'; sandbox ${sandbox}`);
         return response(res, 200, "text/html", html);

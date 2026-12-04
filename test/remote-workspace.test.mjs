@@ -226,7 +226,7 @@ test("only the owner session that opened an opted-in form can submit it to that 
   const remote = openRemoteWorkspace({ file:join(directory, "remote.sqlite"), account, origin, signInKey });
   const received = [];
   function page(id, remoteForm) {
-    return { id, title:id, remoteForm, multipartForm: id === "alerts", render:({formAction}) => formAction?.token || "只读",
+    return { id, title:id, remoteForm, liveRegions: id !== "settings", multipartForm: id === "alerts", render:({formAction}) => formAction?.token || "只读",
       submit:({form}) => {
         received.push([...form]);
         return new URLSearchParams({saved:id});
@@ -264,7 +264,7 @@ test("only the owner session that opened an opted-in form can submit it to that 
   const owner = {Cookie:cookie,Origin:origin};
   const menu = await (await get("/api/workbench/plugins",cookie)).json();
   assert.deepEqual(menu.plugins[0].pages,[
-    {id:"alerts",title:"alerts",remoteForm:true}, {id:"settings",title:"settings",remoteForm:true}, {id:"journal",title:"journal"},
+    {id:"alerts",title:"alerts",remoteForm:true,liveRegions:true}, {id:"settings",title:"settings",remoteForm:true}, {id:"journal",title:"journal"},
   ]);
   const path = "/api/plugins/sample/pages/alerts";
   const frame = menu.frameBase + "/plugins/sample/pages/alerts";

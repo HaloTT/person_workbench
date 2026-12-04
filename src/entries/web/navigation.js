@@ -1,4 +1,5 @@
 import { setupWechatComposer, wechatComposerMarkup } from "./wechat-compose.js";
+import { followLiveRegions } from "./plugin-live.js";
 
 export const $ = (id) => document.getElementById(id);
 
@@ -584,6 +585,7 @@ const pluginPath = /^\/plugins\/([^/]+)(?:\/([a-z0-9-]+))?\/?$/u;
 let pluginNavigation;
 let activeFrame;
 let pendingFrame;
+let stopLiveRegions;
 let frameTimeout;
 let framePath;
 
@@ -635,12 +637,14 @@ function showStatus(text, canRetry = false) {
 }
 
 function discardPendingFrame() {
+  stopLiveRegions?.();
+  stopLiveRegions = undefined;
   clearTimeout(frameTimeout);
   pendingFrame?.remove();
   pendingFrame = undefined;
 }
 
-function showPluginFrame(path, title, ownerForm) {
+function showPluginFrame(path, title, { ownerForm, liveRegions }) {
   if (path === framePath) return;
   discardPendingFrame();
   framePath = path;
@@ -651,8 +655,8 @@ function showPluginFrame(path, title, ownerForm) {
   frame.title = title;
   frame.inert = true;
   frame.sandbox.add("allow-forms", "allow-top-navigation-by-user-activation");
-  // Only owner forms need same-origin cookies. Plugin scripts remain disabled.
-  if (ownerForm) frame.sandbox.add("allow-same-origin");
+  // Owner forms and host-managed updates need same-origin access. Plugin scripts stay disabled.
+  if (ownerForm || liveRegions) frame.sandbox.add("allow-same-origin");
   frame.addEventListener("load", () => {
     if (pendingFrame !== frame) return;
     clearTimeout(frameTimeout);
@@ -664,6 +668,7 @@ function showPluginFrame(path, title, ownerForm) {
     frame.inert = false;
     showStatus("");
   }, { once: true });
+  if (liveRegions) stopLiveRegions = followLiveRegions(frame, new URL(path, location.href));
   frameTimeout = setTimeout(() => {
     discardPendingFrame();
     framePath = undefined;
@@ -695,7 +700,8 @@ function renderRoute() {
   } else if (page) {
     const ownerForm = pluginNavigation.remoteSession && page.remoteForm === true;
     const base = ownerForm ? "/api" : pluginNavigation.frameBase ?? "/api";
-    showPluginFrame(`${base}/plugins/${id}/pages/${page.id}${location.search}${location.hash}`, page.title, ownerForm);
+    showPluginFrame(`${base}/plugins/${id}/pages/${page.id}${location.search}${location.hash}`, page.title,
+      { ownerForm, liveRegions: page.liveRegions === true });
   } else if (pluginNavigation) {
     discardPendingFrame();
     activeFrame?.remove();

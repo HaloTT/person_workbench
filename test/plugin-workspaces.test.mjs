@@ -99,4 +99,9 @@ test("multipart is opt-in and applies the same token and origin checks", async t
   const result = await submit("file-form", token);
   assert.equal(result.status, 303);
   assert.match(await (await fetch(new URL(result.headers.get("location"), path))).text(), /收到 3 字节/u);
+  assert.equal((await (await fetch(new URL("/api/workbench/plugins", path))).json()).plugins[0].pages[0].liveRegions, true);
+  const live = await fetch(path + "file-form");
+  assert.equal(live.headers.get("cache-control"), "private, no-store");
+  assert.match(live.headers.get("content-security-policy"), /sandbox allow-same-origin allow-forms/u);
+  assert.doesNotMatch(live.headers.get("content-security-policy"), /allow-scripts|script-src/u);
 });

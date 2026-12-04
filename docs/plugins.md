@@ -68,4 +68,6 @@ const pages = [
 
 插件页面在桌面和手机使用同一个地址。页面声明视口，筛选和菜单支持触摸操作，宽表格使用自己的横向滚动区。开发和发布时按[桌面与手机验收](agents/engineering.md#桌面与手机验收)检查受影响的流程。
 
+页面可声明 `liveRegions: true`，让新版主体在页面可见时用 GET 重新请求该页面并局部更新。渲染结果应有一个带 `data-workbench-refresh-after` 的元素，值为距离下次请求的毫秒数，填 0 可停止。如果此元素是链接，可用同源、同路径的 `href` 固定筛选条件。主体依据响应重新安排下次请求，最短间隔一秒。用唯一且稳定的 `data-workbench-live="区域名"` 标记要更新的非交互区域。当响应的同名区域带有 `data-workbench-live-unavailable` 时，主体保留当前内容。可用 `data-workbench-live-status` 标记显示请求错误的区域。该能力适用于本机、局域网及启用了 `remoteForm` 的本人登录页面，框架允许主体访问文档，插件脚本仍禁用。公开分享页沿用原来的权限。
+
 网页加载可选的页面接口。微信接收器继续调用原有的 `start` 接口。可运行的合成示例见 [local-notice-plugin.mjs](../examples/local-notice-plugin.mjs)。

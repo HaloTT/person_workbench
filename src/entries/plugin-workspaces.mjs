@@ -27,6 +27,9 @@ export async function loadPluginWorkspaces({ file, dataDirectory }) {
         if (page.multipartForm !== undefined && (typeof page.multipartForm !== "boolean" || (page.multipartForm && !page.submit))) {
           throw new Error("文件表单需要明确启用并提供提交函数。");
         }
+        if (page.liveRegions !== undefined && typeof page.liveRegions !== "boolean") {
+          throw new Error("页面局部刷新需要明确启用。");
+        }
         ids.add(page.id);
       }
       return { id: entry.id, title: workspace.title, path, pages: workspace.pages };
@@ -57,8 +60,10 @@ export function pluginForms() {
 
 export function pluginNavigation(workspaces, remote = false) {
   return workspaces.map(({ id, title, pages, unavailable }) => ({
-    id, title, unavailable, pages: pages.map(({ id, title, remoteForm, submit }) => ({
-      id, title, ...(remote && remoteForm === true && typeof submit === "function" && { remoteForm: true }),
-    })),
+    id, title, unavailable, pages: pages.map(({ id, title, remoteForm, submit, liveRegions }) => {
+      const remoteEdit = remote && remoteForm === true && typeof submit === "function";
+      return { id, title, ...(remoteEdit && { remoteForm: true }),
+        ...((!remote || remoteEdit) && liveRegions === true && { liveRegions: true }) };
+    }),
   }));
 }
