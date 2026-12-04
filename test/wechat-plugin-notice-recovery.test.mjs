@@ -21,6 +21,36 @@ function setup(t, transport, db = new DatabaseSync(":memory:")) {
   return { db, receiver, open, key, view };
 }
 
+test("image-first notices wait for image confirmation, then resume text only after restart", async t => {
+  const phases = [];
+  const { receiver, open, view } = setup(t, {
+    async sendImage({clientId}) {
+      phases.push(["image",clientId]);
+      if (phases.length === 1) throw Object.assign(new Error("synthetic rejection"),{apiCode:-9});
+    },
+    async send(_, context, clientId) {
+      phases.push(["text",clientId]);
+      if (phases.length === 3) throw Object.assign(new Error("synthetic rejection"),{apiCode:-9});
+    },
+  });
+  assert.equal(receiver.notify("example",{id:"chart",text:"图文样例",image,imageFirst:true}).status,"queued");
+  await receiver.deliverOne();
+  assert.equal(view().state,"waiting_plugin_image");
+  receiver.accept({msgs:[inbound("fresh-image","image-context")]});
+  await receiver.deliverOne();
+  assert.equal(view().state,"pending");
+  const restarted = open();
+  await restarted.deliverOne();
+  assert.equal(view().state,"waiting_plugin_text");
+  restarted.accept({msgs:[inbound("fresh-text","text-context")]});
+  await restarted.deliverOne();
+  assert.equal(view().state,"sent");
+  assert.deepEqual(phases.map(([phase])=>phase),["image","image","text","text"]);
+  assert.equal(phases[0][1],phases[1][1]);
+  assert.equal(phases[2][1],phases[3][1]);
+  assert.notEqual(phases[0][1],phases[2][1]);
+});
+
 test("expired plugin notices discard pending text and images without allowing duplicate delivery", async t => {
   const sent = [];
   const { db, receiver, view } = setup(t, {

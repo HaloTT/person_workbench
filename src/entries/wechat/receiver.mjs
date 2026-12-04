@@ -454,7 +454,7 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
 
   const expireNotices = db.prepare(`UPDATE outbox SET state='expired',body='',image=NULL
     WHERE expires_at<=? AND state IN ('pending','pending_image','waiting_plugin_text','waiting_plugin_image','undelivered')`);
-  const nextDelivery = db.prepare(`SELECT id, body, note_id, result_ticket, result_text, state, attempts, image_resume_until, expires_at,
+  const nextDelivery = db.prepare(`SELECT id, body, note_id, result_ticket, result_text, state, attempts, image_resume_until, expires_at, image_first,
       image IS NOT NULL AS has_image, CASE WHEN state='pending_image' THEN image END AS image, attachment, attachment_kind
     FROM outbox WHERE state IN ('pending','pending_image') AND next_try<=? ORDER BY rowid LIMIT 1`);
 
@@ -515,9 +515,13 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
         else await transport.sendFile(media);
       } else if (row.state === "pending_image") {
         await transport.sendImage({ bytes: row.image, context, clientId, signal:deliverySignal });
+        if (row.image_first) {
+          db.prepare("UPDATE outbox SET state='pending', attempts=0, next_try=0 WHERE id=?").run(row.id);
+          return true;
+        }
       } else {
         await transport.send(row.body, context, clientId, deliverySignal);
-        if (row.has_image) {
+        if (row.has_image && !row.image_first) {
           db.prepare("UPDATE outbox SET state='pending_image', attempts=0, next_try=0 WHERE id=?").run(row.id);
           return true;
         }
