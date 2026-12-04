@@ -429,7 +429,7 @@ progress, progress::-webkit-progress-bar, .plan-body { background: var(--ui-wash
 .status { color: var(--muted); }
 .status.is-done::before { background: var(--ui-success); }
 .status.is-active::before { background: var(--ui-warning); }
-.status.is-failed, .task-error, .error, .notice, .wechat-settings-status.error, .wechat-notice.error { color: var(--ui-error); }
+.status.is-failed, .task-error, .task-delete, .error, .notice, .wechat-settings-status.error, .wechat-notice.error { color: var(--ui-error); }
 .status.is-failed::before { background: var(--ui-error); }
 .notice { background: var(--ui-wash); border-color: var(--line); }
 .goal-editor { background: var(--wb-glass-overlay); }

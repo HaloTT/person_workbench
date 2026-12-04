@@ -621,6 +621,13 @@ function renderTask(task, scope) {
       else homePrivacy = privacy;
     }
   }
+  const remove = element("button", "text-btn task-delete", "删除");
+  remove.type = "button";
+  remove.dataset.task = task.task_id;
+  remove.dataset.action = "delete";
+  remove.setAttribute("aria-label", "删除任务：" + taskTitle(task));
+  remove.disabled = pendingActions.has(task.task_id);
+  actions.append(remove);
   row.append(details, state, actions);
   if (homePrivacy) row.append(homePrivacy);
   return row;
@@ -737,12 +744,27 @@ async function runTaskAction(event) {
   const id = button.dataset.task;
   const action = button.dataset.action;
   if (pendingActions.has(id)) return;
+  const task = tasks.find(item => item.task_id === id);
+  const title = taskTitle(task || {});
+  const deleting = action === "delete";
+  if (deleting) {
+    const detail = isTaskRunning(task || {}) ? "正在进行的解析会停止，原视频会保留。"
+      : task?.status === "complete" ? "已生成的笔记和原视频会保留。" : "原视频会保留。";
+    if (!window.confirm(`删除「${title}」的解析任务？\n${detail}`)) return;
+  }
   message(notice, "");
   pendingActions.add(id);
   renderTasks();
   try {
-    await api(`/api/tasks/${encodeURIComponent(id)}/${action}`, { method: "POST" });
-    rememberActivity(action === "retry" ? "已重试投递" : "已请求生成笔记", taskTitle(tasks.find(task => task.task_id === id) || {}));
+    const path = `/api/tasks/${encodeURIComponent(id)}`;
+    if (deleting) {
+      await api(path, { method: "DELETE" });
+      tasks = tasks.filter(item => item.task_id !== id);
+      renderTasks();
+    } else {
+      await api(path + "/" + action, { method: "POST" });
+    }
+    rememberActivity(deleting ? "已删除解析任务" : action === "retry" ? "已重试投递" : "已请求生成笔记", title);
     await refreshTasks();
   } catch (error) {
     message(notice, error.message, true);

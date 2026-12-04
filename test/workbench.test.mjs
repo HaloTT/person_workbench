@@ -7,6 +7,7 @@ import { test } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createMcpServer } from "../src/entries/mcp.mjs";
+import { createWebServer } from "../src/entries/web-server.mjs";
 import { extractShareUrl } from "../src/submissions/douyin.mjs";
 import { openStore } from "../src/submissions/store.mjs";
 import { createWorkbench } from "../src/submissions/workbench.mjs";
@@ -58,6 +59,59 @@ async function waitFor(handshake, id, status) {
   } while (Date.now() < deadline);
   assert.fail(`Expected ${status}, got ${result.status}`);
 }
+
+test("deleting a video's task cancels processing, preserves archived notes and permits a new submission", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "workbench-task-delete-"));
+  let transcriptions = 0;
+  let cancelled = false;
+  const workbench = createWorkbench({
+    store: openStore(join(root, "test.sqlite")), dataDirectory: root, extractShareUrl,
+    resolveSource: async () => source,
+    async transcribe(_, { signal }) {
+      if (++transcriptions === 1) {
+        try { await setTimeout(5000, undefined, { signal }); }
+        catch (error) { cancelled = signal.aborted; throw error; }
+      }
+      return transcript;
+    },
+  });
+  const server = createWebServer({ workbench, dataDirectory:root });
+  await new Promise((resolve, reject) => server.once("error",reject).listen(0,"127.0.0.1",resolve));
+  t.after(async () => {
+    await new Promise(resolve => server.close(resolve));
+    await workbench.close();
+    await rm(root,{recursive:true,force:true});
+  });
+  const base = "http://127.0.0.1:" + server.address().port;
+  const { task_id:id } = await workbench.submitVideo(share);
+  const remove = id => fetch(base + "/api/tasks/" + id, {method:"DELETE"});
+  const foreign = await fetch(base + "/api/tasks/" + id, {
+    method:"DELETE", headers:{origin:"https://other.example"},
+  });
+  assert.equal(foreign.status,403);
+  assert.equal((await workbench.listTasks()).length,1);
+  assert.equal((await remove(id)).status,200);
+  assert.equal((await remove(id)).status,200);
+  assert.equal((await fetch(base + "/api/tasks/" + id)).status,404);
+  assert.equal((await fetch(base + "/api/tasks/" + id + "/retry",{method:"POST"})).status,404);
+  assert.equal(cancelled,true);
+  assert.equal((await workbench.getVideoTask(id)).status,"deleted");
+  assert.deepEqual(await workbench.listTasks(),[]);
+
+  const { task_id:next } = await workbench.submitVideo(original);
+  assert.notEqual(next,id);
+  await waitFor({ call:(_, {task_id}) => workbench.getVideoTask(task_id) },next,"ready");
+  await workbench.saveVideoNote(next,{summary:"测试摘要",highlights:[{start:1,end:4,title:"第一段",summary:"测试精华"}]});
+  assert.equal((await remove(next)).status,200);
+  assert.deepEqual(await workbench.listTasks(),[]);
+  assert.equal(workbench.listReadingNotes(10,0)[0].task_id,next);
+  const page = await fetch(base + "/notes/" + next + "/");
+  assert.equal(page.status,200);
+  assert.match(await page.text(),/测试摘要/);
+  assert.equal((await workbench.submitVideo(share)).task_id,next);
+  assert.equal((await workbench.listTasks())[0].task_id,next);
+  assert.equal(transcriptions,2);
+});
 
 test("MCP prepares, validates, and finds a video note after reconnecting", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "person-workbench-test-"));

@@ -386,6 +386,8 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
           if (task.status === "complete") {
             body = `投递 #${source.ticket} 的笔记已完成。`;
             noteId = source.task;
+          } else if (task.status === "deleted") {
+            body = `投递 #${source.ticket} 的视频解析任务已删除。`;
           } else if (task.status !== "failed" && !task.error) {
             const label = { queued: "排队中", transcribing: "正在转录", ready: "转录已就绪", summarizing: "正在整理笔记" }[task.status] || "正在处理";
             body = `投递 #${source.ticket} ${label}。`;
@@ -421,6 +423,9 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
           record(row.ticket, "tool", "恢复中断的视频处理");
           await workbench.retryTask(row.task);
           db.prepare("UPDATE inbox SET next_check=? WHERE ticket=?").run(Date.now() + 3000, row.ticket);
+        } else if (task.status === "deleted") {
+          recovering.delete(row.task);
+          finish(row, `投递 #${row.ticket} 的视频解析任务已删除。`, null, false);
         } else if (task.status === "complete") {
           record(row.ticket, "tool", "已取得归档的视频笔记");
           finish(row, `投递 #${row.ticket} 的笔记已完成。`, row.task);

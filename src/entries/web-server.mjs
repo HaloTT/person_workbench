@@ -517,10 +517,20 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
       const task = taskPath.exec(pathname);
       if (task) {
         const [, id, action] = task;
-        if (!action && req.method === "GET") return json(res, webTask(await workbench.getVideoTask(id)));
+        if (!action && req.method === "DELETE") {
+          if (!await workbench.deleteTask(id.toLowerCase())) throw error(404, "找不到这条投递。");
+          return json(res, { deleted: true });
+        }
+        if (!action && req.method === "GET") {
+          const result = await workbench.getVideoTask(id);
+          if (result.status === "deleted") throw error(404, "这条视频解析任务已删除。");
+          return json(res, webTask(result));
+        }
         if (action && req.method === "POST") {
           const operation = action === "retry" ? workbench.retryTask : workbench.summarizeTask;
-          return json(res, webTask(await operation(id)), 202);
+          const result = await operation(id);
+          if (result.status === "deleted") throw error(404, "这条视频解析任务已删除。");
+          return json(res, webTask(result), 202);
         }
       }
       const reading = readingPath.exec(pathname);

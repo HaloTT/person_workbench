@@ -20,6 +20,7 @@ function publicError({ stage, message }) {
 
 function fromRow(row) {
   if (!row) return null;
+  if (row.deleted_at !== null && row.status !== "complete") return { id:row.id, status:"deleted" };
   // A ready transcript can be claimed for summarization without changing the stored status.
   const summarizing = row.status === "ready" && row.lease_token !== null && row.lease_until > Date.now();
   const interrupted = row.status === "transcribing" && row.lease_until <= Date.now();
@@ -75,13 +76,17 @@ export function openStore(path) {
       status TEXT NOT NULL CHECK (status IN ('queued','transcribing','ready','complete','failed')),
       platform TEXT, source_id TEXT, source TEXT, transcript TEXT, note TEXT, error TEXT,
       lease_token TEXT, lease_until INTEGER,
-      merged_into TEXT REFERENCES submissions(id),
+      merged_into TEXT REFERENCES submissions(id), deleted_at INTEGER,
       UNIQUE(platform, source_id)
     );
     CREATE TABLE IF NOT EXISTS share_urls (
       url TEXT PRIMARY KEY, submission_id TEXT NOT NULL REFERENCES submissions(id)
     );
   `);
+  const hasDeletion = () => db.prepare("PRAGMA table_info(submissions)").all().some(column => column.name === "deleted_at");
+  if (!hasDeletion()) transaction(() => {
+    if (!hasDeletion()) db.exec("ALTER TABLE submissions ADD COLUMN deleted_at INTEGER");
+  });
 
   const byId = db.prepare(`
     SELECT task.* FROM submissions lookup
@@ -101,14 +106,15 @@ export function openStore(path) {
   function findBySource(platform, id) { return fromRow(bySource.get(platform, id)); }
 
   const recent = db.prepare(`SELECT id, share_url, status, source, note, error, lease_token, lease_until,
-    transcript IS NOT NULL AS has_transcript FROM submissions WHERE merged_into IS NULL ORDER BY rowid DESC LIMIT ?`);
+    deleted_at, transcript IS NOT NULL AS has_transcript FROM submissions
+    WHERE merged_into IS NULL AND deleted_at IS NULL ORDER BY rowid DESC LIMIT ?`);
   function listRecent(limit = 50) {
     if (!Number.isSafeInteger(limit) || limit < 0) throw new Error("查询条数必须是非负整数。");
     return recent.all(limit).map(fromRow);
   }
 
   const pendingUploadSummary = db.prepare(`SELECT * FROM submissions
-    WHERE platform = 'upload' AND status = 'ready' AND merged_into IS NULL AND transcript IS NOT NULL
+    WHERE platform = 'upload' AND status = 'ready' AND merged_into IS NULL AND deleted_at IS NULL AND transcript IS NOT NULL
       AND error IS NULL AND (lease_token IS NULL OR lease_until <= ?)
     ORDER BY rowid LIMIT 1`);
   function findPendingUploadSummary() { return fromRow(pendingUploadSummary.get(Date.now())); }
@@ -132,6 +138,26 @@ export function openStore(path) {
       db.exec("ROLLBACK");
       throw error;
     }
+  }
+
+  function deleteTask(id) {
+    return transaction(() => {
+      const row = byId.get(id);
+      if (!row) return null;
+      if (row.deleted_at === null) {
+        db.prepare("UPDATE submissions SET deleted_at = ?, lease_token = NULL, lease_until = NULL WHERE id = ?")
+          .run(Date.now(), row.id);
+        if (row.status !== "complete") {
+          db.prepare("DELETE FROM share_urls WHERE submission_id = ?").run(row.id);
+          db.prepare("UPDATE submissions SET platform = NULL, source_id = NULL WHERE id = ?").run(row.id);
+        }
+      }
+      return row.id;
+    });
+  }
+
+  function restoreArchivedTask(id) {
+    db.prepare("UPDATE submissions SET deleted_at = NULL WHERE id = ? AND status = 'complete' AND deleted_at IS NOT NULL").run(id);
   }
 
   function recordResolutionFailure(shareUrl, error) {
@@ -199,7 +225,7 @@ export function openStore(path) {
     const token = randomUUID();
     const now = Date.now();
     const result = db.prepare(`UPDATE submissions SET status = 'transcribing', lease_token = ?, lease_until = ?
-      WHERE id = (SELECT COALESCE(merged_into, id) FROM submissions WHERE id = ?) AND source IS NOT NULL AND
+      WHERE id = (SELECT COALESCE(merged_into, id) FROM submissions WHERE id = ?) AND deleted_at IS NULL AND source IS NOT NULL AND
         (status IN ('queued', 'failed') OR (status = 'transcribing' AND lease_until <= ?))`)
       .run(token, now + leaseDuration, id, now);
     return result.changes ? token : null;
@@ -248,7 +274,7 @@ export function openStore(path) {
     const now = Date.now();
     const result = db.prepare(`UPDATE submissions SET lease_token = ?, lease_until = ?, error = NULL
       WHERE id = (SELECT COALESCE(merged_into, id) FROM submissions WHERE id = ?)
-      AND status = 'ready' AND transcript IS NOT NULL AND (lease_token IS NULL OR lease_until <= ?)`)
+      AND status = 'ready' AND deleted_at IS NULL AND transcript IS NOT NULL AND (lease_token IS NULL OR lease_until <= ?)`)
       .run(token, now + leaseDuration, id, now);
     return result.changes ? token : null;
   }
@@ -290,7 +316,7 @@ export function openStore(path) {
     goals: createGoalStore(db),
     readingFeedback: createReadingFeedbackStore(db),
     findByShareUrl, findById, findBySource, listRecent, findPendingUploadSummary,
-    listArchivedSources, recordResolutionFailure, registerSource,
+    listArchivedSources, recordResolutionFailure, registerSource, deleteTask, restoreArchivedTask,
     claimTranscription, renewTranscription, markTranscriptReady, markTranscriptionFailed,
     claimSummary, renewSummary, markSummaryFailed, saveNote,
     close: () => db.close()

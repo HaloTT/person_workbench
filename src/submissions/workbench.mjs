@@ -92,6 +92,7 @@ export function createWorkbench({ store, dataDirectory, extractShareUrl, resolve
       const transcript = await transcribe(source, { signal });
       store.markTranscriptReady(id, token, transcript);
     } catch (error) {
+      if (store.findById(id)?.status === "deleted") return;
       store.markTranscriptionFailed(id, token, failure("transcription", error));
     }
   }
@@ -132,15 +133,19 @@ export function createWorkbench({ store, dataDirectory, extractShareUrl, resolve
   async function submitUpload(source) {
     if (closing) throw new Error("工作台正在关闭，请重新连接后投递。");
     const task = store.registerSource("upload:" + source.id, source);
+    store.restoreArchivedTask(task.id);
     startTranscription(task, { ...task.source, localPath: localVideo(task.source) });
     return taskView(store.findById(task.id));
   }
 
-  async function submitVideo(shareText) {
+  async function submitVideo(shareText) { return submitSharedVideo(shareText); }
+
+  async function submitSharedVideo(shareText, retryId) {
     if (closing) throw new Error("工作台正在关闭，请重新连接后投递。");
     const shareUrl = extractShareUrl(shareText);
     const known = store.findByShareUrl(shareUrl);
     if (known && (["ready", "summarizing", "complete"].includes(known.status) || activeJobs.has(known.id))) {
+      if (!retryId && known.status === "complete") store.restoreArchivedTask(known.id);
       return taskView(known);
     }
 
@@ -149,13 +154,18 @@ export function createWorkbench({ store, dataDirectory, extractShareUrl, resolve
       source = await resolveSource(shareUrl);
     } catch (error) {
       if (closing) throw error;
+      const retry = retryId && store.findById(retryId);
+      if (retry?.status === "deleted") return taskView(retry);
       if (known?.source) return { ...await taskView(known), retry_error: failure("resolution", error) };
       return taskView(store.recordResolutionFailure(shareUrl, failure("resolution", error)));
     }
 
     if (closing) throw new Error("工作台正在关闭，请重新连接后投递。");
 
+    const retry = retryId && store.findById(retryId);
+    if (retry?.status === "deleted") return taskView(retry);
     const task = store.registerSource(shareUrl, source);
+    if (!retryId) store.restoreArchivedTask(task.id);
     if (source.mediaUrl) playbackSources.set(task.id, source.mediaUrl);
     if (task.status !== "ready" && task.status !== "complete") startTranscription(task, source);
     return taskView(store.findById(task.id));
@@ -220,11 +230,20 @@ export function createWorkbench({ store, dataDirectory, extractShareUrl, resolve
   async function retryTask(taskId) {
     const task = store.findById(taskId);
     if (!task) throw new Error("找不到这条投递。");
+    if (task.status === "deleted") return taskView(task);
     if (task.source?.platform === "upload") {
       startTranscription(task, { ...task.source, localPath: localVideo(task.source) });
       return taskView(store.findById(task.id));
     }
-    return submitVideo(task.shareUrl);
+    return submitSharedVideo(task.shareUrl, taskId);
+  }
+
+  function deleteTask(taskId) {
+    const id = store.deleteTask(taskId);
+    if (!id) return false;
+    activeJobs.get(id)?.controller.abort(new Error("视频解析任务已删除。"));
+    playbackSources.delete(id);
+    return true;
   }
 
   async function personalize(task, note, signal) {
@@ -251,7 +270,9 @@ export function createWorkbench({ store, dataDirectory, extractShareUrl, resolve
         await saveVideoNote(task.id, result, token);
       } catch (error) {
         if (closing && task.source.platform === "upload") return; // The web worker can reclaim the expired lease.
-        if (store.findById(task.id)?.status !== "complete") {
+        const status = store.findById(task.id)?.status;
+        if (status === "deleted") return;
+        if (status !== "complete") {
           store.markSummaryFailed(task.id, token, failure("summary", error));
         } else {
           throw error;
@@ -263,6 +284,7 @@ export function createWorkbench({ store, dataDirectory, extractShareUrl, resolve
   async function summarizeTask(taskId) {
     const task = store.findById(taskId);
     if (!task) throw new Error("找不到这条投递。");
+    if (task.status === "deleted") return taskView(task);
     if (task.status === "complete" || task.status === "summarizing") return taskView(task);
     if (!summarize || task.status !== "ready") throw new Error("请等本机转录完成后再生成笔记。");
     startSummary(task);
@@ -304,7 +326,7 @@ export function createWorkbench({ store, dataDirectory, extractShareUrl, resolve
   if (autoSummarizeUploads && summarize) void processUploadNotes();
 
   return { submitVideo, submitUpload, getVideoTask, saveVideoNote, renderReadingPage, exportReadingPage,
-    readArchivedNote, listTasks, listReadingNotes, retryTask, summarizeTask,
+    readArchivedNote, listTasks, listReadingNotes, retryTask, summarizeTask, deleteTask,
     getTranscript, getUpload, listGoals: store.goals.list, saveGoal: store.goals.save,
     getGoalInterview: goalInterviews?.get, advanceGoalInterview: goalInterviews?.advance, readingFeedback, close };
 }
