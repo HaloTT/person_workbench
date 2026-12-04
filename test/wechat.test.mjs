@@ -5,6 +5,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { runAssistantTask } from "../src/entries/wechat/assistant.mjs";
 import { createIlink, downloadMedia, loginOwner } from "../src/entries/wechat/ilink.mjs";
 import { createReceiver } from "../src/entries/wechat/receiver.mjs";
 import { protectWechatDirectory } from "../src/entries/wechat/private-directory.mjs";
@@ -78,6 +81,48 @@ async function workspace(t) {
   t.after(() => rm(directory, { force: true, recursive: true }));
   return directory;
 }
+
+test("development uses committed source to prepare an isolated draft without asking for an anchor", async t => {
+  const directory = await workspace(t);
+  const path = "src/entries/wechat/capabilities.mjs";
+  const original = await readFile(new URL("../" + path, import.meta.url), "utf8");
+  const request = "请把微信开发能力的设置名称改成「代码草案」，请另一个 Agent 检查。";
+  let calls = 0;
+  const reply = await runAssistantTask({ mode: "development", text: request }, {
+    dataDirectory: directory,
+    async generate(prompt, schema, signal, options) {
+      calls++;
+      assert.equal(options.disableExtraTools, true);
+      assert.ok(signal instanceof AbortSignal);
+      assert.deepEqual(JSON.parse(prompt.split("\n").at(-1)), { request });
+      const { command, args } = options.mcpServers.workbench_source;
+      const client = new Client({ name: "test-development-agent", version: "1.0.0" });
+      try {
+        await client.connect(new StdioClientTransport({ command, args }));
+        assert.ok((await client.listTools()).tools.some(tool => tool.name === "delegate_development"));
+        async function call(name, args) {
+          return client.callTool({ name, arguments: args });
+        }
+        const matches = JSON.parse((await call("search_source", { query: "wechatCapabilityLabels" })).content[0].text);
+        assert.ok(matches.paths.includes(path));
+        const output = await call("read_source", { path, start_line: 8 });
+        assert.match(JSON.parse(output.content[0].text).text, /development: "开发任务"/);
+        for (const hidden of [".workbench/local.env", "plugins/finance/package.json", "src/../README.md"]) {
+          assert.equal((await call("read_source", { path: hidden })).isError, true);
+        }
+      } finally {
+        await client.close();
+      }
+      return { summary: "更新微信设置名称。", edits: [{ path, before: 'development: "开发任务"', after: 'development: "代码草案"' }] };
+    }
+  });
+  assert.equal(calls, 1);
+  assert.match(reply, /已通过语法检查/);
+  const jobs = join(directory, "assistant-jobs");
+  const [job] = await readdir(jobs);
+  assert.match(await readFile(join(jobs, job, path), "utf8"), /development: "代码草案"/);
+  assert.equal(await readFile(new URL("../" + path, import.meta.url), "utf8"), original);
+});
 
 test("only bound owner's DM is queued, replays after reopen are idempotent, results can be retrieved again", async t => {
   let db;
