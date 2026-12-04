@@ -588,11 +588,12 @@ let pendingFrame;
 let stopLiveRegions;
 let frameTimeout;
 let framePath;
-let workspaceKeydown;
+let workspaceKeyListener;
+const workspaceKeyEvents = ["keydown", "keyup"];
 
-export function onWorkspaceKeydown(listener) {
-  workspaceKeydown = listener;
-  document.addEventListener("keydown", listener);
+export function onWorkspaceKey(listener) {
+  workspaceKeyListener = listener;
+  for (const type of workspaceKeyEvents) document.addEventListener(type, listener);
 }
 
 export function workspacePluginPages() {
@@ -683,7 +684,8 @@ function showPluginFrame(path, title, { ownerForm, liveRegions }) {
     showStatus("");
   }, { once: true });
   if (ownerForm || liveRegions) frame.addEventListener("load", () => {
-    if (activeFrame === frame && workspaceKeydown) frame.contentDocument?.addEventListener("keydown", workspaceKeydown);
+    if (activeFrame !== frame || !workspaceKeyListener) return;
+    for (const type of workspaceKeyEvents) frame.contentDocument?.addEventListener(type, workspaceKeyListener);
   });
   if (liveRegions) stopLiveRegions = followLiveRegions(frame, new URL(path, location.href));
   frameTimeout = setTimeout(() => {

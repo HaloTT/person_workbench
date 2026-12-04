@@ -362,8 +362,19 @@ body { overflow-x: clip; }
 .home-intro p { margin-top: .35rem; font-size: .875rem; }
 .compose-button { white-space: nowrap; }
 .workspace-shortcut-toggle { min-height: 44px; white-space: nowrap; }
-.workspace-shortcut-toggle kbd, .submission-keys kbd, .submission-command kbd { padding: .1rem .28rem; border: 1px solid currentColor; border-radius: 4px; font: 500 .65rem/1.25 ui-monospace, Consolas, monospace; }
+.workspace-shortcut-toggle kbd, .submission-keys kbd, .submission-command kbd, .shortcut-guide kbd { padding: .1rem .28rem; border: 1px solid currentColor; border-radius: 4px; font: 500 .65rem/1.25 ui-monospace, Consolas, monospace; }
 .workspace-shortcut-toggle kbd { opacity: .83; margin-left: .2rem; }
+.shortcut-guide { position: fixed; z-index: 12; inset: max(4.3rem, env(safe-area-inset-top)) 0 auto; margin: 0 auto; width: min(26rem, calc(100% - 1.4rem)); max-height: calc(100dvh - 5rem); overflow: auto; padding: .72rem .95rem; border: 1px solid var(--wb-glass-rim); border-radius: 14px; background: var(--wb-glass-overlay); color: var(--ink); pointer-events: none; }
+.shortcut-guide h2 { font-size: .95rem; margin: 0 0 .35rem; }
+.shortcut-guide dl, .shortcut-guide dd { margin: 0; }
+.shortcut-guide dl { display: grid; gap: .15rem .8rem; }
+.shortcut-guide dl div { display: flex; gap: .65rem; min-height: 1.85rem; align-items: center; justify-content: space-between; padding: .18rem .1rem; border-top: 1px solid var(--line); font-size: .82rem; }
+.shortcut-guide dt { overflow-wrap: anywhere; }
+.shortcut-guide kbd { color: var(--green); white-space: nowrap; }
+@media (max-height: 34rem) and (min-width: 36rem) {
+  .shortcut-guide { inset-block-start: max(2rem, env(safe-area-inset-top)); width: min(42rem, calc(100% - 1.4rem)); }
+  .shortcut-guide dl { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 .home-overview { display: grid; grid-template-columns: minmax(0, 1.8fr) minmax(0, 1fr); gap: .9rem; align-items: start; }
 #overview-status { grid-column: 1 / -1; padding: .6rem 0; }
 .home-queues { display: grid; gap: .9rem; min-width: 0; }

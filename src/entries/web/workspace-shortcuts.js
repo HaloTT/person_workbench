@@ -1,4 +1,4 @@
-import { $, element, onWorkspaceKeydown, openWorkspaceRoute, workspacePluginPages } from "./navigation.js";
+import { $, element, onWorkspaceKey, openWorkspaceRoute, workspacePluginPages } from "./navigation.js";
 
 const searchText = value => value.normalize("NFKC").toLowerCase();
 
@@ -13,6 +13,7 @@ export function setupWorkspaceShortcuts({ createGoal, refreshTasks }) {
   const opener = $("open-shortcuts");
   const search = $("submission-search");
   const list = $("submission-commands");
+  const guide = $("shortcut-guide");
   const isApple = /Mac|iPhone|iPad/u.test(navigator.userAgent);
   const modifier = isApple ? "Meta" : "Control";
   const keyLabel = key => isApple ? `⌘⌥ ${key}` : `Ctrl Alt ${key}`;
@@ -46,6 +47,29 @@ export function setupWorkspaceShortcuts({ createGoal, refreshTasks }) {
       key: page.overview || key > 9 ? undefined : String(key++),
       mark: "◇", label: page.title, hint: page.plugin, route: page.path, terms: page.id,
     }))];
+  }
+
+  function renderGuide() {
+    $("shortcut-guide-list").replaceChildren(...commands().filter(action => action.key).map(action => {
+      const row = element("div");
+      const key = element("dd");
+      key.append(element("kbd", "", keyLabel(action.key)));
+      row.append(element("dt", "", action.label), key);
+      return row;
+    }));
+  }
+
+  function openGuide() {
+    if (!guide.hidden) return;
+    renderGuide();
+    guide.hidden = false;
+    guide.showPopover?.();
+  }
+
+  function closeGuide() {
+    if (guide.hidden) return;
+    guide.hidePopover?.();
+    guide.hidden = true;
   }
 
   function highlight(index) {
@@ -115,6 +139,7 @@ export function setupWorkspaceShortcuts({ createGoal, refreshTasks }) {
 
   function open() {
     if (panel.open) return;
+    closeGuide();
     previousFocus = document.activeElement;
     search.value = "";
     panel.showModal();
@@ -123,6 +148,7 @@ export function setupWorkspaceShortcuts({ createGoal, refreshTasks }) {
 
   function select(action) {
     if (!action) return;
+    closeGuide();
     if (action.mode) return show(action.mode);
     if (panel.open) panel.close("action");
     if (action.route) openWorkspaceRoute(action.route);
@@ -158,19 +184,40 @@ export function setupWorkspaceShortcuts({ createGoal, refreshTasks }) {
   });
   document.addEventListener("workbench:plugins-loaded", () => {
     if (panel.open && mode === "menu") loadChoices();
+    if (!guide.hidden) renderGuide();
   });
-  onWorkspaceKeydown(event => {
-    if (event.defaultPrevented || event.repeat || event.isComposing || event.shiftKey ||
-        !(event.ctrlKey || event.metaKey) || event.getModifierState("AltGraph")) return;
+  window.addEventListener("blur", closeGuide);
+  document.addEventListener("visibilitychange", closeGuide);
+  document.addEventListener("pointerdown", closeGuide);
+  onWorkspaceKey(event => {
+    if (event.type === "keyup") {
+      if (!guide.hidden && (event.key === "Alt" || !event.altKey)) {
+        if (event.key === "Alt") event.preventDefault();
+        closeGuide();
+      }
+      return;
+    }
+    if (event.defaultPrevented || event.repeat || event.isComposing || event.shiftKey || event.getModifierState("AltGraph")) return;
     const modal = document.querySelector("dialog:modal");
     if (modal && modal !== panel) return;
+    const editing = event.target !== search && event.target.closest?.("input,textarea,select,[contenteditable]");
+    if (event.key === "Alt" && !event.ctrlKey && !event.metaKey && (!panel.open || mode === "menu")) {
+      if (!editing) event.preventDefault();
+      openGuide();
+      return;
+    }
+    if (event.key === "Escape" && !guide.hidden) {
+      event.preventDefault();
+      closeGuide();
+      return;
+    }
+    if (!(event.ctrlKey || event.metaKey)) return;
     if (!event.altKey && event.key.toLowerCase() === "k") {
       event.preventDefault();
       open();
       return;
     }
-    if (!event.altKey || (panel.open && mode !== "menu") ||
-        (event.target !== search && event.target.closest?.("input,textarea,select,[contenteditable]"))) return;
+    if (!event.altKey || (panel.open && mode !== "menu") || editing) return;
     const digit = /^Digit([1-9])$/u.exec(event.code)?.[1];
     const action = digit && commands().find(command => command.key === digit);
     if (!action) return;
