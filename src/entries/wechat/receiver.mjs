@@ -66,7 +66,7 @@ function actions(message, commands) {
 
 export function createReceiver({ db, account, workbench, transport, dataDirectory, urlFor, shortenVideoUrl, remoteWorkspace,
   readResult = task => buildResultAttachment(task, workbench.renderReadingPage), generate, runAssistant = runAssistantTask, searchWeb = searchWechatWeb }) {
-  const { enqueue: queue, enqueuePluginImages, notify, rememberResultText } = createWechatOutbox(db);
+  const { enqueue: queue, enqueueAgentAttachments, notify, rememberResultText } = createWechatOutbox(db);
   db.exec(`PRAGMA busy_timeout=3000; PRAGMA secure_delete=ON;
     CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS inbox(
@@ -82,6 +82,15 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
   }
   const { record } = createWechatActivity(db);
   const commands = new Map();
+  const agentTools = new Map();
+  function registerWechatAgentTool(pluginId, { name, description, handle } = {}, lifecycle) {
+    const id = pluginId + "/" + name;
+    if (typeof name !== "string" || !/^[a-z][a-z0-9_-]{0,39}$/u.test(name) ||
+        typeof description !== "string" || !description.trim() || description.length > 600 ||
+        typeof handle !== "function" || agentTools.has(id)) throw new Error("无效或重复的微信 Agent 工具。");
+    agentTools.set(id,{ id, description:description.trim(), handle, lifecycle });
+    lifecycle.addEventListener("abort",() => agentTools.delete(id),{once:true});
+  }
   function registerWechatCommand(pluginId, { match, handle } = {}, lifecycle) {
     if (!(match instanceof RegExp) || match.global || match.sticky || typeof handle !== "function" || commands.has(pluginId)) {
       throw new Error("插件可注册一项微信指令，需要无 g、y 标记的正则和处理函数。");
@@ -186,36 +195,50 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
 
   // A plugin binds writes to the stable message id and returns the same receipt on replay.
   db.exec("UPDATE inbox SET state='new' WHERE kind='plugin-command' AND state='plugin_running'");
+
+  function finishAgentReply(row, reply, userText) {
+    if (typeof reply === "string" && reply.trim()) {
+      finish(row,reply.trim().slice(0,3000),null,true,userText);
+      return;
+    }
+    const { images = [], files = [], text } = reply ?? {};
+    if (!Array.isArray(images) || !Array.isArray(files) || !(images.length + files.length) ||
+        (text !== undefined && typeof text !== "string")) throw new Error("Empty plugin reply");
+    transaction(() => {
+      enqueueAgentAttachments(row.ticket,images,files);
+      const body = text?.trim().slice(0,3000);
+      if (body) complete(row.ticket,body,null,true,userText);
+      else {
+        const summary = `已回复 ${images.length + files.length} 个附件。`;
+        db.prepare("UPDATE inbox SET state='done',payload=NULL,result=? WHERE ticket=?").run(summary,row.ticket);
+        remember(row.ticket,userText,summary);
+      }
+    });
+  }
+
   async function processPluginCommand(row, signal) {
-    const { pluginIds, text } = JSON.parse(row.payload);
-    if (pluginIds.length !== 1) {
+    const { pluginIds, agentTool, text, userText } = JSON.parse(row.payload);
+    if (!agentTool && pluginIds.length !== 1) {
       finish(row, "这条消息同时匹配多个插件（" + pluginIds.join("、") + "）。请把要办理的事项分别说清楚。");
       return;
     }
-    const [pluginId] = pluginIds;
-    const command = commands.get(pluginId);
+    const commandId = agentTool ?? pluginIds[0];
+    const command = agentTool ? agentTools.get(commandId) : commands.get(commandId);
     if (!command) { finish(row, "处理这条消息的插件已停用。", null, false); return; }
+    const capabilities = readCapabilities();
+    if (agentTool && !capabilities?.conversation) {
+      finish(row,disabledCapabilityMessage("conversation"),null,false);
+      return;
+    }
     const claimed = db.prepare("UPDATE inbox SET state='plugin_running' WHERE ticket=? AND state='new'").run(row.ticket);
     if (!claimed.changes) return;
-    const id = createHash("sha256").update(JSON.stringify([account.bot, account.owner, pluginId, row.message_key])).digest("hex");
+    const id = createHash("sha256").update(JSON.stringify([account.bot, account.owner, commandId, row.message_key])).digest("hex");
     const stop = signal ? AbortSignal.any([signal, command.lifecycle]) : command.lifecycle;
     try {
-      record(row.ticket, "tool", "将本人指令交给插件", pluginId);
+      record(row.ticket, "tool", agentTool ? "调用已安装的 Agent 工具" : "将本人指令交给插件", commandId);
       const reply = await command.handle({ id, text, signal: stop });
       stop.throwIfAborted();
-      if (typeof reply === "string" && reply.trim()) {
-        finish(row, reply.trim().slice(0, 3000));
-        return;
-      }
-      if (!Array.isArray(reply?.images) || !reply.images.length ||
-          (reply.text !== undefined && typeof reply.text !== "string")) throw new Error("Empty plugin reply");
-      transaction(() => {
-        enqueuePluginImages(row.ticket,reply.images);
-        const body = reply.text?.trim().slice(0,3000);
-        if (body) complete(row.ticket,body);
-        else db.prepare("UPDATE inbox SET state='done',payload=NULL,result=? WHERE ticket=?")
-          .run(`已生成 ${reply.images.length} 张图片。`,row.ticket);
-      });
+      finishAgentReply(row,reply,capabilities?.conversationHistory ? userText ?? (agentTool ? null : text) : null);
     } catch (error) {
       if (stop.aborted) throw error;
       finish(row, "插件未能返回处理结果。请查看插件中的记录。", null, false);
@@ -286,8 +309,9 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
       record(row.ticket, "tool", "后台助手开始处理任务");
       const answer = await runAssistant(action, { signal, dataDirectory, ticket: row.ticket,
         onActivity: (type, label, detail) => record(row.ticket, type, label, detail) });
-      if (typeof answer !== "string" || !answer.trim()) throw new Error("Empty assistant output");
-      finish(row, `助手任务 #${row.ticket}\n${answer.trim().slice(0, 3000)}`);
+      if (typeof answer === "string" && answer.trim()) {
+        finish(row, `助手任务 #${row.ticket}\n${answer.trim().slice(0, 3000)}`);
+      } else finishAgentReply(row,answer);
     } catch (error) {
       if (signal?.aborted) throw error;
       const detail = action?.mode === "development" ? "请先查看任务输出目录，再决定如何继续。" : "可以稍后重新发送。";
@@ -346,7 +370,7 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
         const history = capabilities.conversationHistory ? historyBefore(row.ticket) : [];
         let reply;
         try { reply = await interpretWechatMessage({ text, recent, assistantTickets, history,
-          direct: direct === true, capabilities, workbench, generate, signal,
+          direct: direct === true, agentTools:[...agentTools.values()], capabilities, workbench, generate, signal,
           onActivity: (type, label, detail) => record(row.ticket, type, label, detail) }); }
         catch (error) {
           if (signal?.aborted) throw error;
@@ -362,6 +386,13 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
           return true;
         }
         if (reply.action === "development" && direct === true) { queueDevelopment(row, text, history, rememberText); return true; }
+        if (reply.action === "agent_tool") {
+          const payload = JSON.stringify({agentTool:reply.toolId,text:reply.query,userText:rememberText});
+          const switched = db.prepare("UPDATE inbox SET kind='plugin-command',payload=? WHERE ticket=? AND kind='conversation' AND state='new'")
+            .run(payload,row.ticket);
+          if (switched.changes) await processPluginCommand({ ...row, payload },signal);
+          return true;
+        }
         if (reply.action === "assistant_status") {
           finish(row, assistantStatus(reply.ticket, row.ticket) || "我还没找到你说的那个助手任务。", null, true, rememberText);
           return true;
@@ -576,7 +607,7 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
     }
     return true;
   }
-  return { accept, processOne, deliverOne, notify, registerWechatCommand, cursor: () => getMeta("cursor") };
+  return { accept, processOne, deliverOne, notify, registerWechatCommand, registerWechatAgentTool, cursor: () => getMeta("cursor") };
 }
 
 export async function runReceiver({ account, directory, dataDirectory, signal }) {
@@ -606,6 +637,7 @@ export async function runReceiver({ account, directory, dataDirectory, signal })
     stopPlugins = await startConfiguredPlugins({
       file: process.env.WORKBENCH_PLUGINS_FILE, signal: stop,
       notify: receiver.notify, readArchivedNote: workbench.readArchivedNote, registerWechatCommand: receiver.registerWechatCommand,
+      registerWechatAgentTool: receiver.registerWechatAgentTool,
       publishReadingPage: readingLinks && process.env.WORKBENCH_WECHAT_PUBLIC_PORT
         ? (pluginId, { id, html } = {}) => publishPluginReadingPage({ dataDirectory, readingLinks, pluginId, id, html })
         : undefined,

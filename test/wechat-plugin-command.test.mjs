@@ -13,13 +13,13 @@ const textItem = text => ({ type: 1, text_item: { text } });
 const inbound = (message_id, item_list, extra = {}) => ({ message_id, item_list, message_type: 1,
   from_user_id: account.owner, to_user_id: account.bot, context_token: "synthetic-context", ...extra });
 
-function setup(t) {
+function setup(t, generate = async () => ({ action:"reply", text:"普通对话" })) {
   const db = new DatabaseSync(":memory:");
   t.after(() => db.close());
   const sent = [];
   const open = () => createReceiver({ db, account, workbench: {}, dataDirectory: ".",
-    transport: { send: async body => sent.push(body), sendImage:async ({filename}) => sent.push(filename) },
-    generate: async () => ({ action: "reply", text: "普通对话" }) });
+    transport: { send: async body => sent.push(body), sendImage:async ({filename}) => sent.push(filename),
+      sendFile:async ({filename}) => sent.push(filename) }, generate });
   return { open, db, sent };
 }
 
@@ -74,6 +74,44 @@ test("one original plugin command replies with two PNGs, no text, even after rep
   while (await receiver.deliverOne()) {}
   assert.deepEqual(sent,["合成一.png","合成二.png"]);
   assert.equal(db.prepare("SELECT count(*) AS n FROM outbox WHERE state='sent'").get().n,2);
+});
+
+test("the conversation agent can select any registered read-only tool and relay its original result", async t => {
+  const pending = [
+    { action:"tool:finance/intraday", text:"合成甲", ticket:0, facts:[] },
+    { action:"tool:finance/intraday", text:"合成乙", ticket:0, facts:[] },
+    { action:"tool:records/export", text:"合成清单", ticket:0, facts:[] },
+    { action:"tool:finance/intraday", text:"不应调用", ticket:0, facts:[] },
+  ];
+  const {open,db,sent}=setup(t,async (prompt,schema) => {
+    const payload=JSON.parse(prompt.split("\n").at(-1));
+    const upcoming=pending.shift();
+    const actions=schema.properties.action.enum;
+    if (payload.message==="同样给乙一张") assert.ok(payload.history.some(turn=>turn.text==="把甲的走势做成图片给我"));
+    if (payload.message==="引用的查询") assert.ok(!actions.some(action=>action.startsWith("tool:")));
+    else assert.ok(actions.includes(upcoming.action));
+    return upcoming;
+  });
+  const receiver=open();
+  const signal=new AbortController().signal;
+  const calls=[];
+  const png=Buffer.from("89504e470d0a1a0a","hex");
+  receiver.registerWechatAgentTool("finance",{
+    name:"intraday", description:"获取当前走势图图片。",
+    handle({text}) { calls.push(text); return {images:[{filename:text+".png",mimeType:"image/png",bytes:png}]}; },
+  },signal);
+  receiver.registerWechatAgentTool("records",{
+    name:"export", description:"返回只读清单文件。",
+    handle({text}) { calls.push(text); return {files:[{filename:"合成清单.csv",bytes:Buffer.from("示例\n一")}],text:"已导出。"}; },
+  },signal);
+  for (const [index,text] of ["把甲的走势做成图片给我","同样给乙一张","把清单导出为文件","引用的查询"].entries()) {
+    receiver.accept({msgs:[inbound("agent-" + index,[textItem(text)],index===3 ? {ref_msg:{}} : {})]});
+    await receiver.processOne(undefined,"conversation");
+    while (await receiver.deliverOne()) {}
+  }
+  assert.deepEqual(calls,["合成甲","合成乙","合成清单"]);
+  assert.deepEqual(sent.slice(0,4),["合成甲.png","合成乙.png","合成清单.csv","已导出。"]);
+  assert.equal(db.prepare("SELECT kind FROM inbox WHERE ticket=4").get().kind,"conversation");
 });
 
 test("an interrupted plugin write replays with its original ID and returns the recorded receipt once", async t => {

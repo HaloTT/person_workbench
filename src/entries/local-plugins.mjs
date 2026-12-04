@@ -32,7 +32,7 @@ export async function readConfiguredPlugins(file) {
   return plugins.map(entry => ({ ...entry, url: pathToFileURL(resolve(dirname(file), entry.module)).href }));
 }
 
-export async function startConfiguredPlugins({ file, signal, notify, readArchivedNote, publishReadingPage, registerWechatCommand }) {
+export async function startConfiguredPlugins({ file, signal, notify, readArchivedNote, publishReadingPage, registerWechatCommand, registerWechatAgentTool }) {
   const plugins = await readConfiguredPlugins(file);
   if (!plugins.length) return;
 
@@ -61,6 +61,10 @@ export async function startConfiguredPlugins({ file, signal, notify, readArchive
             registerWechatCommand: registerWechatCommand && (command => {
               lifecycle.throwIfAborted();
               registerWechatCommand(entry.id, command, lifecycle);
+            }),
+            registerWechatAgentTool: registerWechatAgentTool && (tool => {
+              lifecycle.throwIfAborted();
+              registerWechatAgentTool(entry.id, tool, lifecycle);
             }),
             async notify(notice) {
               lifecycle.throwIfAborted();

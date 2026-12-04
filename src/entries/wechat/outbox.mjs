@@ -88,19 +88,27 @@ export function createWechatOutbox(db) {
     insertAttachment.run(id, filename, time, bytes, kind, digest);
   }
 
-  function enqueuePluginImages(ticket, images) {
-    if (!Array.isArray(images) || images.length > 5) throw new Error("插件一次最多回复五张图片。");
+  function enqueueAgentAttachments(ticket, images, files) {
+    if (!Array.isArray(images) || !Array.isArray(files) || images.length + files.length > 5) {
+      throw new Error("助手一次最多回复五个附件。");
+    }
     const time = Date.now();
-    for (const [index,image] of images.entries()) {
-      if (typeof image?.filename !== "string" || !/^[\p{L}\p{N}_. -]{1,96}\.png$/iu.test(image.filename)) {
-        throw new Error("插件回复图片需要有效的 PNG 文件名。");
+    const parts = [...images.map(item => ({item,kind:"image"})), ...files.map(item => ({item,kind:"file"}))];
+    for (const [index,{ item, kind }] of parts.entries()) {
+      const filename = item?.filename;
+      if (typeof filename !== "string" || !/^[\p{L}\p{N}_][\p{L}\p{N}_. -]{0,110}\.[a-z0-9]{1,12}$/iu.test(filename) ||
+          (kind === "image" && !/\.png$/iu.test(filename))) {
+        throw new Error("助手附件需要有效的文件名。");
       }
-      const bytes = noticeImageBytes(image);
-      enqueueAttachment(`plugin-reply:${index + 1}:${ticket}`,image.filename,time,{
-        bytes, kind:"image", digest:createHash("sha256").update(bytes).digest("hex"),
+      const bytes = kind === "image" ? noticeImageBytes(item) : item.bytes;
+      if (!(bytes instanceof Uint8Array) || !bytes.byteLength || bytes.byteLength > maxMediaBytes) {
+        throw new Error("助手附件需要提供有效的文件内容，最大 100 MiB。");
+      }
+      enqueueAttachment(`plugin-reply:${index + 1}:${ticket}`,filename,time,{
+        bytes, kind, digest:createHash("sha256").update(bytes).digest("hex"),
       });
     }
   }
 
-  return { enqueue, enqueueAttachment, enqueuePluginImages, notify, rememberResultText };
+  return { enqueue, enqueueAttachment, enqueueAgentAttachments, notify, rememberResultText };
 }
