@@ -53,6 +53,8 @@
 
 有表单的页面可声明 `submit({ form })`。主体在通过本机或局域网工作台打开页面时，为 `render` 提供 `formAction: { path, token }`。使用 `method="post"`、`action=path` 及名为 `_workbench_form` 的隐藏字段提交该 token。校验通过后，`submit` 收到移除 token 的 `URLSearchParams`，并返回用于重定向到同一页面的 `URLSearchParams`。主体验证来源、页面凭据和请求体大小，插件验证输入并执行保存。
 
+需要接收文件的页面可在支持文件表单的 0.1.0 开发版中声明 `multipartForm: true`。使用 `enctype="multipart/form-data"` 提交时，`submit` 收到移除 token 的 `FormData`，可从中读取 `File`。请求体上限为 8 MiB 加 64,000 字节表单开销，超限返回 413。插件应校验文件个数、类型、大小与内容。该页面仍可接收普通表单，普通提交继续使用 `URLSearchParams`。在插件配置中把单独的文件表单示例添加为一个条目，即可运行网页测试。 [local-file-form-plugin.mjs](../examples/local-file-form-plugin.mjs)
+
 外网插件页默认只读，`formAction` 为空。有 `submit` 的页面可单独声明 `remoteForm: true`，允许已登录的本人通过工作台菜单提交该页表单。主体将凭据绑定到当前登录会话和页面，每次提交都校验会话。此时页面使用允许同源表单的无脚本框架，表单只能提交到该页的 `formAction.path`。只读框架链接和微信分享的阅读页沿用原有权限。
 
 例如，一个插件可以只为设置页声明远程编辑。渲染函数收到 `formAction` 时显示表单，其他情况下显示已保存的设置。

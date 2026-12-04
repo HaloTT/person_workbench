@@ -24,6 +24,9 @@ export async function loadPluginWorkspaces({ file, dataDirectory }) {
         if (page.remoteForm !== undefined && (typeof page.remoteForm !== "boolean" || (page.remoteForm && !page.submit))) {
           throw new Error("公网表单需要明确启用并提供提交函数。");
         }
+        if (page.multipartForm !== undefined && (typeof page.multipartForm !== "boolean" || (page.multipartForm && !page.submit))) {
+          throw new Error("文件表单需要明确启用并提供提交函数。");
+        }
         ids.add(page.id);
       }
       return { id: entry.id, title: workspace.title, path, pages: workspace.pages };

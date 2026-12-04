@@ -226,7 +226,7 @@ test("only the owner session that opened an opted-in form can submit it to that 
   const remote = openRemoteWorkspace({ file:join(directory, "remote.sqlite"), account, origin, signInKey });
   const received = [];
   function page(id, remoteForm) {
-    return { id, title:id, remoteForm, render:({formAction}) => formAction?.token || "只读",
+    return { id, title:id, remoteForm, multipartForm: id === "alerts", render:({formAction}) => formAction?.token || "只读",
       submit:({form}) => {
         received.push([...form]);
         return new URLSearchParams({saved:id});
@@ -255,6 +255,12 @@ test("only the owner session that opened an opted-in form can submit it to that 
   const get = (path, session) => request(path,{headers:session ? {Cookie:session} : {}});
   const save = (path, token, headers) => request(path,{method:"POST",headers,
     body:new URLSearchParams({_workbench_form:token,operation:"新增"})});
+  const upload = (path, token, headers) => {
+    const body = new FormData();
+    body.set("_workbench_form", token);
+    body.set("sample", new File(["synthetic"], "sample.txt"));
+    return request(path, { method:"POST", headers, body });
+  };
   const owner = {Cookie:cookie,Origin:origin};
   const menu = await (await get("/api/workbench/plugins",cookie)).json();
   assert.deepEqual(menu.plugins[0].pages,[
@@ -286,6 +292,8 @@ test("only the owner session that opened an opted-in form can submit it to that 
   assert.equal((await save("/api/plugins/sample/pages/settings",token,owner)).status,403);
   assert.equal((await save(path,"invalid",owner)).status,403);
   assert.equal((await save(path,token,{Cookie:other,Origin:origin})).status,403);
+  assert.equal((await upload(path,token,{Origin:origin})).status,401);
+  assert.equal((await upload(path,token,{Cookie:other,Origin:origin})).status,403);
   for (const headers of [{Cookie:cookie},{Cookie:cookie,Origin:"null"},
     {Cookie:cookie,Origin:"https://external.example"},{...owner,"Sec-Fetch-Site":"cross-site"}]) {
     assert.equal((await save(path,token,headers)).status,403);
@@ -295,10 +303,13 @@ test("only the owner session that opened an opted-in form can submit it to that 
   assert.equal(result.status,303);
   assert.equal(result.headers.get("location"),path+"?saved=alerts");
   assert.deepEqual(received,[[["operation","新增"]]]);
+  assert.equal((await upload(path,token,owner)).status,303);
+  assert.equal(received[1][0][0], "sample");
+  assert.equal(await received[1][0][1].text(), "synthetic");
   await request("/session/logout",{method:"POST",headers:owner});
   assert.equal((await save(path,token,owner)).status,401);
   assert.equal((await save(path,token,{Cookie:other,Origin:origin})).status,403);
-  assert.equal(received.length,1);
+  assert.equal(received.length,2);
 });
 
 test("compact login links are stored by digest and scoped to the current binding, origin and key", async () => {

@@ -88,6 +88,21 @@ async function textBody(req, limit) {
   return (await boundedBody(req, limit)).toString("utf8");
 }
 
+async function pluginForm(req, multipartForm) {
+  const contentType = req.headers["content-type"];
+  switch (contentType?.split(";", 1)[0].toLowerCase()) {
+    case "application/x-www-form-urlencoded":
+      return new URLSearchParams(await textBody(req, 64_000));
+    case "multipart/form-data":
+      if (multipartForm) {
+        const body = await boundedBody(req, 8 * 1024 * 1024 + 64_000);
+        try { return await new Response(body, { headers: { "Content-Type": contentType } }).formData(); }
+        catch { throw error(400, "无法读取提交的文件表单。"); }
+      }
+  }
+  throw error(415, "请使用插件页面提交表单。");
+}
+
 async function jsonBody(req) {
   const body = await textBody(req, 32_768);
   try { return JSON.parse(body); }
@@ -361,12 +376,10 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
         const formScope = remoteEdit ? [remoteWorkspace.origin, remoteWorkspace.frameKey(req)] : req.headers.host;
         if (formTarget) {
           if (!page.submit || (remoteWorkspace && !remoteEdit)) throw error(404, "这个插件页面没有表单。");
-          if (req.headers["content-type"]?.split(";", 1)[0] !== "application/x-www-form-urlencoded") {
-            throw error(415, "请使用插件页面提交表单。");
-          }
-          const form = new URLSearchParams(await textBody(req, 64_000));
           if (remoteEdit && !remoteWorkspace.hasSession(req)) throw error(401, "请先登录个人工作台。");
-          if (!forms.verify(formScope, pathname, form.get("_workbench_form"))) {
+          const form = await pluginForm(req, page.multipartForm);
+          const tokens = form.getAll("_workbench_form");
+          if (tokens.length !== 1 || typeof tokens[0] !== "string" || !forms.verify(formScope, pathname, tokens[0])) {
             throw error(403, "表单已失效，请刷新页面后重试。");
           }
           form.delete("_workbench_form");

@@ -3,6 +3,7 @@ import { once } from "node:events";
 import { mkdtemp, rmdir, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { loadPluginWorkspaces } from "../src/entries/plugin-workspaces.mjs";
 import { createWebServer } from "../src/entries/web-server.mjs";
@@ -64,4 +65,38 @@ test("configured plugin menus and child pages are local, with no configuration e
   const result = await submit(token);
   assert.equal(result.status, 303);
   assert.match(await (await fetch(new URL(result.headers.get("location"), base))).text(), /^合成表单:/u);
+});
+
+test("multipart is opt-in and applies the same token and origin checks", async t => {
+  const dataDirectory = await mkdtemp(join(tmpdir(), "workspace-file-"));
+  const file = join(dataDirectory, "plugins.json");
+  const module = fileURLToPath(new URL("../examples/local-file-form-plugin.mjs", import.meta.url));
+  await writeFile(file, JSON.stringify({ plugins: [{ id: "example", module }] }));
+  const pluginWorkspaces = await loadPluginWorkspaces({ file, dataDirectory });
+  const withoutUpload = { ...pluginWorkspaces[0].pages[0], id: "no-file", multipartForm: false };
+  pluginWorkspaces[0].pages.push(withoutUpload);
+  const server = createWebServer({ workbench: {}, dataDirectory, pluginWorkspaces });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(async () => {
+    await new Promise(resolve => server.close(resolve));
+    await unlink(file);
+    await rmdir(dataDirectory);
+  });
+  const path = "http://127.0.0.1:" + server.address().port + "/api/plugins/example/pages/";
+  const html = await (await fetch(path + "file-form")).text();
+  const token = /name="_workbench_form" value="([^"]+)"/u.exec(html)[1];
+  const submit = (id, token, origin = "null", bytes = 3) => {
+    const body = new FormData();
+    body.append("_workbench_form", token);
+    body.append("sample", new Blob([new Uint8Array(bytes)]), "test.txt");
+    return fetch(path + id, { method: "POST", headers: { Origin: origin }, body, redirect: "manual" });
+  };
+  assert.equal((await submit("no-file", token)).status, 415);
+  assert.equal((await submit("file-form", "invalid")).status, 403);
+  assert.equal((await submit("file-form", token, "https://outside.example")).status, 403);
+  assert.equal((await submit("file-form", token, "null", 9 * 1024 * 1024)).status, 413);
+  const result = await submit("file-form", token);
+  assert.equal(result.status, 303);
+  assert.match(await (await fetch(new URL(result.headers.get("location"), path))).text(), /收到 3 字节/u);
 });
