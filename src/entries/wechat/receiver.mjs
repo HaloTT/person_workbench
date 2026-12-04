@@ -344,7 +344,8 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
     const notes = task.notes ?? [];
     const links = (task.candidates ?? []).map((url, index) => `待核实首发日期的候选 ${index + 1} ${url}`);
     const unavailable = notes.filter(note => !note.note_id).map(note => [note.error, note.original].filter(Boolean).join("\n"));
-    const state = task.status === "complete" ? "已完成。" : task.status === "failed" ? "处理失败。" : "没有找到符合条件的原作。";
+    const state = task.status === "complete" ? (notes.length && notes.every(note => note.reused) ? "已复用已有笔记。" : "已完成。") :
+      task.status === "failed" ? "处理失败。" : "没有找到符合条件的原作。";
     return [label + " " + state, task.error, ...unavailable, ...links,
       links.length && task.status !== "complete" ? `可回复“解析候选 1 #搜${task.id}”。` : ""].filter(Boolean).join("\n");
   }

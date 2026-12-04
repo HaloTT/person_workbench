@@ -101,7 +101,10 @@ test("two workbench instances share a running request and can explicitly upgrade
   fullIsAvailable = true;
   const repeated = wechat.submit(query);
   assert.notEqual(repeated.id, first.id);
-  assert.equal((await finished(wechat, repeated.id)).notes[0].upgrade_available, true);
+  const reused = (await finished(wechat, repeated.id)).notes[0];
+  assert.equal(reused.upgrade_available, true);
+  assert.equal(reused.reused, true);
+  assert.deepEqual(submitted, [original, clip]);
   assert.equal(searches, 2);
   const upgrade = (await finished(web, web.redo(repeated.id, true).id));
   assert.equal(upgrade.notes[0].note_id, "full");
@@ -128,10 +131,11 @@ test("the bound owner gets one discovery receipt and one private result message"
   await receiver.processOne(undefined, "conversation");
   await receiver.deliverOne();
   assert.match(output[1], /#搜7 已在本会话受理/u);
-  task = { ...task, status: "complete", notes: [{ note_id: "full", title: "合成演讲", original }] };
+  task = { ...task, status: "complete", notes: [{ note_id: "full", title: "合成演讲", original, reused: true }] };
   await receiver.processOne(undefined, "discovery");
   await receiver.deliverOne();
   assert.equal(output.length, 3);
+  assert.match(output[2], /已复用已有笔记/u);
   assert.match(output[2], /https:\/\/reading\.example\.org\/full/u);
 });
 

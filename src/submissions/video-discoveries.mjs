@@ -120,6 +120,7 @@ export function createVideoDiscovery({ store, submitVideo, getVideoTask, summari
       original: event.original, domestic: domestic?.url, domesticFull: domestic?.full } };
     setStage("source");
     let note = await submitVideo(version.url, options);
+    const reused = note.status === "complete";
     let summarizing = false;
     let stage;
     while (["queued", "transcribing", "ready", "summarizing"].includes(note.status)) {
@@ -134,7 +135,7 @@ export function createVideoDiscovery({ store, submitVideo, getVideoTask, summari
       await delay(700, undefined, { signal });
       note = await getVideoTask(note.task_id, undefined);
     }
-    if (note.status === "complete") return note.task_id;
+    if (note.status === "complete") return { noteId: note.task_id, reused };
     throw new Error(note.retry_error?.message ?? note.error?.message ?? "原作处理未完成。");
   }
 
@@ -145,7 +146,7 @@ export function createVideoDiscovery({ store, submitVideo, getVideoTask, summari
       const existing = store.find(key);
       if (existing?.note_id && (!upgrade || existing.full)) {
         const note = await getVideoTask(existing.note_id).catch(() => null);
-        if (note?.status === "complete") return { note_id: note.task_id, title: event.title, original: event.original,
+        if (note?.status === "complete") return { note_id: note.task_id, title: event.title, original: event.original, reused: true,
           upgrade_available: !existing.full && event.versions.some(item => item.full) };
       }
       const problems = [];
@@ -153,9 +154,9 @@ export function createVideoDiscovery({ store, submitVideo, getVideoTask, summari
       for (const version of versions) {
         signal.throwIfAborted();
         try {
-          const noteId = await processVersion(event, version, subject, signal, setStage);
+          const { noteId, reused } = await processVersion(event, version, subject, signal, setStage);
           store.finishEvent(key, token, noteId, version.full);
-          return { note_id: noteId, title: event.title, original: event.original,
+          return { note_id: noteId, title: event.title, original: event.original, ...(reused ? { reused } : {}),
             upgrade_available: !version.full && event.versions.some(item => item.full) };
         } catch (error) {
           signal.throwIfAborted();

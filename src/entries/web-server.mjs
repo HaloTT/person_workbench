@@ -32,6 +32,7 @@ const assets = new Map([
   ["/workspace-shortcuts.js", [new URL("./web/workspace-shortcuts.js", import.meta.url), "text/javascript"]],
   ["/plugin-live.js", [new URL("./web/plugin-live.js", import.meta.url), "text/javascript"]],
   ["/wechat-compose.js", [new URL("./web/wechat-compose.js", import.meta.url), "text/javascript"]],
+  ["/task-history.js", [new URL("./web/task-history.js", import.meta.url), "text/javascript"]],
   ["/app.js", [new URL("./web/app.js", import.meta.url), "text/javascript"]]
 ]);
 const uuid = "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}";
