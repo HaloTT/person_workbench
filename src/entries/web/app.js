@@ -1,4 +1,5 @@
-import { $, message, requestError, api, element, activityTimestamp, setupWechatPanel } from "./navigation.js";
+import { $, message, requestError, api, element, activityTimestamp, openWorkspaceRoute, setupWechatPanel } from "./navigation.js";
+import { setupWorkspaceShortcuts } from "./workspace-shortcuts.js";
 
 const statuses = {
   queued: "等待处理", transcribing: "正在转写", ready: "时间稿就绪",
@@ -18,6 +19,7 @@ let timer;
 let refreshSequence = 0;
 let goals = [];
 let goalsLoaded = false;
+let goalsRequest;
 let editingGoal = null;
 let savingGoal = false;
 let goalsSequence = 0;
@@ -173,107 +175,6 @@ $("link-form").addEventListener("submit", async (event) => {
     controls();
   }
 });
-
-function setupSubmissionPanel() {
-  const panel = $("submission-panel");
-  const opener = $("open-submission");
-  const search = $("submission-search");
-  const choices = [...$("submission-commands").querySelectorAll("[data-command]")];
-  let visible = choices;
-  let selected = 0;
-  let previousFocus = opener;
-
-  function highlight(index) {
-    selected = index;
-    for (const option of choices) option.setAttribute("aria-selected", String(option === visible[index]));
-    if (visible[index]) search.setAttribute("aria-activedescendant", visible[index].id);
-    else search.removeAttribute("aria-activedescendant");
-  }
-
-  function filter() {
-    const query = search.value.trim().toLowerCase();
-    const hasLink = /https?:\/\//i.test(query);
-    for (const option of choices) {
-      option.hidden = hasLink ? option.dataset.command !== "link" :
-        !query.split(/\s+/).every(word => option.dataset.keywords.includes(word));
-    }
-    visible = choices.filter(option => !option.hidden);
-    $("submission-empty").hidden = visible.length > 0;
-    search.setAttribute("aria-expanded", String(visible.length > 0));
-    highlight(0);
-  }
-
-  function show(mode = "menu") {
-    const menu = mode === "menu";
-    $("submission-menu").hidden = !menu;
-    $("submission-forms").hidden = menu;
-    $("submission-back").hidden = menu;
-    $("submission-title").textContent = menu ? "快捷操作" : "新建投递";
-    $("submission-upload").hidden = mode !== "upload";
-    $("submission-link").hidden = mode !== "link";
-    if (menu) {
-      filter();
-      search.focus();
-    } else if (mode === "link") {
-      if (/https?:\/\//i.test(search.value)) $("share-text").value = search.value;
-      $("share-text").focus();
-    } else {
-      ($("choose-file").disabled ? $("submission-back") : $("choose-file")).focus();
-    }
-    panel.scrollTop = 0;
-  }
-
-  function open() {
-    if (panel.open) return;
-    previousFocus = document.activeElement;
-    search.value = "";
-    panel.showModal();
-    show();
-  }
-
-  function select(option) {
-    const command = option?.dataset.command;
-    if (!command) return;
-    if (command === "link" || command === "upload") {
-      show(command);
-      return;
-    }
-    panel.close(command);
-    const target = $(command);
-    target.focus({ preventScroll: true });
-    target.scrollIntoView();
-  }
-
-  if (/Mac|iPhone|iPad/.test(navigator.userAgent)) $("submission-key").textContent = "⌘ K";
-  opener.addEventListener("click", open);
-  $("submission-close").addEventListener("click", () => panel.close());
-  $("submission-back").addEventListener("click", () => show());
-  search.addEventListener("input", filter);
-  search.addEventListener("keydown", event => {
-    if (event.isComposing || !visible.length) return;
-    if (event.key === "Enter") {
-      event.preventDefault();
-      select(visible[selected]);
-    } else if (event.key === "ArrowUp" || event.key === "ArrowDown") {
-      event.preventDefault();
-      const step = event.key === "ArrowUp" ? -1 : 1;
-      highlight((selected + step + visible.length) % visible.length);
-      visible[selected].scrollIntoView({ block: "nearest" });
-    }
-  });
-  $("submission-commands").addEventListener("click", event => select(event.target.closest("[data-command]")));
-  panel.addEventListener("click", event => { if (event.target === panel) panel.close(); });
-  panel.addEventListener("close", () => {
-    if (!panel.returnValue) previousFocus?.focus({ preventScroll: true });
-    panel.returnValue = "";
-  });
-  document.addEventListener("keydown", event => {
-    if (event.key.toLowerCase() !== "k" || (!event.ctrlKey && !event.metaKey) || event.altKey || event.repeat) return;
-    if (document.body.classList.contains("plugin-shell") || document.querySelector("dialog[open]")) return;
-    event.preventDefault();
-    open();
-  });
-}
 
 function goalEvidenceTopics(evidence) {
   const grouped = new Map();
@@ -896,13 +797,12 @@ async function refreshTasks() {
 $("refresh").addEventListener("click", refreshTasks);
 function refreshHome() {
   if (document.hidden || document.body.classList.contains("plugin-shell")) return clearTimeout(timer);
-  if ($("goal-form").hidden && !savingGoal) loadGoals();
+  if ($("goal-form").hidden && !savingGoal) goalsRequest = loadGoals();
   refreshTasks();
 }
 document.addEventListener("visibilitychange", refreshHome);
 document.addEventListener("workbench:home", refreshHome);
 refreshHome();
-setupSubmissionPanel();
 renderTodayActivity();
 setupWechatPanel({
   onActivity: updateWechatActivity,
@@ -910,5 +810,16 @@ setupWechatPanel({
     if (wechatActivity) return;
     wechatActivityUnavailable = true;
     renderTodayActivity();
+  },
+});
+setupWorkspaceShortcuts({
+  refreshTasks,
+  async createGoal() {
+    openWorkspaceRoute("/#goals");
+    if (!goalsLoaded) await goalsRequest;
+    if (location.pathname !== "/" || location.hash !== "#goals") return;
+    if (interviewGoal) $("interview-text").focus();
+    else if (!$("goal-form").hidden) $("goal-title").focus();
+    else $("new-goal").click();
   },
 });

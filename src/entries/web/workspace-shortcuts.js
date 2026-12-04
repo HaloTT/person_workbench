@@ -1,0 +1,180 @@
+import { $, element, onWorkspaceKeydown, openWorkspaceRoute, workspacePluginPages } from "./navigation.js";
+
+const searchText = value => value.normalize("NFKC").toLowerCase();
+
+function openWechat(showSettings = false) {
+  if (!$("wechat-panel").open) $("wechat-launcher").click();
+  if ($("wechat-settings").hidden === showSettings) $("wechat-settings-toggle").click();
+  $(showSettings ? "wechat-settings-toggle" : "wechat-close").focus();
+}
+
+export function setupWorkspaceShortcuts({ createGoal, refreshTasks }) {
+  const panel = $("submission-panel");
+  const opener = $("open-shortcuts");
+  const search = $("submission-search");
+  const list = $("submission-commands");
+  const isApple = /Mac|iPhone|iPad/u.test(navigator.userAgent);
+  const modifier = isApple ? "Meta" : "Control";
+  const keyLabel = key => isApple ? `⌘⌥ ${key}` : `Ctrl Alt ${key}`;
+  let mode;
+  let previousFocus = opener;
+  let choices = [];
+  let visible = [];
+  let selected = 0;
+
+  const actions = [
+    { mode: "link", mark: "↗", style: "command-link", label: "投递抖音链接", hint: "粘贴分享链接或文案", terms: "douyin url link" },
+    { mode: "upload", mark: "▶", style: "command-upload", label: "选择本地视频", hint: "从设备上传视频或录屏", terms: "文件 upload video" },
+    { key: "1", mark: "≡", style: "command-history", label: "最近任务", hint: "查看任务状态与阅读笔记", route: "/#history", terms: "历史 history tasks" },
+    { key: "2", mark: "▥", style: "command-dashboard", label: "图表看板", hint: "查看任务与投递来源分布", route: "/#dashboard", terms: "统计 dashboard chart" },
+    { key: "3", mark: "◎", label: "我的目标", route: "/#goals", terms: "goal 学习 知识" },
+    { key: "4", mark: "▤", label: "微信会话", run: () => openWechat(), terms: "微信助手 聊天 消息 wechat" },
+    { key: "5", mark: "⚙", label: "界面设置", run: () => document.querySelector(".wb-settings-toggle").click(), terms: "主题 深色 浅色 透明度 settings" },
+    { mark: "＋", label: "新增目标", run: createGoal, terms: "新建 创建 goal" },
+    { mark: "↻", label: "刷新任务", run: () => {
+      const alreadyHome = location.pathname === "/";
+      openWorkspaceRoute("/#history");
+      if (alreadyHome) refreshTasks();
+    }, terms: "更新 reload refresh" },
+    { mark: "⚙", label: "微信助手设置", run: () => openWechat(true), terms: "能力 开关 wechat settings" },
+    { mark: "⌂", label: "工作台首页", route: "/", terms: "返回 home" },
+  ];
+
+  function commands() {
+    let key = 6;
+    return [...actions, ...workspacePluginPages().map(page => ({
+      key: page.overview || key > 9 ? undefined : String(key++),
+      mark: "◇", label: page.title, hint: page.plugin, route: page.path, terms: page.id,
+    }))];
+  }
+
+  function highlight(index) {
+    selected = index;
+    for (const { option } of choices) option.setAttribute("aria-selected", String(option === visible[index]?.option));
+    if (visible[index]) search.setAttribute("aria-activedescendant", visible[index].option.id);
+    else search.removeAttribute("aria-activedescendant");
+  }
+
+  function filter() {
+    const query = searchText(search.value.trim());
+    const hasLink = /https?:\/\//iu.test(query);
+    for (const { action, option, terms } of choices) {
+      option.hidden = hasLink ? action.mode !== "link" :
+        !query.split(/\s+/u).every(word => terms.includes(word));
+    }
+    visible = choices.filter(({ option }) => !option.hidden);
+    $("submission-empty").hidden = visible.length > 0;
+    search.setAttribute("aria-expanded", String(visible.length > 0));
+    list.scrollTop = 0;
+    highlight(0);
+  }
+
+  function loadChoices() {
+    choices = commands().map((action, index) => {
+      const option = element("li", "submission-command");
+      option.id = `workspace-command-${index}`;
+      option.setAttribute("role", "option");
+      const mark = element("span", `command-mark ${action.style ?? ""}`, action.mark);
+      mark.setAttribute("aria-hidden", "true");
+      const text = element("span", "command-text");
+      text.append(element("strong", "", action.label));
+      if (action.hint) text.append(element("small", "", action.hint));
+      const key = element("kbd", "", action.key ? keyLabel(action.key) : "↵");
+      key.setAttribute("aria-hidden", "true");
+      if (action.key) {
+        option.dataset.directShortcut = "";
+        option.setAttribute("aria-keyshortcuts", `${modifier}+Alt+${action.key}`);
+      }
+      option.append(mark, text, key);
+      return { action, option, terms: searchText(`${action.label} ${action.hint ?? ""} ${action.terms} ${action.label.replace(/\s+/gu, "")}`) };
+    });
+    list.replaceChildren(...choices.map(({ option }) => option));
+    filter();
+  }
+
+  function show(next = "menu") {
+    mode = next;
+    const menu = mode === "menu";
+    $("submission-menu").hidden = !menu;
+    $("submission-forms").hidden = menu;
+    $("submission-back").hidden = menu;
+    $("submission-title").textContent = menu ? "快捷操作" : "新建投递";
+    $("submission-upload").hidden = mode !== "upload";
+    $("submission-link").hidden = mode !== "link";
+    if (menu) {
+      loadChoices();
+      search.focus();
+    } else if (mode === "link") {
+      if (/https?:\/\//iu.test(search.value)) $("share-text").value = search.value;
+      $("share-text").focus();
+    } else {
+      ($("choose-file").disabled ? $("submission-back") : $("choose-file")).focus();
+    }
+    panel.scrollTop = 0;
+  }
+
+  function open() {
+    if (panel.open) return;
+    previousFocus = document.activeElement;
+    search.value = "";
+    panel.showModal();
+    show();
+  }
+
+  function select(action) {
+    if (!action) return;
+    if (action.mode) return show(action.mode);
+    if (panel.open) panel.close("action");
+    if (action.route) openWorkspaceRoute(action.route);
+    else action.run();
+  }
+
+  if (isApple) $("submission-key").textContent = "⌘ K";
+  opener.setAttribute("aria-keyshortcuts", `${modifier}+K`);
+  for (const button of [opener, $("open-submission")]) button.addEventListener("click", open);
+  $("submission-close").addEventListener("click", () => panel.close());
+  $("submission-back").addEventListener("click", () => show());
+  search.addEventListener("input", filter);
+  search.addEventListener("keydown", event => {
+    if (event.isComposing || !visible.length || event.altKey || event.ctrlKey || event.metaKey) return;
+    if (event.key === "Enter") {
+      event.preventDefault();
+      select(visible[selected].action);
+    } else if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+      event.preventDefault();
+      const step = event.key === "ArrowUp" ? -1 : 1;
+      highlight((selected + step + visible.length) % visible.length);
+      visible[selected].option.scrollIntoView({ block: "nearest" });
+    }
+  });
+  list.addEventListener("click", event => {
+    const option = event.target.closest(".submission-command");
+    select(visible.find(choice => choice.option === option)?.action);
+  });
+  panel.addEventListener("click", event => { if (event.target === panel) panel.close(); });
+  panel.addEventListener("close", () => {
+    if (!panel.returnValue) previousFocus?.focus({ preventScroll: true });
+    panel.returnValue = "";
+  });
+  document.addEventListener("workbench:plugins-loaded", () => {
+    if (panel.open && mode === "menu") loadChoices();
+  });
+  onWorkspaceKeydown(event => {
+    if (event.defaultPrevented || event.repeat || event.isComposing || event.shiftKey ||
+        !(event.ctrlKey || event.metaKey) || event.getModifierState("AltGraph")) return;
+    const modal = document.querySelector("dialog:modal");
+    if (modal && modal !== panel) return;
+    if (!event.altKey && event.key.toLowerCase() === "k") {
+      event.preventDefault();
+      open();
+      return;
+    }
+    if (!event.altKey || (panel.open && mode !== "menu") ||
+        (event.target !== search && event.target.closest?.("input,textarea,select,[contenteditable]"))) return;
+    const digit = /^Digit([1-9])$/u.exec(event.code)?.[1];
+    const action = digit && commands().find(command => command.key === digit);
+    if (!action) return;
+    event.preventDefault();
+    select(action);
+  });
+}

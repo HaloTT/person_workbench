@@ -588,6 +588,20 @@ let pendingFrame;
 let stopLiveRegions;
 let frameTimeout;
 let framePath;
+let workspaceKeydown;
+
+export function onWorkspaceKeydown(listener) {
+  workspaceKeydown = listener;
+  document.addEventListener("keydown", listener);
+}
+
+export function workspacePluginPages() {
+  return (pluginNavigation?.plugins ?? []).filter(plugin => !plugin.unavailable).flatMap(plugin =>
+    plugin.pages.map((page, index) => ({
+      title: page.title, plugin: plugin.title, id: page.id, overview: index === 0 && plugin.pages.length > 1,
+      path: `/plugins/${encodeURIComponent(plugin.id)}/${page.id}`,
+    })));
+}
 
 function setMenu(open) {
   rail.classList.toggle("is-open", open);
@@ -668,6 +682,9 @@ function showPluginFrame(path, title, { ownerForm, liveRegions }) {
     frame.inert = false;
     showStatus("");
   }, { once: true });
+  if (ownerForm || liveRegions) frame.addEventListener("load", () => {
+    if (activeFrame === frame && workspaceKeydown) frame.contentDocument?.addEventListener("keydown", workspaceKeydown);
+  });
   if (liveRegions) stopLiveRegions = followLiveRegions(frame, new URL(path, location.href));
   frameTimeout = setTimeout(() => {
     discardPendingFrame();
@@ -711,21 +728,26 @@ function renderRoute() {
   }
 }
 
-document.addEventListener("click", event => {
-  const link = event.target.closest(".workspace-rail a, a.brand");
-  if (!link || event.defaultPrevented || event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey ||
-      (link.target && link.target !== "_self")) return;
-  const url = new URL(link.href);
+export function openWorkspaceRoute(path, focus = true) {
+  const url = new URL(path, location.href);
   if (url.origin !== location.origin || (url.pathname !== "/" && !pluginPath.test(url.pathname))) return;
-  event.preventDefault();
+  setMenu(false);
   if (url.href !== location.href) history.pushState(null, "", url.href);
   renderRoute();
   const target = url.hash && document.getElementById(url.hash.slice(1));
   if (target) target.scrollIntoView();
   else window.scrollTo(0, 0);
-  if (toggle.getClientRects().length) {
+  if (focus) {
     (url.pathname === "/" ? target || $("top") : pluginRegion).focus({ preventScroll: true });
   }
+  return true;
+}
+
+document.addEventListener("click", event => {
+  const link = event.target.closest(".workspace-rail a, a.brand");
+  if (!link || event.defaultPrevented || event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey ||
+      (link.target && link.target !== "_self")) return;
+  if (openWorkspaceRoute(link.href, Boolean(toggle.getClientRects().length))) event.preventDefault();
 });
 window.addEventListener("popstate", renderRoute);
 window.addEventListener("hashchange", renderRoute);
@@ -736,6 +758,7 @@ async function loadPluginNavigation() {
     $("remote-logout").hidden = !pluginNavigation.remoteSession;
     menus.replaceChildren(...pluginNavigation.plugins.map(pluginMenu));
     renderRoute();
+    document.dispatchEvent(new Event("workbench:plugins-loaded"));
   } catch {
     const retryMenu = element("button", "text-btn", "重试读取插件菜单");
     retryMenu.type = "button";

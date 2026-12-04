@@ -361,8 +361,9 @@ body { overflow-x: clip; }
 .home-intro h1 { font-size: clamp(1.8rem, 3.15vw, 2.6rem); }
 .home-intro p { margin-top: .35rem; font-size: .875rem; }
 .compose-button { white-space: nowrap; }
-.compose-button kbd, .submission-keys kbd, .submission-command kbd { padding: .1rem .28rem; border: 1px solid currentColor; border-radius: 4px; font: 500 .65rem/1.25 ui-monospace, Consolas, monospace; }
-.compose-button kbd { opacity: .83; margin-left: .2rem; }
+.workspace-shortcut-toggle { min-height: 44px; white-space: nowrap; }
+.workspace-shortcut-toggle kbd, .submission-keys kbd, .submission-command kbd { padding: .1rem .28rem; border: 1px solid currentColor; border-radius: 4px; font: 500 .65rem/1.25 ui-monospace, Consolas, monospace; }
+.workspace-shortcut-toggle kbd { opacity: .83; margin-left: .2rem; }
 .home-overview { display: grid; grid-template-columns: minmax(0, 1.8fr) minmax(0, 1fr); gap: .9rem; align-items: start; }
 #overview-status { grid-column: 1 / -1; padding: .6rem 0; }
 .home-queues { display: grid; gap: .9rem; min-width: 0; }
@@ -488,7 +489,7 @@ progress, progress::-webkit-progress-bar, .plan-body { background: var(--ui-wash
 .submission-search-icon::after { content: ""; position: absolute; height: 1.5px; width: .38rem; right: -.29rem; bottom: -.14rem; background: currentColor; transform: rotate(44deg); }
 .submission-search-wrap input { width: 100%; min-width: 0; height: 3.05rem; padding: 0; font: inherit; color: var(--ink); background: transparent; border: none; outline: none; }
 .submission-search-wrap input::placeholder { color: var(--muted); }
-.submission-commands { list-style: none; padding: 0; margin: .7rem .9rem; }
+.submission-commands { list-style: none; padding: 0; margin: .7rem .9rem; max-height: min(50dvh, 27rem); overflow-y: auto; }
 .submission-command { display: flex; align-items: center; gap: .65rem; min-height: 3.1rem; padding: .35rem .45rem; border: 1px solid transparent; border-radius: 8px; cursor: pointer; }
 .submission-command:is([aria-selected="true"], :hover) { border-color: var(--wb-glass-rim); background: var(--ui-wash); }
 .command-mark { display: grid; place-items: center; width: 1.8rem; height: 1.8rem; flex: 0 0 1.8rem; border-radius: 7px; color: white; background: linear-gradient(140deg, #8f7cce, #5c4b9c); box-shadow: inset 0 1px #fff4; }
@@ -499,8 +500,8 @@ progress, progress::-webkit-progress-bar, .plan-body { background: var(--ui-wash
 .command-text strong, .command-text small { display: block; overflow-wrap: anywhere; }
 .command-text strong { font-size: .85rem; }
 .command-text small { color: var(--muted); font-size: .74rem; }
-.submission-command kbd { margin-inline-start: auto; opacity: 0; color: var(--green); }
-.submission-command:is([aria-selected="true"], :hover) kbd { opacity: 1; }
+.submission-command kbd { margin-inline-start: auto; opacity: 0; color: var(--green); white-space: nowrap; }
+.submission-command:is([data-direct-shortcut], [aria-selected="true"], :hover) kbd { opacity: 1; }
 .submission-keys { padding: .65rem .9rem; border-top: 1px solid var(--line); color: var(--muted); font-size: .73rem; }
 .submission-keys kbd:nth-child(n+3) { margin-inline-start: .45rem; }
 .submission-panel .entry-grid { display: block; }
@@ -518,7 +519,7 @@ progress, progress::-webkit-progress-bar, .plan-body { background: var(--ui-wash
   .home-intro { margin: 1rem 0 .85rem; gap: .6rem; }
   .home-intro h1 { font-size: clamp(1.25rem, 6vw, 1.75rem); }
   .compose-button { padding-inline: .55rem; font-size: .82rem; }
-  .compose-button kbd { display: none; }
+  .workspace-shortcut-toggle kbd { display: none; }
   .home-card-head { padding-inline: .75rem; }
   .home-tasks .task { grid-template-columns: minmax(0, 1fr) auto; padding-inline: .75rem; }
   .home-tasks .task .task-actions { display: flex; grid-column: 1 / -1; justify-content: flex-start; }
