@@ -18,7 +18,7 @@ function setup(t) {
   t.after(() => db.close());
   const sent = [];
   const open = () => createReceiver({ db, account, workbench: {}, dataDirectory: ".",
-    transport: { send: async body => sent.push(body) },
+    transport: { send: async body => sent.push(body), sendImage:async ({filename}) => sent.push(filename) },
     generate: async () => ({ action: "reply", text: "普通对话" }) });
   return { open, db, sent };
 }
@@ -52,6 +52,28 @@ test("the documented plugin receives an original owner message, and reserved or 
   await stop();
   receiver.accept({ msgs: [inbound("after-stop", [item])] });
   assert.equal(db.prepare("SELECT kind FROM inbox ORDER BY ticket DESC LIMIT 1").get().kind, "conversation");
+});
+
+test("one original plugin command replies with two PNGs, no text, even after replay", async t => {
+  const {open,db,sent}=setup(t);
+  const png=Buffer.from("89504e470d0a1a0a","hex");
+  const register = receiver => receiver.registerWechatCommand("charts",{
+    match:/^合成分时图$/u,
+    handle:() => ({images:["合成一.png","合成二.png"].map(filename=>({filename,mimeType:"image/png",bytes:png}))}),
+  },new AbortController().signal);
+  let receiver=open();
+  register(receiver);
+  const message=inbound("charts",[textItem("合成分时图")]);
+  receiver.accept({msgs:[message,message]});
+  await receiver.processOne();
+  await receiver.deliverOne();
+  receiver=open();
+  register(receiver);
+  receiver.accept({msgs:[message]});
+  assert.equal(await receiver.processOne(),false);
+  while (await receiver.deliverOne()) {}
+  assert.deepEqual(sent,["合成一.png","合成二.png"]);
+  assert.equal(db.prepare("SELECT count(*) AS n FROM outbox WHERE state='sent'").get().n,2);
 });
 
 test("an interrupted plugin write replays with its original ID and returns the recorded receipt once", async t => {

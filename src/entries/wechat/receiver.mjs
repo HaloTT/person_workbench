@@ -66,7 +66,7 @@ function actions(message, commands) {
 
 export function createReceiver({ db, account, workbench, transport, dataDirectory, urlFor, shortenVideoUrl, remoteWorkspace,
   readResult = task => buildResultAttachment(task, workbench.renderReadingPage), generate, runAssistant = runAssistantTask, searchWeb = searchWechatWeb }) {
-  const { enqueue: queue, notify, rememberResultText } = createWechatOutbox(db);
+  const { enqueue: queue, enqueuePluginImages, notify, rememberResultText } = createWechatOutbox(db);
   db.exec(`PRAGMA busy_timeout=3000; PRAGMA secure_delete=ON;
     CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS inbox(
@@ -199,17 +199,28 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
     if (!claimed.changes) return;
     const id = createHash("sha256").update(JSON.stringify([account.bot, account.owner, pluginId, row.message_key])).digest("hex");
     const stop = signal ? AbortSignal.any([signal, command.lifecycle]) : command.lifecycle;
-    let reply;
     try {
       record(row.ticket, "tool", "将本人指令交给插件", pluginId);
-      reply = await command.handle({ id, text, signal: stop });
-      if (typeof reply !== "string" || !reply.trim()) throw new Error("Empty plugin reply");
+      const reply = await command.handle({ id, text, signal: stop });
+      stop.throwIfAborted();
+      if (typeof reply === "string" && reply.trim()) {
+        finish(row, reply.trim().slice(0, 3000));
+        return;
+      }
+      if (!Array.isArray(reply?.images) || !reply.images.length ||
+          (reply.text !== undefined && typeof reply.text !== "string")) throw new Error("Empty plugin reply");
+      transaction(() => {
+        enqueuePluginImages(row.ticket,reply.images);
+        const body = reply.text?.trim().slice(0,3000);
+        if (body) complete(row.ticket,body);
+        else db.prepare("UPDATE inbox SET state='done',payload=NULL,result=? WHERE ticket=?")
+          .run(`已生成 ${reply.images.length} 张图片。`,row.ticket);
+      });
     } catch (error) {
       if (stop.aborted) throw error;
       finish(row, "插件未能返回处理结果。请查看插件中的记录。", null, false);
       return;
     }
-    finish(row, reply.trim().slice(0, 3000));
   }
 
   function assistantStatus(request, before) {
@@ -485,7 +496,7 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
     }
     const manual = row.id.startsWith("manual:");
     const ticket = manual ? NaN : Number(/(?:^|:)(\d+)$/u.exec(row.id)?.[1]);
-    const finalReply = row.id === `reply:${ticket}`;
+    const finalReply = row.id === `reply:${ticket}` || row.id.startsWith("plugin-reply:");
     const loginCode = row.id.startsWith("workspace-code:");
     // Keep the original result delivery key so a retry after an upgrade also deduplicates.
     const deliveryId = row.note_id ? "html:" + row.id : row.state === "pending_image" ? "image:" + row.id : row.id;

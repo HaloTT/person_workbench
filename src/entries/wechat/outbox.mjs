@@ -88,5 +88,19 @@ export function createWechatOutbox(db) {
     insertAttachment.run(id, filename, time, bytes, kind, digest);
   }
 
-  return { enqueue, enqueueAttachment, notify, rememberResultText };
+  function enqueuePluginImages(ticket, images) {
+    if (!Array.isArray(images) || images.length > 5) throw new Error("插件一次最多回复五张图片。");
+    const time = Date.now();
+    for (const [index,image] of images.entries()) {
+      if (typeof image?.filename !== "string" || !/^[\p{L}\p{N}_. -]{1,96}\.png$/iu.test(image.filename)) {
+        throw new Error("插件回复图片需要有效的 PNG 文件名。");
+      }
+      const bytes = noticeImageBytes(image);
+      enqueueAttachment(`plugin-reply:${index + 1}:${ticket}`,image.filename,time,{
+        bytes, kind:"image", digest:createHash("sha256").update(bytes).digest("hex"),
+      });
+    }
+  }
+
+  return { enqueue, enqueueAttachment, enqueuePluginImages, notify, rememberResultText };
 }
