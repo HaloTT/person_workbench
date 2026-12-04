@@ -219,6 +219,7 @@ export async function renderVideoNote(note, { output, video, poster, embeddedVid
     VIDEO_ATTRIBUTES: [
       embeddedVideo ? inlineVideoAttribute(embeddedVideo) : videoUrl && `src="${escapeHtml(videoUrl)}"`,
       posterUrl && `poster="${escapeHtml(posterUrl)}"`,
+      playable && note.source.platform === "douyin" && 'data-default-playback-rate="1.25"',
       playable && "controls"
     ].filter(Boolean).join(" "),
     SCREEN_ATTRIBUTES: playable || posterUrl ? "" : "hidden",

@@ -40,6 +40,11 @@
       progress.textContent = "";
       return;
     }
+    const defaultPlaybackRate = video.getAttribute("data-default-playback-rate");
+    if (defaultPlaybackRate) {
+      video.defaultPlaybackRate = Number(defaultPlaybackRate);
+      video.playbackRate = video.defaultPlaybackRate;
+    }
     if (!segments.length) return;
 
     let highlights = true;
