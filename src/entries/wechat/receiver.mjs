@@ -456,7 +456,8 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
     WHERE expires_at<=? AND state IN ('pending','pending_image','waiting_plugin_text','waiting_plugin_image','undelivered')`);
   const nextDelivery = db.prepare(`SELECT id, body, note_id, result_ticket, result_text, state, attempts, image_resume_until, expires_at, image_first,
       image IS NOT NULL AS has_image, CASE WHEN state='pending_image' THEN image END AS image, attachment, attachment_kind
-    FROM outbox WHERE state IN ('pending','pending_image') AND next_try<=? ORDER BY rowid LIMIT 1`);
+    FROM outbox WHERE state IN ('pending','pending_image') AND next_try<=?
+    ORDER BY id GLOB 'plugin:*', rowid LIMIT 1`);
 
   async function resultText(row, task, ownUrl, ticket, signal) {
     if (row.result_text) return row.result_text;
@@ -552,7 +553,8 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
         console.warn(`插件图文提醒的${imagePhase ? "图片" : "正文"}发送未获确认（第 ${attempts} 次${code}），等待本人新会话。`);
         return true;
       }
-      record(ticket, "error", paused ? "微信发送未获确认，已暂停" : "微信发送未获确认，等待重试", `第 ${attempts} 次尝试。`);
+      const code = Number.isSafeInteger(error.apiCode) ? ` 微信返回码 ${error.apiCode}。` : "";
+      record(ticket, "error", paused ? "微信发送未获确认，已暂停" : "微信发送未获确认，等待重试", `第 ${attempts} 次尝试。` + code);
       db.prepare(`UPDATE outbox SET state=?,attempts=?,next_try=?,
         body=CASE WHEN ? THEN '' ELSE body END,result_text=CASE WHEN ? THEN NULL ELSE result_text END,
         attachment=CASE WHEN ? THEN NULL ELSE attachment END WHERE id=?`)

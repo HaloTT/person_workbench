@@ -21,6 +21,21 @@ function setup(t, transport, db = new DatabaseSync(":memory:")) {
   return { db, receiver, open, key, view };
 }
 
+test("a conversation reply goes ahead of queued finance alerts and their image stages", async t => {
+  const sent = [];
+  const { db, receiver } = setup(t, {
+    async send(text) { sent.push(text); },
+    async sendImage() { sent.push("行情图片"); },
+  });
+  receiver.notify("finance",{id:"old-alert",text:"行情正文",image,imageFirst:true});
+  db.prepare("INSERT INTO outbox(id,body) VALUES(?,?)").run("reply:1","本次会话回复");
+  await receiver.deliverOne();
+  assert.deepEqual(sent,["本次会话回复"]);
+  await receiver.deliverOne();
+  await receiver.deliverOne();
+  assert.deepEqual(sent,["本次会话回复","行情图片","行情正文"]);
+});
+
 test("image-first notices wait for image confirmation, then resume text only after restart", async t => {
   const phases = [];
   const { receiver, open, view } = setup(t, {
