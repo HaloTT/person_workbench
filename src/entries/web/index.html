@@ -63,12 +63,13 @@
         <p id="upload-message" class="form-message" role="status" hidden></p>
       </section>
       <section class="link-card" id="submission-link" aria-labelledby="link-title" hidden>
-        <div class="card-heading"><span class="link-mark" aria-hidden="true">↗</span><h2 id="link-title">抖音链接</h2></div>
+        <div class="card-heading"><span class="link-mark" aria-hidden="true">↗</span><h2 id="link-title">视频解析</h2></div>
         <form id="link-form">
-          <label for="share-text">分享链接或文案</label>
-          <textarea id="share-text" name="share_text" rows="4" maxlength="4096" placeholder="在抖音点「分享 → 复制链接」，把内容粘贴到这里。" required></textarea>
-          <button id="submit-link" class="btn secondary" type="submit">投递链接</button>
+          <label for="share-text">一句话请求或视频链接</label>
+          <textarea id="share-text" name="share_text" rows="4" maxlength="4096" placeholder="例如：找某位嘉宾最近的公开访谈，整理成阅读笔记给我。" required></textarea>
+          <button id="submit-link" class="btn secondary" type="submit">提交</button>
           <p id="link-message" class="form-message" role="status" hidden></p>
+          <ul id="video-lookup-sources" hidden></ul>
         </form>
       </section>
     </div>
@@ -164,6 +165,10 @@
     </section>
     <section class="history home-card wb-glass" id="history" aria-labelledby="history-title" tabindex="-1">
       <div class="history-head"><h2 id="history-title">最近任务</h2><button id="refresh" class="text-btn" type="button">刷新</button></div>
+      <section id="video-discovery-panel" aria-labelledby="video-discovery-title" hidden>
+        <h3 id="video-discovery-title">一句话视频解析</h3>
+        <ul class="tasks" id="video-discovery-list"></ul>
+      </section>
       <div id="history-notice" class="history-notice" role="status">正在读取任务…</div>
       <ul class="tasks" id="tasks" aria-label="投递任务"></ul>
     </section>

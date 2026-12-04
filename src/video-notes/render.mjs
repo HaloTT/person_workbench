@@ -6,7 +6,7 @@ import { addAppearance } from "../appearance.mjs";
 import { exactPhrases, transcriptEmphasis } from "./transcript-emphasis.mjs";
 
 const readingCss = readFileSync(new URL("./reading-appearance.css", import.meta.url), "utf8");
-const sourceLabel = { douyin: "抖音原作", bilibili: "B 站原作" };
+const sourceLabel = { douyin: "抖音原作", bilibili: "B 站原作", youtube: "YouTube 原作" };
 const coverageLabel = { covered: "资料库已有相关内容", additional: "对已有资料有新补充", unknown: "待和已有资料对照" };
 const idPattern = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
 
@@ -57,6 +57,10 @@ export function validateVideoNote(note, originalTranscript) {
   if (note.source.url && new URL(note.source.url).protocol !== "https:") {
     throw new Error("source.url 需要是 HTTPS 地址。");
   }
+  for (const url of [note.discovery?.original, note.discovery?.domestic].filter(Boolean)) {
+    const target = new URL(url);
+    if (target.protocol !== "https:" || target.username || target.password) throw new Error("视频来源需要公开 HTTPS 链接。");
+  }
   if (note.duration_seconds !== undefined && !(Number.isFinite(note.duration_seconds) && note.duration_seconds > 0)) {
     throw new Error("duration_seconds 需要是正数。");
   }
@@ -91,6 +95,8 @@ export function validateVideoNote(note, originalTranscript) {
     let originalIndex = 0;
     for (const [i, row] of rows.entries()) {
       requiredText(row?.text, `cleaned_transcript[${i}].text`);
+      if (row.translation !== undefined) requiredText(row.translation, `cleaned_transcript[${i}].translation`);
+      if (row.speaker !== undefined) requiredText(row.speaker, `cleaned_transcript[${i}].speaker`);
       if (row.emphasis !== undefined && (!Array.isArray(row.emphasis) || exactPhrases(row.emphasis, row.text).length !== row.emphasis.length)) {
         throw new Error(`清理逐字稿第 ${i + 1} 段的荧光标记应为最多两个不重复的原文短语，每个 2–32 个字。`);
       }
@@ -139,14 +145,24 @@ function renderSegment(segment, index) {
   return `<li><button type="button" class="segment" data-start="${segment.start}" data-end="${segment.end}" data-title="${escapeHtml(segment.title)}"${active}><span class="icon" aria-hidden="true">▶</span><span><span class="time">${clock(segment.start, true)}–${clock(segment.end, true)}</span><strong>${escapeHtml(segment.title)}</strong></span><span class="why">${escapeHtml(segment.summary)}</span></button></li>`;
 }
 
-function nativeSegment(segment, videoUrl) {
+function nativeSegment(segment, videoUrl, source) {
   const title = escapeHtml(segment.title);
   const times = clock(segment.start, true) + "–" + clock(segment.end, true);
   const heading = `<span class="time">${times}</span><strong>${title}</strong>`;
   const description = `<p>${escapeHtml(segment.summary)}</p>`;
-  if (!videoUrl) return `<li class="native-segment">${heading}${description}</li>`;
+  if (!videoUrl) {
+    const link = source && publicTimestamp(source, segment.start);
+    return `<li class="native-segment">${heading}${description}${link ? `<a href="${escapeHtml(link)}" target="_blank" rel="noopener noreferrer">从 ${clock(segment.start, true)} 回看</a>` : ""}</li>`;
+  }
   const fragment = escapeHtml(videoUrl.split("#", 1)[0] + "#t=" + segment.start + "," + segment.end);
   return `<li class="native-segment">${heading}${description}<video class="native-clip" src="${fragment}" controls playsinline webkit-playsinline preload="none" aria-label="播放片段：${title}"></video><a href="${fragment}" target="_blank" rel="noopener noreferrer">单独打开此片段</a></li>`;
+}
+
+function publicTimestamp(source, seconds) {
+  if (!source.url || !["youtube", "bilibili"].includes(source.platform)) return null;
+  const url = new URL(source.url);
+  url.searchParams.set("t", String(Math.floor(seconds)));
+  return url.href;
 }
 
 function renderPersonalPoints(points, videoUrl, embeddedVideo) {
@@ -183,8 +199,8 @@ function renderTranscript(sections, note) {
 function renderCleanedTranscript(rows, note) {
   if (!rows?.length) return "";
   const marks = transcriptEmphasis(rows, note);
-  const paragraphs = rows.map(({ start, end, text }, i) =>
-    `<p class="transcript-line" data-start="${start}" data-end="${end}"><span class="time">${clock(start, true)}–${clock(end, true)}</span> ${highlightedText(text, marks[i])}</p>`);
+  const paragraphs = rows.map(({ start, end, text, translation, speaker }, i) =>
+    `<p class="transcript-line" data-start="${start}" data-end="${end}"><span class="time">${clock(start, true)}–${clock(end, true)}</span> ${speaker ? `<strong>${escapeHtml(speaker)} </strong>` : ""}${highlightedText(text, marks[i])}${translation ? `<br><span lang="zh-CN">${escapeHtml(translation)}</span>` : ""}</p>`);
   return '<details id="transcript"><summary>逐字稿</summary>\n        '
     + paragraphs.join("\n        ") + "\n      </details>";
 }
@@ -206,12 +222,18 @@ export async function renderVideoNote(note, { output, video, poster, embeddedVid
   const videoUrl = embeddedVideo ? "" : resourceUrl("src", video, output);
   const posterUrl = resourceUrl("poster", poster, output);
   const playable = Boolean(videoUrl || embeddedVideo);
+  const links = [];
+  const addLink = (url, text, original = false) => {
+    if (url && !links.some(link => link.url === url)) links.push({ url, text, original });
+  };
+  const evidence = note.discovery;
+  addLink(evidence?.domestic, evidence?.domesticFull ? "国内完整版回看" : "国内转载回看", evidence?.domestic === note.source.url);
+  addLink(evidence?.original, "官方原作", evidence?.original === note.source.url);
+  addLink(note.source.url, evidence ? "时间码对应视频" : label, true);
   const substitutions = {
     TITLE: escapeHtml(note.title),
     DESCRIPTION: escapeHtml(note.summary),
-    SOURCE_LINK: note.source.url
-      ? `<a data-original href="${escapeHtml(new URL(note.source.url).href)}">${label}</a>`
-      : "",
+    SOURCE_LINK: links.map(({ url, text, original }) => `<a${original ? " data-original" : ""} href="${escapeHtml(new URL(url).href)}">${text}</a>`).join(" "),
     META: escapeHtml([note.source.author, note.published_at].filter(Boolean).join(" · ")),
     SUMMARY: escapeHtml(note.summary),
     HTML_ATTRIBUTES: readingOnly ? ' class="reading-only"' : "",
@@ -233,7 +255,7 @@ export async function renderVideoNote(note, { output, video, poster, embeddedVid
     SEGMENT_TIME_LABEL: readingOnly ? "时间码" : "原片时间",
     NATIVE_LIST_ID: readingOnly ? "" : ' id="nativeSegments"',
     SEGMENTS: note.highlights.map(renderSegment).join("\n        "),
-    NATIVE_SEGMENTS: note.highlights.map(segment => nativeSegment(segment, videoUrl)).join("\n        "),
+    NATIVE_SEGMENTS: note.highlights.map(segment => nativeSegment(segment, videoUrl, note.source)).join("\n        "),
     PERSONAL_POINTS: renderPersonalPoints(note.personal_points, videoUrl, embeddedVideo),
     TRANSCRIPT: [renderCleanedTranscript(note.cleaned_transcript, note), renderTranscript(note.transcript, note)].filter(Boolean).join("\n"),
     PLAYER_SCRIPT: player.replace(/<\/script/gi, "<\\/script")

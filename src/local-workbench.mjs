@@ -1,8 +1,7 @@
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { extractShareUrl, resolveDouyin } from "./submissions/douyin.mjs";
+import { extractPublicVideoUrl, resolvePublicVideo, transcribePublicVideo } from "./submissions/public-video-source.mjs";
 import { openStore } from "./submissions/store.mjs";
-import { transcribeVideo } from "./submissions/transcription.mjs";
 import { createWorkbench } from "./submissions/workbench.mjs";
 import { createKnowledgeWiki } from "./knowledge/wiki.mjs";
 import { createPersonalizationContext } from "./knowledge/personalization.mjs";
@@ -27,7 +26,8 @@ export function openLocalWorkbench(options = {}) {
     goalInterviews: createGoalInterviewService({ goals: store.goals, generateTurn: generateGoalInterviewTurn }),
     readingFeedback: createReadingFeedbackService({ store }),
     recommend: recommendWithCodex,
-    extractShareUrl, resolveSource: resolveDouyin, transcribe: transcribeVideo, ...options
+    extractShareUrl: extractPublicVideoUrl, resolveSource: resolvePublicVideo, transcribe: transcribePublicVideo,
+    enableDiscovery: true, ...options
   });
   return { workbench, dataDirectory };
 }

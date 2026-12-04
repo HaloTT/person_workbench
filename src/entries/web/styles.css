@@ -542,3 +542,8 @@ progress, progress::-webkit-progress-bar, .plan-body { background: var(--ui-wash
 @media (prefers-reduced-motion: reduce) {
   .submission-panel[open] { animation: none; }
 }
+#video-discovery-panel { padding: 0 1rem 1rem; }
+#video-discovery-list .task-row { display: grid; gap: .55rem; min-width: 0; overflow-wrap: anywhere; }
+#video-discovery-list .task-row > p { margin: 0; }
+#video-discovery-list .task-row > button { justify-self: start; }
+#video-discovery-list textarea { width: 100%; box-sizing: border-box; }

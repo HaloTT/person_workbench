@@ -4,6 +4,7 @@ import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { createGoalStore } from "../knowledge/goals.mjs";
 import { createReadingFeedbackStore } from "../knowledge/reading-feedback.mjs";
+import { openVideoDiscoveryStore } from "./video-discoveries.mjs";
 
 const leaseDuration = 60 * 1000;
 
@@ -43,6 +44,7 @@ function archiveNote(note, source) {
   const saved = fields(note, ["title", "summary", "published_at", "duration_seconds"]);
   // The source resolver owns this permanent link. Playback locations stay outside the note.
   saved.source = fields(source, ["platform", "id", "url", "author"]);
+  if (note.discovery) saved.discovery = fields(note.discovery, ["original", "domestic", "domesticFull"]);
   if (note.tags !== undefined) {
     if (!Array.isArray(note.tags) || note.tags.some((tag) => typeof tag !== "string")) {
       throw new Error("笔记标签需要是文字数组。");
@@ -54,7 +56,7 @@ function archiveNote(note, source) {
     saved.transcript = note.transcript.map((entry) => fields(entry, ["heading", "text"]));
   }
   if (note.cleaned_transcript !== undefined) {
-    saved.cleaned_transcript = note.cleaned_transcript.map((entry) => fields(entry, ["start", "end", "text", "emphasis"]));
+    saved.cleaned_transcript = note.cleaned_transcript.map((entry) => fields(entry, ["start", "end", "text", "translation", "speaker", "emphasis"]));
   }
   if (note.personal_points?.length) {
     saved.personal_points = note.personal_points.map((entry) => ({
@@ -176,7 +178,7 @@ export function openStore(path) {
   }
 
   function registerSource(shareUrl, input) {
-    const source = fields(input, ["platform", "id", "title", "author", "duration_seconds"]);
+    const source = fields(input, ["platform", "id", "title", "author", "duration_seconds", "language", "discovery"]);
     if (source.platform === "upload") {
       if (typeof source.id !== "string" || !/^[a-f0-9]{64}$/.test(source.id) || shareUrl !== "upload:" + source.id) {
         throw new Error("本地上传需要 SHA-256 文件标识和对应的上传记录。");
@@ -209,6 +211,11 @@ export function openStore(path) {
           db.prepare("UPDATE submissions SET merged_into = ? WHERE id = ?").run(canonical.id, previous.id);
         }
         linkUrl.run(shareUrl, canonical.id);
+        if (source.discovery && canonical.status !== "complete" && !canonical.source.discovery) {
+          db.prepare("UPDATE submissions SET source=? WHERE id=?").run(JSON.stringify({ ...canonical.source, discovery: source.discovery,
+            ...(source.language ? { language: source.language } : {}) }), canonical.id);
+          return findById(canonical.id);
+        }
         return canonical;
       }
       const id = previous?.id ?? randomUUID();
@@ -313,6 +320,7 @@ export function openStore(path) {
   }
 
   return {
+    discovery: openVideoDiscoveryStore(db),
     goals: createGoalStore(db),
     readingFeedback: createReadingFeedbackStore(db),
     findByShareUrl, findById, findBySource, listRecent, findPendingUploadSummary,

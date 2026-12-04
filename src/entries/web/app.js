@@ -159,14 +159,30 @@ $("link-form").addEventListener("submit", async (event) => {
   postingLink = true;
   controls();
   message($("link-message"), "正在提交…");
+  $("video-lookup-sources").hidden = true;
   try {
-    await api("/api/submissions", {
+    const result = await api("/api/submissions", {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ share_text: shareText })
     });
-    rememberActivity("已接收抖音链接", "网页投递");
+    if (result.lookup) {
+      message($("link-message"), result.lookup.question || result.lookup.answer || "这次没有找到能核实的公开来源。");
+      const sources = $("video-lookup-sources");
+      sources.replaceChildren(...result.lookup.sources.map((url, index) => {
+        const item = element("li");
+        item.append(discoveryLink(url, `公开来源 ${index + 1}`));
+        return item;
+      }));
+      sources.hidden = !sources.children.length;
+      return;
+    }
+    rememberActivity(result.discovery ? "已接收视频搜索" : "已接收视频链接", "网页投递");
     if ($("share-text").value.trim() === shareText) $("share-text").value = "";
-    message($("link-message"), "链接已接收，可在最近任务中查看。");
+    message($("link-message"), result.discovery ? `视频任务 #搜${result.discovery.id} 已受理。` : "链接已接收，可在最近任务中查看。");
+    if (result.discovery) {
+      $("submission-panel").close();
+      openWorkspaceRoute("/#history");
+    }
     await refreshTasks();
   } catch (error) {
     message($("link-message"), error.message, true);
@@ -174,6 +190,84 @@ $("link-form").addEventListener("submit", async (event) => {
     postingLink = false;
     controls();
   }
+});
+
+let discoveries = [];
+const discoveryLabels = { running: "正在搜索或生成笔记", clarification: "等待确认", complete: "笔记已完成", failed: "处理失败", no_match: "暂无符合条件的视频" };
+const discoveryStages = { search: "正在搜索公开发言", source: "正在核对视频来源", transcript: "正在取得时间稿", summary: "正在整理阅读笔记" };
+
+function syncDiscoveryAvailability(available) {
+  $("link-form").querySelector("label").textContent = available ? "一句话请求或视频链接" : "抖音分享链接或文案";
+  $("share-text").placeholder = available ? "例如：找某位嘉宾最近的公开访谈，整理成阅读笔记给我。" : "粘贴抖音分享文案或原作链接。";
+}
+
+function discoveryLink(url, text) {
+  const link = element("a", "", text);
+  link.href = url;
+  if (url.startsWith("https://")) { link.target = "_blank"; link.rel = "noopener noreferrer"; }
+  return link;
+}
+
+function renderDiscoveries() {
+  $("video-discovery-panel").hidden = !discoveries.length;
+  const list = $("video-discovery-list");
+  const focused = document.activeElement;
+  if (list.contains(focused)) return;
+  list.replaceChildren(...discoveries.map(task => {
+    const row = element("li", "task-row");
+    row.dataset.discovery = String(task.id);
+    row.append(element("strong", "", `#搜${task.id} ${task.query}`),
+      element("p", "", discoveryStages[task.stage] || discoveryLabels[task.status] || task.status));
+    const button = (action, label) => {
+      const control = element("button", "btn secondary", label);
+      control.type = "button";
+      control.dataset.discoveryAction = action;
+      return control;
+    };
+    if (task.question) {
+      row.append(element("p", "", task.question));
+      const input = element("textarea");
+      input.rows = 2;
+      input.maxLength = 1600;
+      input.setAttribute("aria-label", `任务 ${task.id} 的澄清回复`);
+      row.append(input, button("answer", "继续解析"));
+    }
+    for (const note of task.notes ?? []) {
+      if (note.note_id) row.append(discoveryLink(`/notes/${note.note_id}/`, note.title));
+      if (note.original) row.append(discoveryLink(note.original, `原作 · ${note.title}`));
+      if (note.error) row.append(element("p", "", note.error));
+    }
+    for (const [index, url] of (task.candidates ?? []).entries()) {
+      row.append(discoveryLink(url, `待核实首发日期的候选 ${index + 1}`));
+      if (task.status !== "complete") {
+        const control = button("choose", `解析候选 ${index + 1}`);
+        control.dataset.candidate = String(index + 1);
+        row.append(control);
+      }
+    }
+    if (task.error) row.append(element("p", "", task.error));
+    if (task.status === "failed") row.append(button("retry", "重试"));
+    if (task.notes?.some(note => note.upgrade_available)) row.append(button("upgrade", "用完整版重做"));
+    return row;
+  }));
+}
+
+$("video-discovery-list").addEventListener("click", async event => {
+  const button = event.target.closest("button[data-discovery-action]");
+  if (!button || button.disabled) return;
+  const row = button.closest("[data-discovery]");
+  const action = button.dataset.discoveryAction;
+  const answer = row.querySelector("textarea")?.value.trim();
+  if (action === "answer" && !answer) { row.querySelector("textarea").focus(); return; }
+  button.disabled = true;
+  try {
+    await api(`/api/video-discoveries/${row.dataset.discovery}/${action}`, { method: "POST",
+      headers: { "Content-Type": "application/json" }, body: JSON.stringify({ answer, candidate: Number(button.dataset.candidate) }) });
+    button.blur();
+    await refreshTasks();
+  } catch (error) {
+    message($("history-notice"), error.message, true);
+  } finally { button.disabled = false; }
 });
 
 function goalEvidenceTopics(evidence) {
@@ -786,7 +880,7 @@ $("dashboard").addEventListener("click", event => {
 function scheduleRefresh() {
   clearTimeout(timer);
   if (document.hidden || document.body.classList.contains("plugin-shell")) return;
-  const active = tasks.some(isTaskRunning);
+  const active = tasks.some(isTaskRunning) || discoveries.some(task => task.status === "running");
   timer = setTimeout(refreshTasks, active ? 2400 : 16000);
 }
 
@@ -799,9 +893,13 @@ async function refreshTasks() {
     if (sequence !== refreshSequence) return;
     if (!Array.isArray(data?.tasks)) throw new Error("任务列表暂时无法读取，请刷新重试。");
     tasks = data.tasks;
+    const discoveryAvailable = Array.isArray(data.discoveries);
+    discoveries = discoveryAvailable ? data.discoveries : [];
+    syncDiscoveryAvailability(discoveryAvailable);
     renderTasks();
+    renderDiscoveries();
     message($("overview-status"), "");
-    message($("history-notice"), tasks.length ? "" : "还没有投递记录。上传视频或粘贴抖音链接后，任务会显示在这里。");
+    message($("history-notice"), tasks.length || discoveries.length ? "" : "还没有投递记录。新建投递后，任务会显示在这里。");
   } catch (error) {
     if (sequence === refreshSequence) {
       message($("history-notice"), error.message, true);

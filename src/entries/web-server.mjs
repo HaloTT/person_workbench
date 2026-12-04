@@ -1,6 +1,8 @@
 import { createReadStream } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import { createServer } from "node:http";
+import { discoveryIntent, videoNoteRequested } from "../submissions/video-discovery-search.mjs";
+import { extractPublicVideoUrl } from "../submissions/public-video-source.mjs";
 import { BlockList, isIPv4 } from "node:net";
 import { networkInterfaces } from "node:os";
 import { join } from "node:path";
@@ -509,10 +511,41 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
       }
       if (req.method === "POST" && pathname === "/api/submissions") {
         const input = await jsonBody(req);
+        const discovery = workbench.videoDiscovery;
+        if (discovery) {
+          let publicLink;
+          try { publicLink = extractPublicVideoUrl(input?.share_text); } catch { /* A plain-language request can describe the video. */ }
+          if (publicLink && videoNoteRequested(input.share_text)) {
+            return json(res, { discovery: discovery.submitLink(publicLink) }, 202);
+          }
+          if (!publicLink && typeof input?.share_text === "string" && input.share_text.trim()) {
+            if (discoveryIntent(input.share_text) === "note") return json(res, { discovery: discovery.submit(input.share_text) }, 202);
+            const result = await discovery.search(input.share_text);
+            return json(res, { lookup: { question: result.question, answer: result.answer,
+              sources: [...new Set([...result.events.map(event => event.original), ...result.candidates])] } });
+          }
+        }
         return json(res, webTask(await workbench.submitVideo(input?.share_text)), 202);
       }
       if (req.method === "GET" && pathname === "/api/tasks") {
-        return json(res, { tasks: (await workbench.listTasks()).map(webTask) });
+        return json(res, { tasks: (await workbench.listTasks()).map(webTask),
+          ...(workbench.videoDiscovery ? { discoveries: workbench.videoDiscovery.list() } : {}) });
+      }
+      const discoveryPath = /^\/api\/video-discoveries\/(\d{1,14})(?:\/(answer|retry|upgrade|choose))?$/u.exec(pathname);
+      if (discoveryPath && workbench.videoDiscovery) {
+        const [, rawId, action] = discoveryPath;
+        const id = Number(rawId);
+        const discovery = workbench.videoDiscovery;
+        const current = discovery.get(id);
+        if (!current) throw error(404, "找不到这项视频搜索任务。");
+        if (!action && req.method === "GET") return json(res, current);
+        if (action && req.method === "POST") {
+          let result;
+          if (action === "answer") result = discovery.answer(id, (await jsonBody(req))?.answer);
+          else if (action === "choose") result = discovery.choose(id, (await jsonBody(req))?.candidate);
+          else result = discovery.redo(id, action === "upgrade");
+          return json(res, result, 202);
+        }
       }
       const task = taskPath.exec(pathname);
       if (task) {

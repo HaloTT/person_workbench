@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { renderVideoNote, validatePersonalPoints, validateVideoNote } from "../video-notes/render.mjs";
+import { createVideoDiscovery } from "./video-discoveries.mjs";
 
 const transcriptPageSize = 60;
 
@@ -33,7 +34,7 @@ async function writeArtifact(path, content) {
 }
 
 export function createWorkbench({ store, dataDirectory, extractShareUrl, resolveSource, transcribe, summarize,
-  autoSummarizeUploads = false, personalizationContext, recommend, goalInterviews, readingFeedback }) {
+  autoSummarizeUploads = false, personalizationContext, recommend, goalInterviews, readingFeedback, discoverySearch, enableDiscovery = false }) {
   const activeJobs = new Map();
   const playbackSources = new Map();
   let closing = false;
@@ -59,7 +60,7 @@ export function createWorkbench({ store, dataDirectory, extractShareUrl, resolve
     if (task?.status !== "complete" || !task.note) return null;
     let freshVideo = playbackSources.get(task.id);
     playbackSources.delete(task.id);
-    if (task.source.platform !== "upload" && task.source.url && (refreshPlayback || !freshVideo)) {
+    if (task.source.platform !== "upload" && task.source.platform !== "youtube" && task.source.url && (refreshPlayback || !freshVideo)) {
       const playback = await resolveSource(task.source.url, { playbackOnly: true }).catch(() => null);
       freshVideo = playback?.id === task.source.id && playback.platform === task.source.platform
         ? playback.mediaUrl : undefined;
@@ -138,22 +139,22 @@ export function createWorkbench({ store, dataDirectory, extractShareUrl, resolve
     return taskView(store.findById(task.id));
   }
 
-  async function submitVideo(shareText) { return submitSharedVideo(shareText); }
+  async function submitVideo(shareText, options) { return submitSharedVideo(shareText, undefined, options); }
 
-  async function submitSharedVideo(shareText, retryId) {
+  async function submitSharedVideo(shareText, retryId, { signal, evidenceUrl, discovery } = {}) {
     if (closing) throw new Error("工作台正在关闭，请重新连接后投递。");
     const shareUrl = extractShareUrl(shareText);
     const known = store.findByShareUrl(shareUrl);
-    if (known && (["ready", "summarizing", "complete"].includes(known.status) || activeJobs.has(known.id))) {
+    if (known && (["transcribing", "ready", "summarizing", "complete"].includes(known.status) || activeJobs.has(known.id))) {
       if (!retryId && known.status === "complete") store.restoreArchivedTask(known.id);
       return taskView(known);
     }
 
     let source;
     try {
-      source = await resolveSource(shareUrl);
+      source = await resolveSource(shareUrl, { signal, evidenceUrl });
     } catch (error) {
-      if (closing) throw error;
+      if (closing || signal?.aborted) throw error;
       const retry = retryId && store.findById(retryId);
       if (retry?.status === "deleted") return taskView(retry);
       if (known?.source) return { ...await taskView(known), retry_error: failure("resolution", error) };
@@ -164,7 +165,7 @@ export function createWorkbench({ store, dataDirectory, extractShareUrl, resolve
 
     const retry = retryId && store.findById(retryId);
     if (retry?.status === "deleted") return taskView(retry);
-    const task = store.registerSource(shareUrl, source);
+    const task = store.registerSource(shareUrl, { ...source, ...(discovery ? { discovery, title: source.title || discovery.title } : {}) });
     if (!retryId) store.restoreArchivedTask(task.id);
     if (source.mediaUrl) playbackSources.set(task.id, source.mediaUrl);
     if (task.status !== "ready" && task.status !== "complete") startTranscription(task, source);
@@ -190,6 +191,8 @@ export function createWorkbench({ store, dataDirectory, extractShareUrl, resolve
       title: content.title ?? task.source.title ?? "视频 " + id,
       summary: content.summary,
       source: { platform, id, url, author },
+      published_at: task.source.discovery?.published,
+      discovery: task.source.discovery,
       duration_seconds,
       tags: content.tags,
       highlights: content.highlights,
@@ -317,6 +320,7 @@ export function createWorkbench({ store, dataDirectory, extractShareUrl, resolve
   async function close() {
     closing = true;
     clearTimeout(uploadSummaryTimer);
+    await videoDiscovery?.close();
     const active = [...activeJobs.values()];
     for (const { controller } of active) controller.abort(new Error("工作台已关闭，重新投递可继续处理。"));
     await Promise.all(active.map(({ promise }) => promise));
@@ -324,9 +328,11 @@ export function createWorkbench({ store, dataDirectory, extractShareUrl, resolve
   }
 
   if (autoSummarizeUploads && summarize) void processUploadNotes();
+  const videoDiscovery = enableDiscovery && summarize ? createVideoDiscovery({ store: store.discovery,
+    submitVideo, getVideoTask, summarizeTask, resolveSource, search: discoverySearch }) : null;
 
   return { submitVideo, submitUpload, getVideoTask, saveVideoNote, renderReadingPage, exportReadingPage,
     readArchivedNote, listTasks, listReadingNotes, retryTask, summarizeTask, deleteTask,
     getTranscript, getUpload, listGoals: store.goals.list, saveGoal: store.goals.save,
-    getGoalInterview: goalInterviews?.get, advanceGoalInterview: goalInterviews?.advance, readingFeedback, close };
+    getGoalInterview: goalInterviews?.get, advanceGoalInterview: goalInterviews?.advance, readingFeedback, videoDiscovery, close };
 }

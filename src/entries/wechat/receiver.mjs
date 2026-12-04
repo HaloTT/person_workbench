@@ -3,7 +3,8 @@ import { chmod } from "node:fs/promises";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as sleep } from "node:timers/promises";
-import { extractShareUrl } from "../../submissions/douyin.mjs";
+import { extractPublicVideoUrl } from "../../submissions/public-video-source.mjs";
+import { discoveryIntent } from "../../submissions/video-discovery-search.mjs";
 import { DoubaoFallbackError } from "../../video-notes/codex-summary.mjs";
 import { startConfiguredPlugins } from "../local-plugins.mjs";
 import { asksForInstructions, disabledCapabilityMessage, instructions, interpretWechatMessage } from "./conversation.mjs";
@@ -40,10 +41,10 @@ function actions(message, commands) {
       else if (query) result.push({ kind: "query", ticket: Number(query[1]) || null, display: text });
       else {
         try {
-          const url = extractShareUrl(text.slice(0, 32_768));
+          const url = extractPublicVideoUrl(text.slice(0, 32_768));
           const shared = new URL(url);
           const caption = text.replace(/(?:https?:\/\/|(?:v\.|www\.)?(?:douyin|iesdouyin)\.com\/)[^\s<>"'，。！？；：、（）【】《》“”‘’\p{Script=Han}]+/giu, "").trim();
-          result.push({ kind: "url", url, display: [caption, shared.origin + shared.pathname].filter(Boolean).join("\n") });
+          result.push({ kind: "url", url, display: [caption, shared.origin + shared.pathname + shared.search].filter(Boolean).join("\n") });
         }
         catch { if (text) plainText.push(text); }
       }
@@ -319,11 +320,124 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
     }
   }
 
+  function watchDiscovery(row, task, userText) {
+    transaction(() => {
+      const tracked = db.prepare("SELECT ticket FROM inbox WHERE kind='discovery' AND task=? AND state='tracking'").get(String(task.id));
+      if (tracked) {
+        complete(row.ticket, `视频解析 #搜${task.id} 已在本会话受理，完成后会发回阅读链接。`, null, true, userText);
+        return;
+      }
+      db.prepare("UPDATE inbox SET kind='discovery',task=?,payload=?,state='tracking',next_check=0 WHERE ticket=?")
+        .run(String(task.id), JSON.stringify({ userText, prompts: [] }), row.ticket);
+      record(row.ticket, "decision", "已受理一句话视频解析", `任务 #搜${task.id}`);
+      queue(`received:${row.ticket}`, `已受理视频解析 #搜${task.id}。可发“查进度 #搜${task.id}”。`);
+    });
+  }
+
+  function discoveryText(task) {
+    const label = `视频解析 #搜${task.id}`;
+    if (task.status === "running") {
+      const step = { search: "搜索公开发言", source: "核对视频来源", transcript: "取得带时间码的文字稿", summary: "整理阅读笔记" }[task.stage] || "等待处理";
+      return `${label} 正在${step}。`;
+    }
+    if (task.status === "clarification") return `${label} 需要确认。${task.question}`;
+    const notes = task.notes ?? [];
+    const links = (task.candidates ?? []).map((url, index) => `待核实首发日期的候选 ${index + 1} ${url}`);
+    const unavailable = notes.filter(note => !note.note_id).map(note => [note.error, note.original].filter(Boolean).join("\n"));
+    const state = task.status === "complete" ? "已完成。" : task.status === "failed" ? "处理失败。" : "没有找到符合条件的原作。";
+    return [label + " " + state, task.error, ...unavailable, ...links,
+      links.length && task.status !== "complete" ? `可回复“解析候选 1 #搜${task.id}”。` : ""].filter(Boolean).join("\n");
+  }
+
+  async function finishDiscovery(row, task, { userText, signal } = {}) {
+    const body = discoveryText(task);
+    const notes = (task.notes ?? []).filter(note => note.note_id);
+    if (!notes.length) {
+      finish(row, body, null, task.status !== "failed", userText);
+      return;
+    }
+    const links = [];
+    for (const note of notes) {
+      const url = await urlFor?.(note.note_id);
+      if (url) links.push(`${note.title}\n${await shortenVideoUrl?.(url, { signal }) ?? url}`);
+    }
+    if (!links.length) { finish(row, body, notes[0].note_id, true, userText); return; }
+    const upgrade = notes.some(note => note.upgrade_available) ? `\n可回复“用完整版重做 #搜${task.id}”。` : "";
+    finish(row, [body, ...links].join("\n") + upgrade, null, true, userText);
+  }
+
+  async function trackDiscovery(row, signal) {
+    const task = workbench.videoDiscovery?.get(Number(row.task));
+    if (!task) { finish(row, "找不到这项视频解析任务。", null, false); return; }
+    const data = JSON.parse(row.payload || "{}");
+    if (task.status === "running" || task.status === "clarification") {
+      transaction(() => {
+        const prompts = data.prompts ?? [];
+        if (task.question && !prompts.includes(task.question)) {
+          queue(`discovery-question:${prompts.length}:${row.ticket}`, `${discoveryText(task)}\n可以直接回复，或在回复前加 #搜${task.id}。`);
+          prompts.push(task.question);
+        }
+        db.prepare("UPDATE inbox SET payload=?,next_check=? WHERE ticket=?")
+          .run(JSON.stringify({ ...data, prompts }), Date.now() + 2200, row.ticket);
+      });
+      return;
+    }
+    await finishDiscovery(row, task, { userText: data.userText, signal });
+  }
+
+  async function routeDiscovery(row, text, capabilities, signal, userText) {
+    const service = workbench.videoDiscovery;
+    if (!service) return false;
+    const command = /^(查(?:进度|结果)|进度|结果|用完整版重做|重试)\s*#?搜\s*(\d{1,14})[。！!？?]?$/u.exec(text);
+    const candidate = /^解析候选\s*(\d)\s*#?搜\s*(\d{1,14})[。！!？?]?$/u.exec(text);
+    const explicit = /^#?搜\s*(\d{1,14})[\s：:]+(.+)$/su.exec(text);
+    const mode = discoveryIntent(text);
+    const waiting = !command && !mode ? service.list().filter(task => task.status === "clarification") : [];
+    if (!command && !candidate && !explicit && !mode && !waiting.length) return false;
+    const block = !capabilities.webSearch ? "webSearch" : !capabilities.videoSubmission ? "videoSubmission" : null;
+    try {
+      if (command) {
+        const [, action, number] = command;
+        const task = service.get(Number(number));
+        if (!task) finish(row, "没有找到这个视频解析任务。", null, false);
+        else if (["用完整版重做", "重试"].includes(action)) {
+          if (block) finish(row, disabledCapabilityMessage(block));
+          else watchDiscovery(row, service.redo(task.id, action === "用完整版重做"), userText);
+        } else if (!capabilities.videoLookup) finish(row, disabledCapabilityMessage("videoLookup"));
+        else await finishDiscovery(row, task, { userText, signal });
+      } else if (candidate) {
+        if (block) finish(row, disabledCapabilityMessage(block));
+        else watchDiscovery(row, service.choose(Number(candidate[2]), Number(candidate[1])), userText);
+      } else if (mode === "search") {
+        if (!capabilities.webSearch) finish(row, disabledCapabilityMessage("webSearch"));
+        else {
+          const result = await service.search(text, signal);
+          const links = [...new Set([...result.events.map(event => event.original), ...result.candidates])];
+          finish(row, [result.question || result.answer || (links.length ? "找到以下公开来源。" : "没有找到可核实的公开来源。"), ...links].join("\n"), null, true, userText);
+        }
+      } else if (block) finish(row, disabledCapabilityMessage(block));
+      else if (mode === "note") watchDiscovery(row, service.submit(text), userText);
+      else if (explicit || waiting.length === 1) {
+        const id = Number(explicit?.[1] ?? waiting[0].id);
+        const task = service.answer(id, explicit?.[2] ?? text);
+        const tracking = db.prepare("SELECT ticket FROM inbox WHERE kind='discovery' AND task=? AND state='tracking'").get(String(id));
+        if (tracking) db.prepare("UPDATE inbox SET state='done',payload=NULL,result=? WHERE ticket=?").run("已补充待确认信息。", row.ticket);
+        else watchDiscovery(row, task, userText);
+      } else finish(row, `有多项视频解析在等待确认。请在回复前加任务号：${waiting.map(task => `#搜${task.id}`).join("、")}。`);
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      finish(row, `视频搜索或处理失败。${error.message.replace(/https?:\/\/\S+/gu, "〔链接〕")}`, null, false, userText);
+    }
+    return true;
+  }
+
   async function processOne(signal, lane = "all") {
     const kinds = { control: "AND kind IN ('query','assistant-query','help','workspace-login')", video: "AND kind IN ('url','media')",
-      conversation: "AND kind IN ('conversation','plugin-command')", assistant: "AND kind='assistant'" }[lane] || "";
+      conversation: "AND kind IN ('conversation','plugin-command')", assistant: "AND kind='assistant'",
+      discovery: "AND kind='discovery'" }[lane] || "";
     const row = db.prepare(`SELECT * FROM inbox WHERE (state='new' OR (state='tracking' AND next_check<=?)) ${kinds} ORDER BY next_check,ticket LIMIT 1`).get(Date.now());
     if (!row) return false;
+    if (row.kind === "discovery") { await trackDiscovery(row, signal); return true; }
     if (row.kind === "plugin-command") { await processPluginCommand(row, signal); return true; }
     if (row.kind === "workspace-login") {
       if (!remoteWorkspace) {
@@ -362,6 +476,7 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
         if (body) { finish(row, body); return true; }
       }
       if (row.kind === "conversation") {
+        if (direct === true && await routeDiscovery(row, text, capabilities, signal, rememberText)) return true;
         const recent = capabilities.videoLookup
           ? db.prepare("SELECT ticket,state,task FROM inbox WHERE ticket<? AND kind IN ('url','media') ORDER BY ticket DESC LIMIT 4").all(row.ticket) : [];
         const assistantTickets = capabilities.assistantStatus
@@ -673,6 +788,7 @@ export async function runReceiver({ account, directory, dataDirectory, signal })
     console.log("微信接收器已启动，只处理扫码者本人的私聊投递。");
     // Slow attachment downloads must not block a fresh query or receipt delivery.
     loops.push(poll(), drain(s => receiver.processOne(s, "control")), drain(s => receiver.processOne(s, "video")),
+      drain(s => receiver.processOne(s, "discovery")),
       drain(s => receiver.processOne(s, "conversation")), drain(s => receiver.processOne(s, "assistant")), drain(receiver.deliverOne));
     await Promise.all(loops);
   } finally {
