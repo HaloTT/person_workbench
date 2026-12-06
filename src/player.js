@@ -362,14 +362,28 @@
       render();
     });
     function mediaError() {
+      if (video.getAttribute("data-upload-playback") === "") {
+        stopWatch();
+        cancelAnimationFrame(frame);
+        player.hidden = true;
+        document.documentElement.classList.add("reading-only");
+        document.getElementById("interactiveSegments").hidden = true;
+        document.getElementById("nativeSegments").hidden = false;
+        for (const link of document.querySelectorAll("a[data-personal-start]")) {
+          const time = document.createElement("span");
+          time.className = "time";
+          time.textContent = link.textContent.replace(/^▶ /, "");
+          link.replaceWith(time);
+        }
+        return;
+      }
       ++playAttempt;
       playRequested = false;
       showRecovery("原片读取失败，播放地址可能已失效。");
     }
     video.addEventListener("error", mediaError);
     retry.addEventListener("click", () => reloadAt(queuedTime ?? lastPosition));
-    if (video.error) mediaError();
-    else metadataReady();
+    if (!video.error) metadataReady();
     // Some attachment previews render HTML while blocking inline scripts.
     // Only replace the working native controls after our handlers are installed.
     options.hidden = false;
@@ -377,6 +391,7 @@
     document.getElementById("interactiveSegments").hidden = false;
     document.getElementById("nativeHint").hidden = true;
     document.getElementById("nativeSegments").hidden = true;
+    if (video.error) mediaError();
   }
 
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", init, { once: true });

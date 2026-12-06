@@ -210,16 +210,17 @@ export function applyReadingAppearance(html, { online = false } = {}) {
   return addAppearance(html, { css: readingCss, interactive: online || !readingOnly });
 }
 
-export async function renderVideoNote(note, { output, video, poster, embeddedVideo, online = false }) {
+export async function renderVideoNote(note, { output, video, poster, embeddedVideo, uploadVideoUrl, online = false }) {
   validateVideoNote(note);
-  const readingOnly = note.source.platform === "upload" && !video && !embeddedVideo;
+  const onlineUpload = online && note.source.platform === "upload" && uploadVideoUrl;
+  const readingOnly = note.source.platform === "upload" && !video && !embeddedVideo && !onlineUpload;
   const [template, player] = await Promise.all([
     readFile(new URL("../note.html", import.meta.url), "utf8"),
     readingOnly ? "" : readFile(new URL("../player.js", import.meta.url), "utf8")
   ]);
   const total = note.highlights.reduce((seconds, segment) => seconds + segment.end - segment.start, 0);
   const label = Object.hasOwn(sourceLabel, note.source.platform) ? sourceLabel[note.source.platform] : "查看原作";
-  const videoUrl = embeddedVideo ? "" : resourceUrl("src", video, output);
+  const videoUrl = embeddedVideo ? "" : onlineUpload || resourceUrl("src", video, output);
   const posterUrl = resourceUrl("poster", poster, output);
   const playable = Boolean(videoUrl || embeddedVideo);
   const links = [];
@@ -242,10 +243,11 @@ export async function renderVideoNote(note, { output, video, poster, embeddedVid
       embeddedVideo ? inlineVideoAttribute(embeddedVideo) : videoUrl && `src="${escapeHtml(videoUrl)}"`,
       posterUrl && `poster="${escapeHtml(posterUrl)}"`,
       playable && note.source.platform === "douyin" && 'data-default-playback-rate="1.25"',
+      onlineUpload && 'data-upload-playback',
       playable && "controls"
     ].filter(Boolean).join(" "),
     SCREEN_ATTRIBUTES: playable || posterUrl ? "" : "hidden",
-    NATIVE_HINT: videoUrl ? "完整原片可在上方播放。下方每个重点片段都有独立的播放键。"
+    NATIVE_HINT: onlineUpload ? "完整原片可在上方播放。" : videoUrl ? "完整原片可在上方播放。下方每个重点片段都有独立的播放键。"
       : embeddedVideo ? "点击原片上的播放键，可按下方时间码拖动进度条回看。"
       : "阅读模式 · 尚未提供可播放的视频。",
     HIGHLIGHT_DURATION: clock(Math.round(total)),
@@ -255,7 +257,7 @@ export async function renderVideoNote(note, { output, video, poster, embeddedVid
     SEGMENT_TIME_LABEL: readingOnly ? "时间码" : "原片时间",
     NATIVE_LIST_ID: readingOnly ? "" : ' id="nativeSegments"',
     SEGMENTS: note.highlights.map(renderSegment).join("\n        "),
-    NATIVE_SEGMENTS: note.highlights.map(segment => nativeSegment(segment, videoUrl, note.source)).join("\n        "),
+    NATIVE_SEGMENTS: note.highlights.map(segment => nativeSegment(segment, onlineUpload ? "" : videoUrl, note.source)).join("\n        "),
     PERSONAL_POINTS: renderPersonalPoints(note.personal_points, videoUrl, embeddedVideo),
     TRANSCRIPT: [renderCleanedTranscript(note.cleaned_transcript, note), renderTranscript(note.transcript, note)].filter(Boolean).join("\n"),
     PLAYER_SCRIPT: player.replace(/<\/script/gi, "<\\/script")

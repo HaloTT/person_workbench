@@ -49,10 +49,17 @@ if (publicPortValue) {
     actualPort => console.log(`公网转发端口  http://127.0.0.1:${actualPort}/`));
 }
 
+function pruneUploads() {
+  return workbench.pruneExpiredUploads().catch(error => console.warn("检查到期录播失败", error.code));
+}
+
+void pruneUploads();
+const uploadCleanup = setInterval(pruneUploads, 15 * 60_000).unref();
 let stopping = false;
 function stop() {
   if (stopping) return;
   stopping = true;
+  clearInterval(uploadCleanup);
   Promise.all(servers.map(server => new Promise(resolve => server.close(resolve)))).then(async () => {
     remoteWorkspace?.close();
     readingLinks?.close();

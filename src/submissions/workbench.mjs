@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { access, mkdir, rename, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
@@ -7,6 +7,8 @@ import { renderVideoNote, validatePersonalPoints, validateVideoNote } from "../v
 import { createVideoDiscovery } from "./video-discoveries.mjs";
 
 const transcriptPageSize = 60;
+const uploadRetentionMs = 7 * 24 * 60 * 60 * 1000;
+const uploadIdPattern = /^[a-f0-9]{64}$/u;
 
 function failure(stage, error) {
   const message = error instanceof Error ? error.message : String(error);
@@ -55,7 +57,7 @@ export function createWorkbench({ store, dataDirectory, extractShareUrl, resolve
     return notePath;
   }
 
-  async function renderReadingPage(taskId, { online = false, refreshPlayback = false } = {}) {
+  async function renderReadingPage(taskId, { online = false, refreshPlayback = false, signedUploadUrl } = {}) {
     const task = store.findById(taskId);
     if (task?.status !== "complete" || !task.note) return null;
     let freshVideo = playbackSources.get(task.id);
@@ -65,7 +67,10 @@ export function createWorkbench({ store, dataDirectory, extractShareUrl, resolve
       freshVideo = playback?.id === task.source.id && playback.platform === task.source.platform
         ? playback.mediaUrl : undefined;
     }
-    return renderVideoNote(task.note, { output: join(noteDirectory(task), "index.html"), video: freshVideo, online });
+    const uploadVideoUrl = online && task.source.platform === "upload" && await getUpload(task.source.id)
+      ? signedUploadUrl ?? `/uploads/${task.source.id}` : undefined;
+    return renderVideoNote(task.note, { output: join(noteDirectory(task), "index.html"), video: freshVideo,
+      uploadVideoUrl, online });
   }
 
   async function exportReadingPage(result, { refreshPlayback = false } = {}) {
@@ -312,9 +317,36 @@ export function createWorkbench({ store, dataDirectory, extractShareUrl, resolve
     return { source: task.source, transcript: task.transcript };
   }
 
-  function getUpload(id) {
+  async function uploadFileInfo(path) {
+    try { return await stat(path); }
+    catch (error) { if (error.code !== "ENOENT" && error.code !== "ENOTDIR") throw error; }
+  }
+
+  async function getUpload(id) {
     const task = store.findBySource("upload", id);
-    return task ? { path: localVideo(task.source), type: task.source.media_type } : null;
+    if (!task) return null;
+    const path = localVideo(task.source);
+    const info = await uploadFileInfo(path).catch(() => null);
+    if (!info?.isFile() || info.size === 0 || info.mtimeMs <= Date.now() - uploadRetentionMs) return null;
+    return { path, type: task.source.media_type };
+  }
+
+  async function pruneExpiredUploads() {
+    const directory = join(dataDirectory, "uploads");
+    const cutoff = Date.now() - uploadRetentionMs;
+    const entries = await readdir(directory, { withFileTypes: true }).catch(error => {
+      if (error.code === "ENOENT") return [];
+      throw error;
+    });
+    for (const entry of entries) {
+      if (!entry.isFile() || !uploadIdPattern.test(entry.name)) continue;
+      const path = join(directory, entry.name);
+      const info = await uploadFileInfo(path);
+      if (info?.isFile() && info.mtimeMs <= cutoff) {
+        try { await rm(path, { force: true }); }
+        catch (error) { console.warn("清理到期录播失败", error.code); }
+      }
+    }
   }
 
   async function close() {
@@ -333,6 +365,6 @@ export function createWorkbench({ store, dataDirectory, extractShareUrl, resolve
 
   return { submitVideo, submitUpload, getVideoTask, saveVideoNote, renderReadingPage, exportReadingPage,
     readArchivedNote, listTasks, listReadingNotes, retryTask, summarizeTask, deleteTask,
-    getTranscript, getUpload, listGoals: store.goals.list, saveGoal: store.goals.save,
+    getTranscript, getUpload, pruneExpiredUploads, listGoals: store.goals.list, saveGoal: store.goals.save,
     getGoalInterview: goalInterviews?.get, advanceGoalInterview: goalInterviews?.advance, readingFeedback, videoDiscovery, close };
 }

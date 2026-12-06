@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { mkdtempDisposable, readFile, readdir, writeFile } from "node:fs/promises";
+import { mkdtempDisposable, readFile, readdir, utimes, writeFile } from "node:fs/promises";
 import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,6 +9,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { test } from "node:test";
 import { receiveVideo } from "../src/entries/video-upload.mjs";
 import { createWebServer } from "../src/entries/web-server.mjs";
+import { createReadingLinks } from "../src/entries/reading-links.mjs";
 import { openStore } from "../src/submissions/store.mjs";
 import { createWorkbench } from "../src/submissions/workbench.mjs";
 
@@ -115,7 +116,7 @@ test("release draining waits for an accepted public upload and gates both worksp
   }
 });
 
-test("web uploads and existing ready transcripts produce text-only reading notes", { timeout: 10_000 }, async () => {
+test("upload notes play available originals and keep text after expiry", { timeout: 10_000 }, async () => {
   const temporary = await mkdtempDisposable(join(tmpdir(), "workbench-upload-note-"));
   const store = openStore(":memory:");
   const existing = store.registerSource("upload:" + "a".repeat(64), {
@@ -140,7 +141,16 @@ test("web uploads and existing ready transcripts produce text-only reading notes
         cleaned_transcript: input };
     },
   });
-  const server = createWebServer({ workbench, dataDirectory: temporary.path });
+  const readingLinks = createReadingLinks({ secret: "b".repeat(64), baseUrl: "https://notes.example" });
+  const resultPath = id => {
+    const url = new URL(readingLinks.urlFor(id));
+    return url.pathname + url.search;
+  };
+  const code = "z".repeat(22);
+  const server = createWebServer({ workbench, dataDirectory: temporary.path, readingLinks: {
+    ...readingLinks, resolveShort: value => value === code ? shortTarget : null,
+  } });
+  let shortTarget;
   try {
     server.listen(0, "127.0.0.1");
     await once(server, "listening");
@@ -179,7 +189,49 @@ test("web uploads and existing ready transcripts produce text-only reading notes
     assert.match(reading, /这是阅读笔记/);
     assert.match(reading, /00:01–00:04/);
     assert.match(reading, /这里有一条原文/);
-    assert.doesNotMatch(reading, /<video\b|\/uploads\//);
+    const uploadUrl = `/uploads/${finished.source.id}`;
+    assert.match(reading, new RegExp(`<video id="video" src="${uploadUrl}"`));
+    assert.match(await (await fetch(base + finished.transcript_url)).text(), /<video controls/);
+    const forwarded = { "x-forwarded-host": "notes.example" };
+    shortTarget = resultPath(id);
+    const signedVideo = shortTarget.replace("/?", "/video?");
+    const publicNote = await fetch(base + `/s/${code}`, { headers: forwarded });
+    assert.equal(publicNote.status, 200);
+    assert.ok((await publicNote.text()).includes(`src="${signedVideo.replaceAll("&", "&amp;")}"`));
+    assert.equal((await fetch(base + signedVideo.split("?")[0], { headers: forwarded })).status, 403);
+    assert.equal((await fetch(base + uploadUrl, { headers: forwarded })).status, 403);
+    const range = await fetch(base + signedVideo, { headers: { ...forwarded, Range: "bytes=4-7" } });
+    assert.equal(range.status, 206);
+    assert.equal(await range.text(), "ftyp");
+    const offline = await fetch(base + signedVideo.replace("/video?", "/?") + "&download=html", { headers: forwarded });
+    assert.doesNotMatch(await offline.text(), /<video\b|\/uploads\//);
+
+    const uploadPath = join(temporary.path, "uploads", finished.source.id);
+    const week = 7 * 24 * 60 * 60 * 1000;
+    const justBeforeExpiry = new Date(Date.now() - week + 10_000);
+    await utimes(uploadPath, justBeforeExpiry, justBeforeExpiry);
+    await workbench.pruneExpiredUploads();
+    assert.equal((await fetch(base + signedVideo, { method: "HEAD", headers: forwarded })).status, 200);
+    const expired = new Date(Date.now() - week - 1000);
+    await utimes(uploadPath, expired, expired);
+    assert.equal((await fetch(base + uploadUrl)).status, 404);
+    assert.equal((await fetch(base + signedVideo, { headers: forwarded })).status, 404);
+    const expiredReading = await (await fetch(base + finished.reading_url)).text();
+    assert.match(expiredReading, /class="reading-only"/);
+    assert.match(expiredReading, /这是阅读笔记/);
+    assert.match(expiredReading, /00:01–00:04/);
+    assert.doesNotMatch(expiredReading, /<video\b/);
+    assert.doesNotMatch(await (await fetch(base + finished.transcript_url)).text(), /<video\b|data-time="/);
+    const partial = join(temporary.path, "uploads", ".upload-test.part");
+    await writeFile(partial, "partial");
+    await utimes(partial, expired, expired);
+    await workbench.pruneExpiredUploads();
+    await assert.rejects(readFile(uploadPath), { code: "ENOENT" });
+    assert.equal(await readFile(partial, "utf8"), "partial");
+    const restored = await upload();
+    assert.equal(restored.status, 202);
+    assert.equal((await restored.json()).task_id, id);
+    assert.equal((await fetch(base + signedVideo, { method: "HEAD", headers: forwarded })).status, 200);
     await assert.rejects(readFile(join(temporary.path, "notes", id, "index.html")), { code: "ENOENT" });
     assert.equal(transcriptions, 1);
     assert.deepEqual(attempts, [existing.source.id, finished.source.id, finished.source.id]);

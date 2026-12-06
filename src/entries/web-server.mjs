@@ -121,9 +121,9 @@ function webTask(task) {
     ...(has_transcript ? { transcript_url: `/transcripts/${task_id}/` } : {}) };
 }
 
-async function sendReadingPage(res, workbench, id, url, { feedback, refreshPlayback }) {
+async function sendReadingPage(res, workbench, id, url, { feedback, refreshPlayback, signedUploadUrl }) {
   const download = url.searchParams.get("download") === "html";
-  const html = await workbench.renderReadingPage(id, { online: !download, refreshPlayback });
+  const html = await workbench.renderReadingPage(id, { online: !download, refreshPlayback, signedUploadUrl });
   if (!html) throw error(404, "阅读页尚未生成。");
   if (download) {
     res.setHeader("Content-Disposition", `attachment; filename="video-note-${id.slice(0, 8)}.html"`);
@@ -288,9 +288,10 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
         if (video) {
           const task = await workbench.getVideoTask(id);
           if (task.status !== "complete") throw error(404, "阅读页尚未生成。");
-          return await streamVideo(req, res, task.source.platform === "upload" && workbench.getUpload(task.source.id));
+          return await streamVideo(req, res, task.source.platform === "upload" && await workbench.getUpload(task.source.id));
         }
-        return await sendReadingPage(res, workbench, id, url, { feedback: canUseFeedback, refreshPlayback: true });
+        const signedUploadUrl = `/results/${id}/video?${url.searchParams}`;
+        return await sendReadingPage(res, workbench, id, url, { feedback: canUseFeedback, refreshPlayback: true, signedUploadUrl });
       }
       const pathname = url.pathname;
       const uploadControl = uploadControlPath.exec(pathname);
@@ -573,13 +574,14 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
         if (kind === "transcripts") {
           const transcript = workbench.getTranscript(id);
           if (!transcript) throw error(404, "时间稿尚未生成。");
-          return response(res, 200, "text/html", renderTimedTranscript(transcript));
+          const hasUpload = transcript.source.platform === "upload" && Boolean(await workbench.getUpload(transcript.source.id));
+          return response(res, 200, "text/html", renderTimedTranscript(transcript, { hasUpload }));
         }
         return await sendReadingPage(res, workbench, id.toLowerCase(), url,
           { feedback: workbench.readingFeedback, refreshPlayback: Boolean(remoteWorkspace) });
       }
       const media = mediaPath.exec(pathname);
-      if (media && (head || req.method === "GET")) return await streamVideo(req, res, workbench.getUpload(media[1]));
+      if (media && (head || req.method === "GET")) return await streamVideo(req, res, await workbench.getUpload(media[1]));
       throw error(404, "找不到此页面。");
     } catch (failure) {
       if (res.headersSent || res.destroyed) { res.destroy(); return; }
