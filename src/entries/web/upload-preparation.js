@@ -1,4 +1,5 @@
 import { $, message } from "./navigation.js";
+import { formatRemaining, trackProgressTime } from "./progress-time.js";
 
 const rateSteps = [8, 12, 15, 20, 24, 25, 30, 48, 50, 60];
 const get = key => $("upload-" + key);
@@ -10,7 +11,7 @@ const codecOptions = [
   { value: "av1", label: "AV1", sample: "av01.0.08M.08" },
 ];
 
-export function setupUploadPreparation({ upload, size }) {
+export function setupUploadPreparation({ upload, size, latestUploadRate }) {
   const status = $("upload-message");
   const panel = get("preparation");
   const optionsPanel = get("compression-options");
@@ -32,6 +33,7 @@ export function setupUploadPreparation({ upload, size }) {
   const compressButton = get("compress-submit");
   const cancel = get("compression-cancel");
   const progress = get("compression-progress");
+  const compressionTime = get("compression-time");
   const previewPanel = get("preview");
   const originalVideo = get("preview-original");
   const previewVideo = get("preview-compressed");
@@ -149,13 +151,14 @@ export function setupUploadPreparation({ upload, size }) {
     cancel.hidden = busy !== "convert";
   }
 
-  function request(operation, payload = {}) {
+  function request(operation, payload = {}, onProgress) {
     if (!worker) {
       worker = new Worker("/upload-compression-worker.js", { type: "module" });
       worker.onmessage = ({ data }) => {
         if (!incoming || data.id !== incoming.id) return;
         if (data.progress !== undefined) {
           progress.value = data.progress;
+          incoming.onProgress?.(data.progress);
           return;
         }
         const pending = incoming;
@@ -172,7 +175,7 @@ export function setupUploadPreparation({ upload, size }) {
     }
     return new Promise((resolve, reject) => {
       const id = ++sequence;
-      incoming = { id, resolve, reject };
+      incoming = { id, resolve, reject, onProgress };
       worker.postMessage({ operation, id, ...payload });
     });
   }
@@ -272,11 +275,24 @@ export function setupUploadPreparation({ upload, size }) {
     busy = "convert";
     progress.value = 0;
     progress.hidden = false;
+    compressionTime.hidden = false;
+    compressionTime.textContent = "正在估算剩余时间…";
     notify(preview ? "正在生成试压样片…" : "正在本机压缩，请保持页面打开。");
     sync();
+    const tracker = trackProgressTime(1, ({ remaining, stalled, complete }) => {
+      if (remaining) {
+        const rate = !preview && current.bytes < selected.size && latestUploadRate();
+        compressionTime.textContent = `压缩预计还需 ${formatRemaining(remaining)}` + (rate
+          ? ` · 压缩和上传合计约 ${formatRemaining(remaining + current.bytes / rate)}`
+          : preview ? "" : " · 开始上传后估算上传时间");
+      } else {
+        compressionTime.textContent = complete ? "正在生成压缩文件…" :
+          stalled ? "正在等待压缩进度…" : "正在估算剩余时间…";
+      }
+    });
     let nextUpload;
     try {
-      const result = await request("convert", { options: { ...current.options, start, preview } });
+      const result = await request("convert", { options: { ...current.options, start, preview } }, tracker.update);
       if (preview) {
         clearPreview();
         const originalUrl = URL.createObjectURL(selected);
@@ -300,7 +316,13 @@ export function setupUploadPreparation({ upload, size }) {
         else notify("处理后文件较大。可以上传处理后的视频，或选择直接上传原文件。");
       }
     } catch (error) { notify(error.message, true); }
-    finally { busy = undefined; progress.hidden = true; sync(); }
+    finally {
+      tracker.stop();
+      compressionTime.hidden = true;
+      busy = undefined;
+      progress.hidden = true;
+      sync();
+    }
     if (nextUpload) await send(nextUpload);
   }
   previewButton.addEventListener("click", () => void compress(true));

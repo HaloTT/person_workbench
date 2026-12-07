@@ -38,6 +38,7 @@ const assets = new Map([
   ["/task-history.js", [new URL("./web/task-history.js", import.meta.url), "text/javascript"]],
   ["/upload-preparation.js", [new URL("./web/upload-preparation.js", import.meta.url), "text/javascript"]],
   ["/upload-compression-worker.js", [new URL("./web/upload-compression-worker.js", import.meta.url), "text/javascript"]],
+  ["/progress-time.js", [new URL("./web/progress-time.js", import.meta.url), "text/javascript"]],
   ["/app.js", [new URL("./web/app.js", import.meta.url), "text/javascript"]]
 ]);
 const mediaLibraries = new Map([

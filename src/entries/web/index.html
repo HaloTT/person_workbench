@@ -129,6 +129,7 @@
               <button id="upload-compression-cancel" class="text-btn" type="button" hidden>取消压缩</button>
             </div>
             <progress id="upload-compression-progress" max="1" value="0" aria-label="本机压缩进度" hidden></progress>
+            <p id="upload-compression-time" class="drop-hint" hidden></p>
             <div class="upload-preview" id="upload-preview" hidden>
               <label>原片<video id="upload-preview-original" controls playsinline preload="none"></video></label>
               <label>试压结果<video id="upload-preview-compressed" controls playsinline preload="none"></video></label>
@@ -139,6 +140,7 @@
           <div class="transfer-row"><strong id="transfer-title"></strong><span id="transfer-percent"></span></div>
           <progress id="transfer-bar" max="100" value="0" aria-label="视频上传进度"></progress>
           <div class="transfer-row transfer-detail"><span id="transfer-bytes"></span><span id="transfer-speed"></span></div>
+          <span id="transfer-remaining" class="transfer-detail" hidden></span>
         </div>
         <p id="upload-message" class="form-message" role="status" hidden></p>
       </section>

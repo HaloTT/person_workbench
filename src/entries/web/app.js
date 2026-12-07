@@ -2,6 +2,7 @@ import { $, message, requestError, api, element, activityTimestamp, openWorkspac
 import { setupWorkspaceShortcuts } from "./workspace-shortcuts.js";
 import { buildTaskHistory } from "./task-history.js";
 import { setupUploadPreparation } from "./upload-preparation.js";
+import { formatRemaining, trackProgressTime } from "./progress-time.js";
 
 const statuses = {
   queued: "等待处理", transcribing: "正在转写", ready: "时间稿就绪",
@@ -14,6 +15,7 @@ const homeDay = new Intl.DateTimeFormat("zh-CN", { timeZone: shanghai, year: "nu
 const homeDate = new Intl.DateTimeFormat("zh-CN", { timeZone: shanghai, month: "long", day: "numeric", weekday: "long" });
 const homeTime = new Intl.DateTimeFormat("zh-CN", { timeZone: shanghai, hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 let uploading = false;
+let recentUploadRate;
 let postingLink = false;
 let tasks = [];
 let lastList = "";
@@ -62,19 +64,36 @@ function upload(file) {
     xhr.open("POST", "/api/upload?" + new URLSearchParams({ name: file.name }));
     xhr.setRequestHeader("Content-Type", "application/octet-stream");
     xhr.responseType = "json";
-    const started = performance.now();
-    const showProgress = (bytes, done) => {
+    const speed = $("transfer-speed");
+    const remainingTime = $("transfer-remaining");
+    const tracker = trackProgressTime(file.size, ({ remaining, rate, stalled, sampledNow, complete }) => {
+      if (complete) return;
+      if (sampledNow && rate) recentUploadRate = { rate, measuredAt: performance.now() };
+      speed.textContent = stalled ? "正在等待上传进度…" : rate ? size(rate) + "/s" : "正在计算速度…";
+      remainingTime.textContent = remaining ? `预计还需 ${formatRemaining(remaining)}` : "";
+      remainingTime.hidden = !remaining;
+    });
+    function showProgress(bytes) {
       const percent = Math.min(100, Math.floor(bytes / file.size * 100));
       $("transfer-bar").value = percent;
       $("transfer-percent").textContent = percent + "%";
       $("transfer-bytes").textContent = size(bytes) + " / " + size(file.size);
-      const elapsed = (performance.now() - started) / 1000;
-      $("transfer-speed").textContent = done ? "等待电脑确认…" :
-        bytes > 0 && elapsed >= .15 ? size(bytes / elapsed) + "/s" : "正在连接…";
-    };
-    showProgress(0, false);
-    xhr.upload.addEventListener("progress", (event) => showProgress(event.loaded, false));
-    xhr.upload.addEventListener("load", () => showProgress(file.size, true));
+      tracker.update(bytes);
+    }
+    function stopTracking() {
+      tracker.stop();
+      remainingTime.textContent = "";
+      remainingTime.hidden = true;
+    }
+    showProgress(0);
+    speed.textContent = "正在连接…";
+    xhr.upload.addEventListener("progress", (event) => showProgress(event.loaded));
+    xhr.upload.addEventListener("load", () => {
+      showProgress(file.size);
+      stopTracking();
+      speed.textContent = "等待电脑确认…";
+    });
+    xhr.addEventListener("loadend", stopTracking);
     xhr.addEventListener("load", () => {
       if (xhr.status === 202 && typeof xhr.response?.task_id === "string") resolve(xhr.response);
       else if (xhr.status >= 200 && xhr.status < 300) reject(requestError(502, { message: "没有收到工作台的任务确认。" }));
@@ -82,7 +101,7 @@ function upload(file) {
     });
     xhr.addEventListener("error", () => reject(requestError(0, { message: "上传连接中断。" })));
     xhr.addEventListener("abort", () => reject(new Error("上传已中断。")));
-    xhr.send(file);
+    try { xhr.send(file); } catch (error) { stopTracking(); reject(error); }
   });
 }
 
@@ -132,7 +151,11 @@ async function submitVideoFile(file) {
   }
 }
 
-const preparation = setupUploadPreparation({ upload: submitVideoFile, size });
+function latestUploadRate() {
+  if (recentUploadRate && performance.now() - recentUploadRate.measuredAt < 5 * 60_000) return recentUploadRate.rate;
+}
+
+const preparation = setupUploadPreparation({ upload: submitVideoFile, size, latestUploadRate });
 
 async function editVideoStorage(method, retentionDays) {
   const days = $("video-retention-days");
