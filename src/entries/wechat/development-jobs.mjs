@@ -5,6 +5,11 @@ import { CodexGenerationError } from "../../video-notes/codex-summary.mjs";
 const minute = 60_000;
 export const developmentLimits = Object.freeze({ round: 30 * minute, total: 60 * minute, quiet: 5 * minute, stalled: 12 * minute });
 
+function needsNewPlan(row) {
+  // Older runs could misclassify edits to the same file as an external change. Recheck those drafts once.
+  return row.blocked && row.reason !== "受影响的源码已变化，需要重新核对方案。";
+}
+
 export function createDevelopmentJobs(db, { checkpointDirectory, now = Date.now, watch = tick => {
   const timer = setInterval(tick, 5000);
   return () => clearInterval(timer);
@@ -43,12 +48,12 @@ export function createDevelopmentJobs(db, { checkpointDirectory, now = Date.now,
       if (state === "assistant_running" && now() - Math.max(row.progressed ?? 0, row.started ?? 0) >= developmentLimits.quiet) {
         lines.push("超过 5 分钟没有新的可见进展，仍在等待开发进程。");
       }
-      if (state === "assistant_paused" && !row.blocked) lines.push(`回复「继续开发任务 #${ticket}」可接着做。`);
+      if (state === "assistant_paused" && !needsNewPlan(row)) lines.push(`回复「继续开发任务 #${ticket}」可重新校验并继续。`);
       return lines.join("\n");
     },
     resume(ticket) {
-      if (read.get(ticket)?.blocked) return false;
-      db.prepare("UPDATE development_runs SET elapsed=0,reason=NULL,next_state=NULL WHERE ticket=?").run(ticket);
+      if (needsNewPlan(read.get(ticket))) return false;
+      db.prepare("UPDATE development_runs SET elapsed=0,reason=NULL,blocked=0,next_state=NULL WHERE ticket=?").run(ticket);
       return true;
     },
     async run(ticket, signal, execute, onActivity) {

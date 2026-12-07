@@ -129,7 +129,6 @@ async function develop(text, { dataDirectory, signal, generate, onActivity, onPr
       }
     };
   }
-  onActivity?.("agent", "调用开发助手（Codex）", "开发助手可委派子 Agent 定位源码、起草改动或审查。");
   const prompt = [
     "你是个人工作台的开发助手，只针对用户直接委托的正常开发需求生成可供本机审阅的源码草案。",
     "收到已确认的开发方案时，按方案中的目标、技术做法和影响范围拟草案。原请求帮助理解目标，发现需要扩大范围时说明差异并交回确认。",
@@ -144,6 +143,7 @@ async function develop(text, { dataDirectory, signal, generate, onActivity, onPr
     JSON.stringify({ request: text, savedDraft: draft ?? undefined, delegatedWork: delegates?.length ? delegates : undefined }),
   ].join("\n");
   if (!edits) {
+    onActivity?.("agent", "调用开发助手（Codex）", "开发助手可委派子 Agent 定位源码、起草改动或审查。");
     const session = checkpoint?.read("session");
     try {
       edits = await generate(prompt, developmentEditsSchema, signal, { ...options, ...(session && { resumeSession: session }) });
@@ -158,7 +158,7 @@ async function develop(text, { dataDirectory, signal, generate, onActivity, onPr
       checkpoint.save("final", edits);
       onProgress?.("完整草案已保存，正在校验");
     }
-  }
+  } else onActivity?.("decision", "复用已保存的完整草案", "直接校验已保存的编辑。");
   if (!Array.isArray(edits?.edits) || edits.edits.length > 20) throw new Error("这次变更未能整理成可核对的源码编辑。");
   if (!edits.edits.length) {
     onActivity?.("decision", "开发助手未生成源码改动");
@@ -190,8 +190,9 @@ async function develop(text, { dataDirectory, signal, generate, onActivity, onPr
     }
     if (!allowedPath(path)) throw new Error("草案含有范围外的文件。");
     const current = files.get(path);
-    if (checkpoint && ((await source.read(path)) ?? undefined)?.replace(/\r\n/g, "\n") !== current?.replace(/\r\n/g, "\n")) {
-      throw new DevelopmentConflict("受影响的源码已变化，需要重新核对方案。");
+    if (checkpoint && !changed.has(path) &&
+        ((await source.read(path)) ?? undefined)?.replace(/\r\n/g, "\n") !== current?.replace(/\r\n/g, "\n")) {
+      throw new DevelopmentConflict(`源码「${path}」与固定版本不同，需要重新核对方案。`);
     }
     if (current === undefined && !/(?:新建|创建|新增|增加|添加|独立|示例|new file|create|add a file)/iu.test(text) && !text.replaceAll("\\", "/").includes(path)) {
       onActivity?.("decision", "需要明确是否要新建文件");
