@@ -8,6 +8,7 @@ import test from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { runAssistantTask } from "../src/entries/wechat/assistant.mjs";
+import { describeDevelopmentPlan, planDevelopment } from "../src/entries/wechat/development-plan.mjs";
 import { createIlink, downloadMedia, loginOwner } from "../src/entries/wechat/ilink.mjs";
 import { createReceiver } from "../src/entries/wechat/receiver.mjs";
 import { protectWechatDirectory } from "../src/entries/wechat/private-directory.mjs";
@@ -33,11 +34,13 @@ test("owner assistant tasks are acknowledged and queried while running, and a re
   const abort = new AbortController();
   let runs = 0;
   const create = () => createReceiver({ db, account, workbench: {}, transport, dataDirectory: ".",
+    proposeDevelopment: async ({ request }) => ({ goal: request, approach: "调整合成测试", impact: "合成测试文件", verification: "检查测试" }),
+    generate: async () => ({ action: "reply", text: "收到。" }),
     runAssistant: async ({ mode, text }, { signal, ticket }) => {
       runs++;
       assert.equal(mode, "development");
       assert.match(text, /整理测试/);
-      if (ticket !== 1) {
+      if (ticket !== 2) {
         signal.throwIfAborted();
         return new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }));
       }
@@ -47,11 +50,14 @@ test("owner assistant tasks are acknowledged and queried while running, and a re
   let receiver = create();
   const request = inbound("dev", [textItem("开发：整理测试文件")]);
   receiver.accept({ msgs: [{ ...request, from_user_id: "stranger" }, { ...request, group_id: "chat" }, request, request] });
+  await receiver.processOne(undefined, "conversation");
   await drain(receiver.deliverOne);
   assert.equal(transport.messages.length, 1);
-  assert.match(transport.messages[0].text, /助手任务 #1/);
+  assert.match(transport.messages[0].text, /开发方案 #1/);
+  receiver.accept({ msgs: [inbound("confirm-dev", [textItem("确认方案 #1")])] });
+  await receiver.processOne(undefined, "conversation");
   const running = receiver.processOne(undefined, "assistant");
-  receiver.accept({ msgs: [inbound("status", [textItem("查助手任务 1")])] });
+  receiver.accept({ msgs: [inbound("status", [textItem("查助手任务 2")])] });
   await receiver.processOne(undefined, "control");
   await drain(receiver.deliverOne);
   assert.match(transport.messages.at(-1).text, /正在处理/);
@@ -65,6 +71,10 @@ test("owner assistant tasks are acknowledged and queried while running, and a re
     inbound("caption", [textItem("开发：整理测试文件"), { type: 4 }]),
     inbound("second", [textItem("开发：整理测试文档")]),
   ] });
+  await drain(() => receiver.processOne(undefined, "conversation"));
+  await drain(receiver.deliverOne);
+  receiver.accept({ msgs: [inbound("confirm-second", [textItem("按这个方案做")])] });
+  await receiver.processOne(undefined, "conversation");
   const interrupted = receiver.processOne(abort.signal, "assistant");
   abort.abort();
   await assert.rejects(interrupted, { name: "AbortError" });
@@ -82,6 +92,21 @@ async function workspace(t) {
   return directory;
 }
 
+test("the development planner only exposes read-only source tools and requires a complete plan or a question", async () => {
+  const input = { request: "那就把这个功能补上", context: [{ role: "user", text: "给合成列表添加日期筛选" }] };
+  const result = await planDevelopment(input, { generate(prompt, schema, _signal, options) {
+    assert.deepEqual(JSON.parse(prompt.split("\n").at(-1)), input);
+    assert.equal(options.disableExtraTools, true);
+    assert.equal(options.mcpServers.workbench_source.args.includes("--delegate"), false);
+    assert.ok(schema.required.includes("impact"));
+    return { goal: "筛选合成列表", approach: "追加日期过滤条件", impact: "列表和查询接口", verification: "核对日期边界", question: "" };
+  } });
+  assert.match(describeDevelopmentPlan(7, result), /技术方案：追加日期过滤条件[\s\S]*影响范围：列表和查询接口[\s\S]*确认方案 #7/);
+  assert.deepEqual(await planDevelopment(input, { generate: () => ({ question: "按哪个日期字段筛选？" }) }),
+    { question: "按哪个日期字段筛选？" });
+  await assert.rejects(planDevelopment(input, { generate: () => ({ goal: "合成目标" }) }), /方案不完整/);
+});
+
 test("development uses committed source to prepare an isolated draft without asking for an anchor", async t => {
   const directory = await workspace(t);
   const path = "src/entries/wechat/capabilities.mjs";
@@ -93,6 +118,8 @@ test("development uses committed source to prepare an isolated draft without ask
     async generate(prompt, schema, signal, options) {
       calls++;
       assert.equal(options.disableExtraTools, true);
+      assert.equal(options.model, "gpt-6.2-sol");
+      assert.equal(options.reasoningEffort, "high");
       assert.ok(signal instanceof AbortSignal);
       assert.deepEqual(JSON.parse(prompt.split("\n").at(-1)), { request });
       const { command, args } = options.mcpServers.workbench_source;

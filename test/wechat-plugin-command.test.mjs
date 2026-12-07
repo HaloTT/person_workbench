@@ -18,6 +18,7 @@ function setup(t, generate = async () => ({ action:"reply", text:"普通对话" 
   t.after(() => db.close());
   const sent = [];
   const open = () => createReceiver({ db, account, workbench: {}, dataDirectory: ".",
+    proposeDevelopment: async () => ({ question: "具体要调整哪个合成示例？" }),
     transport: { send: async body => sent.push(body), sendImage:async ({filename}) => sent.push(filename),
       sendFile:async ({filename}) => sent.push(filename) }, generate });
   return { open, db, sent };
@@ -44,7 +45,7 @@ test("the documented plugin receives an original owner message, and reserved or 
     inbound("k", [textItem("开发：查看合成示例状态")]),
   ] });
   assert.deepEqual(db.prepare("SELECT kind FROM inbox ORDER BY ticket").all().map(row => row.kind),
-    ["plugin-command", "conversation", "conversation", "media", "conversation", "query", "workspace-login", "assistant"]);
+    ["plugin-command", "conversation", "conversation", "media", "conversation", "query", "workspace-login", "development-plan"]);
   while (await receiver.processOne(undefined, "conversation")) {}
   while (await receiver.deliverOne()) {}
   assert.equal(sent.filter(text => text === "合成示例已启用。").length, 1);
@@ -74,6 +75,25 @@ test("one original plugin command replies with two PNGs, no text, even after rep
   while (await receiver.deliverOne()) {}
   assert.deepEqual(sent,["合成一.png","合成二.png"]);
   assert.equal(db.prepare("SELECT count(*) AS n FROM outbox WHERE state='sent'").get().n,2);
+});
+
+test("an opted-in plugin handles natural requests using only the original owner message", async t => {
+  const text = "把合成测试标的加入关注名单";
+  const calls = [];
+  const action = "command:example";
+  const { open, sent } = setup(t, (_prompt, _schema, _signal, { fallbackSchema }) => {
+    assert.ok(!fallbackSchema.properties.action.enum.includes(action));
+    return { action, text: "模型改写的文字不能写入", ticket: 0, facts: [] };
+  });
+  const receiver = open();
+  receiver.registerWechatCommand("example", { match: /^查看示例$/u, description: "管理合成测试关注名单",
+    handle(request) { calls.push(request.text); return "已加入关注名单。"; } }, new AbortController().signal);
+  const request = inbound("natural", [textItem(text)]);
+  receiver.accept({ msgs: [request, request, inbound("quoted", [{ ...textItem(text), ref_msg: {} }])] });
+  while (await receiver.processOne(undefined, "conversation")) {}
+  while (await receiver.deliverOne()) {}
+  assert.deepEqual(calls, [text]);
+  assert.equal(sent[0], "已加入关注名单。");
 });
 
 test("the conversation agent can select any registered read-only tool and relay its original result", async t => {
@@ -112,6 +132,33 @@ test("the conversation agent can select any registered read-only tool and relay 
   assert.deepEqual(calls,["合成甲","合成乙","合成清单"]);
   assert.deepEqual(sent.slice(0,4),["合成甲.png","合成乙.png","合成清单.csv","已导出。"]);
   assert.equal(db.prepare("SELECT kind FROM inbox WHERE ticket=4").get().kind,"conversation");
+});
+
+test("a plugin can ask for a missing parameter and receive the owner's raw answer after restart", async t => {
+  const { open, sent } = setup(t);
+  const start = "合成标的涨到目标价提醒";
+  const calls = [];
+  const install = receiver => receiver.registerWechatCommand("example", {
+    match: /^合成标的/u, followUp: /^\d+ 元$/u,
+    handle({ text, previousText, canClarify }) {
+      calls.push({ text, previousText });
+      assert.equal(canClarify, true);
+      return previousText ? "已开启提醒。" : { clarification: "目标价是多少元？" };
+    },
+  }, new AbortController().signal);
+  let receiver = open();
+  install(receiver);
+  receiver.accept({ msgs: [inbound("missing", [textItem(start)])] });
+  await receiver.processOne(undefined, "conversation");
+  await receiver.deliverOne();
+  assert.equal(sent.at(-1), "目标价是多少元？");
+  receiver = open();
+  install(receiver);
+  receiver.accept({ msgs: [inbound("answer", [textItem("18 元")]), inbound("answer", [textItem("18 元")])] });
+  while (await receiver.processOne(undefined, "conversation")) {}
+  while (await receiver.deliverOne()) {}
+  assert.deepEqual(calls, [{ text: start, previousText: undefined }, { text: "18 元", previousText: start }]);
+  assert.equal(sent.at(-1), "已开启提醒。");
 });
 
 test("an interrupted plugin write replays with its original ID and returns the recorded receipt once", async t => {

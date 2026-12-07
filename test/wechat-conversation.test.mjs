@@ -9,6 +9,7 @@ import { createReceiver } from "../src/entries/wechat/receiver.mjs";
 import { createGoalStore } from "../src/knowledge/goals.mjs";
 
 function conversation(t, { respond, workbench = {}, runAssistant = () => assert.fail("Unexpected assistant job"),
+  proposeDevelopment = () => assert.fail("Unexpected development plan"),
   searchWeb = () => assert.fail("Unexpected public search"), download = () => assert.fail("Unexpected attachment download") }) {
   const directory = mkdtempSync(join(tmpdir(), "workbench-conversation-test-"));
   const path = join(directory, "receiver.sqlite");
@@ -18,7 +19,7 @@ function conversation(t, { respond, workbench = {}, runAssistant = () => assert.
   function reopen() {
     db?.close();
     db = new DatabaseSync(path);
-    receiver = createReceiver({ db, account, dataDirectory: directory, workbench, runAssistant, searchWeb,
+    receiver = createReceiver({ db, account, dataDirectory: directory, workbench, runAssistant, proposeDevelopment, searchWeb,
       transport: { download, send: async text => { sent.push(text); } },
       generate: (prompt, schema) => respond(JSON.parse(prompt.split("\n").at(-1)), schema.properties.action.enum) });
   }
@@ -47,6 +48,8 @@ function conversation(t, { respond, workbench = {}, runAssistant = () => assert.
 }
 
 function reply(action, text = null, ticket = 0, facts = []) { return { action, text, ticket, facts }; }
+const examplePlan = { goal: "支持日期筛选", approach: "复用笔记列表查询并加入日期参数",
+  impact: "笔记列表和查询接口", verification: "按日期筛选并核对列表" };
 
 test("a natural public query and follow-up search only with the rewritten question and deliver sourced replies", async t => {
   const today = "今天 CCTV-5 的节目单";
@@ -119,7 +122,7 @@ test("a greeting gets a short reply and a follow-up writing request uses the con
   assert.equal(await chat.step("assistant"), false);
 });
 
-test("a plain development request queues the owner's exact words; quoted text cannot enqueue work and status comes from the job", async t => {
+test("a natural development request needs a delivered plan and owner confirmation, and job status comes from the queue", async t => {
   const request = "请把工作台的笔记列表加上按日期筛选，直接修改代码并验证。";
   const completion = "合成实现已完成，日期筛选用例通过。";
   const modelClaim = "模型声称已经上线。";
@@ -131,24 +134,75 @@ test("a plain development request queues the owner's exact words; quoted text ca
       // Even a model that ignores its quoted-message schema cannot authorize the job.
       return reply("development", modelClaim);
     }
+    if (message.startsWith("确认方案")) return reply("reply", "引用的确认不算数。");
     assert.equal(assistantTickets.length, 1);
     return reply("assistant_status", modelClaim, assistantTickets[0]);
+  }, proposeDevelopment({ request: original }) {
+    assert.equal(original, request);
+    return examplePlan;
   }, runAssistant(action) { runs.push({ mode: action.mode, text: action.text }); return completion; } });
 
   const quotedReply = await chat.ask(request, true);
   assert.doesNotMatch(quotedReply, /接下|已排队|已经上线/);
   assert.equal(await chat.step("assistant"), false);
-  const receipt = await chat.ask(request);
-  assert.match(receipt, /(?:开发|助手)任务.*#\d+/);
+  const plan = await chat.ask(request);
+  assert.match(plan, /开发方案 #2[\s\S]*技术方案：复用笔记列表查询[\s\S]*影响范围：笔记列表和查询接口/);
   assert.deepEqual(allowed, [false, true]);
+  assert.equal(await chat.step("assistant"), false);
+  assert.match(await chat.ask("确认方案 #2", true), /引用的确认不算数/);
+  assert.equal(await chat.step("assistant"), false);
+  chat.reopen();
+  const receipt = await chat.ask("确认方案 #2");
+  assert.match(receipt, /已接下助手任务 #4/);
+  assert.match(await chat.ask("确认方案 #2"), /已确认，对应助手任务 #4/);
   assert.deepEqual(runs, []);
   assert.match(await chat.ask("我让你加的筛选排到哪里了？"), /已排队/);
   assert.equal(await chat.step("assistant"), true);
-  assert.deepEqual(runs, [{ mode: "development", text: request }]);
+  assert.equal(runs.length, 1);
+  assert.equal(runs[0].mode, "development");
+  assert.ok(runs[0].text.includes(request));
+  assert.ok(runs[0].text.includes(examplePlan.impact));
+  assert.doesNotMatch(runs[0].text, /已经上线/);
   const [delivered] = await chat.deliver();
   assert.ok(delivered.endsWith(completion));
   assert.equal(await chat.ask("那个开发任务现在怎么样了？"), delivered);
   assert.doesNotMatch(delivered, /已经上线/);
+  assert.equal(await chat.step("assistant"), false);
+});
+
+test("a request beyond current capabilities carries its context into a plan without automatically developing", async t => {
+  const goal = "当合成标的接近昨收时提醒我";
+  const gap = "现有条件单只支持固定价格。";
+  const plans = [];
+  const chat = conversation(t, {
+    respond({ message }) {
+      if (message === goal) return reply("capability_gap", gap);
+      return reply("clarify", "目标价是多少元？");
+    },
+    proposeDevelopment(input) { plans.push(input); return examplePlan; },
+    runAssistant() { return "草案已生成。"; },
+  });
+  assert.match(await chat.ask(goal), /只支持固定价格。\n这次没有执行该请求/);
+  assert.deepEqual(plans, []);
+  assert.equal(await chat.step("assistant"), false);
+  assert.match(await chat.ask("那就把这个功能补上"), /开发方案 #2/);
+  assert.deepEqual(plans[0].context.map(turn => turn.text), [goal, gap + "\n这次没有执行该请求。"]);
+  assert.equal(await chat.step("assistant"), false);
+  assert.match(await chat.ask("按这个方案做"), /已接下助手任务 #3/);
+  assert.equal(await chat.step("assistant"), true);
+  await chat.deliver();
+  assert.equal(await chat.ask("涨到目标价时提醒我"), "目标价是多少元？");
+});
+
+test("a request to develop does not create a pending plan when a combination of existing tools can satisfy it", async t => {
+  const chat = conversation(t, {
+    respond: () => reply("development"),
+    proposeDevelopment() { return { existing: "先读目标列表，再查询指定目标的当前阶段。" }; },
+  });
+  const result = await chat.ask("帮我补一个查询目标阶段的功能");
+  assert.match(result, /现有功能可以完成.*\n先读目标列表/);
+  assert.doesNotMatch(result, /确认方案/);
+  assert.match(await chat.ask("确认方案 #1"), /没有找到待确认的开发方案/);
   assert.equal(await chat.step("assistant"), false);
 });
 
@@ -204,7 +258,7 @@ test("disabling a capability blocks the action, its private context, and alterna
       assert.deepEqual(tickets, []);
       assert.ok(!facts.some(({ id }) => id === "usage.result" || id.startsWith("1.")));
       if (message === "工作台里我有哪些目标？") {
-        assert.deepEqual(assistantTickets, [2]);
+        assert.deepEqual(assistantTickets, [3]);
         assert.ok(actions.includes("goals"));
         assert.ok(!actions.includes("reply"));
         return reply("goals");
@@ -222,11 +276,14 @@ test("disabling a capability blocks the action, its private context, and alterna
       getVideoTask() { videoLookups++; return { status: "transcribing" }; },
       listGoals() { goals++; return [{ active: true, title: "已开启后查询到的目标" }]; },
     },
+    proposeDevelopment() { return examplePlan; },
     runAssistant() { return "已经受理的开发任务正常完成。"; },
   });
   chat.receive("https://v.douyin.com/synthetic/");
   chat.receive("开发：写一份受理后才关闭的合成方案");
+  assert.equal(await chat.step("conversation"), true);
   assert.equal((await chat.deliver()).length, 2);
+  assert.match(await chat.ask("确认方案 #2"), /已接下助手任务 #3/);
   assert.equal(await chat.step("video"), true);
 
   await chat.setCapabilities({ conversation: false, videoSubmission: false, videoLookup: false,
@@ -246,8 +303,8 @@ test("disabling a capability blocks the action, its private context, and alterna
     assert.match(await chat.ask(message), expected[index]);
   }
   assert.match(await chat.ask("查结果 1", false, "control"), /视频笔记与结果查询已关闭/);
-  assert.match(await chat.ask("查助手任务 2", false, "control"), /助手任务进度已关闭/);
-  assert.doesNotMatch(await chat.ask("查结果 2", false, "control"), /已经受理|助手任务 #2/);
+  assert.match(await chat.ask("查助手任务 3", false, "control"), /助手任务进度已关闭/);
+  assert.doesNotMatch(await chat.ask("查结果 3", false, "control"), /已经受理|助手任务 #3/);
   assert.doesNotMatch(await chat.ask("帮助"), /查结果|查助手任务|直接跟我聊/);
   assert.equal(goals, 0);
   assert.equal(videoLookups, 0);
@@ -261,7 +318,7 @@ test("disabling a capability blocks the action, its private context, and alterna
 
   await chat.setCapabilities({ goalLookup: true, assistantStatus: true });
   assert.match(await chat.ask("工作台里我有哪些目标？"), /已开启后查询到的目标/);
-  assert.match(await chat.ask("查结果 2", false, "control"), /已经受理的开发任务正常完成/);
+  assert.match(await chat.ask("查结果 3", false, "control"), /已经受理的开发任务正常完成/);
   assert.equal(goals, 1);
 });
 
@@ -276,15 +333,22 @@ test("history off excludes earlier and current turns from memory and development
       contexts.push(history);
       return message === request ? reply("development") : reply("reply", "好。");
     },
+    proposeDevelopment({ context }) {
+      assert.deepEqual(context, []);
+      return examplePlan;
+    },
     runAssistant({ text }) { jobs.push(text); return "合成开发结果。"; },
   });
   await chat.ask(previous);
   await chat.setCapabilities({ conversationHistory: false });
   await chat.ask(duringOff);
-  assert.match(await chat.ask(request), /已接下助手任务/);
+  assert.match(await chat.ask(request), /开发方案 #3/);
+  assert.match(await chat.ask("确认方案 #3"), /已接下助手任务/);
   assert.equal(await chat.step("assistant"), true);
   await chat.deliver();
-  assert.deepEqual(jobs, [request]);
+  assert.equal(jobs.length, 1);
+  assert.ok(jobs[0].includes(request));
+  assert.doesNotMatch(jobs[0], /纸鹤|只在观测会话里保留/);
   await chat.setCapabilities({ conversationHistory: true });
   await chat.ask("重新开启记忆后，记得我说过什么吗？");
   assert.deepEqual(contexts.slice(0, 3), [[], [], []]);

@@ -54,7 +54,7 @@ class CodexGenerationError extends Error {}
 export class DoubaoFallbackError extends Error {}
 
 export async function runCodex(prompt, outputSchema, signal, { disableExtraTools = false, environment, onWebSearch,
-  mcpServers, command = process.env.WORKBENCH_CODEX || "codex", timeoutMs = 5 * 60_000 } = {}) {
+  mcpServers, model, reasoningEffort, command = process.env.WORKBENCH_CODEX || "codex", timeoutMs = 5 * 60_000 } = {}) {
   signal?.throwIfAborted();
   const directory = await mkdtemp(join(tmpdir(), "workbench-summary-"));
   const schema = join(directory, "schema.json");
@@ -66,6 +66,8 @@ export async function runCodex(prompt, outputSchema, signal, { disableExtraTools
     runSignal.throwIfAborted();
     const args = [
       "-a", "never", "exec", "--ephemeral", "--skip-git-repo-check", "--ignore-user-config", "--ignore-rules",
+      ...(model ? ["--model", model] : []),
+      ...(reasoningEffort ? ["-c", "model_reasoning_effort=" + JSON.stringify(reasoningEffort)] : []),
       "--disable", "shell_tool", "--disable", "hooks", "--disable", "multi_agent", "--disable", "multi_agent_v2",
       ...(disableExtraTools || onWebSearch ? ["unified_exec", "apps", "plugins", "computer_use", "browser_use", "view_image",
         "image_generation", "goals", "sleep_tool", "tool_suggest", "skill_search"].flatMap(name => ["--disable", name]) : []),

@@ -19,6 +19,7 @@ async function fixture(t, generate) {
   const db = new DatabaseSync(join(dir, wechatReceiverDatabaseName(account)));
   t.after(async () => { db.close(); await rm(dataDirectory, { recursive: true, force: true }); });
   const receiver = createReceiver({ db, account, dataDirectory, workbench: {}, generate,
+    proposeDevelopment: async () => ({ goal: "生成合成示例", approach: "新增示例", impact: "示例目录", verification: "读取示例" }),
     transport: { async send() {} }, runAssistant: async () => "在副本中生成了合成示例。" });
   return { db, receiver, viewer: createWechatConversationViewer(dataDirectory), dir, dataDirectory };
 }
@@ -113,28 +114,33 @@ test("viewer shows actual incoming messages, outcomes, tool activity and deliver
   assert.equal((await viewer.markSeen(unread.latestNotification)).unread, 0);
   await receiver.processOne(undefined, "conversation");
   await receiver.processOne(undefined, "conversation");
-  await receiver.processOne(undefined, "assistant");
   for (const entry of (await viewer.read()).entries) { assert.equal(entry.receiptAt, null); assert.equal(entry.replyAt, null); }
   while (await receiver.deliverOne()) { /* Send all queued replies to the test transport. */ }
+  receiver.accept({ msgs: [message("confirm", "确认方案 #2")] });
+  await receiver.processOne(undefined, "conversation");
+  await receiver.processOne(undefined, "assistant");
+  while (await receiver.deliverOne()) { /* Send the approved job receipt and reply. */ }
   const conversation = await viewer.read();
-  assert.equal(conversation.unread, 2);
-  const [first, second] = conversation.entries;
-  assert.deepEqual(conversation.entries.map(entry => entry.ticket), [1, 2]);
+  assert.equal(conversation.unread, 4);
+  const [first, second, third] = conversation.entries;
+  assert.deepEqual(conversation.entries.map(entry => entry.ticket), [1, 2, 3]);
   assert.match(first.text, /在吗/);
   assert.equal(first.reply, "在，上午好。");
   assert.equal(first.receivedAt, earlier);
   assert.ok(second.receivedAt > earlier);
   assert.equal(first.receiptAt, null);
   assert.equal(first.replyAt, first.events.find(event => event.label === "微信已确认发送回复").time);
-  assert.equal(second.receiptAt, second.events.find(event => event.label === "微信已确认发送受理回执").time);
-  assert.equal(second.replyAt, second.events.find(event => event.label === "微信已确认发送回复").time);
-  assert.ok(second.replyAt > second.receiptAt);
+  assert.equal(second.receiptAt, null);
+  assert.match(second.reply, /开发方案 #2/);
+  assert.equal(third.receiptAt, third.events.find(event => event.label === "微信已确认发送受理回执").time);
+  assert.equal(third.replyAt, third.events.find(event => event.label === "微信已确认发送回复").time);
+  assert.ok(third.replyAt > third.receiptAt);
   assert.ok(first.events.some(event => event.type === "agent"));
   assert.ok(first.events.some(event => event.type === "decision"));
   assert.ok(first.events.some(event => event.type === "delivery"));
-  assert.ok(second.events.some(event => event.type === "handoff"));
-  assert.match(second.receipt, /助手任务/);
-  assert.match(second.reply, /合成示例/);
+  assert.ok(third.events.some(event => event.type === "handoff"));
+  assert.match(third.receipt, /助手任务/);
+  assert.match(third.reply, /合成示例/);
   assert.doesNotMatch(JSON.stringify(conversation), /sample-secret|SampleShortTokenABC12g|SampleLoginTokenABC12Q|ExampleSuol|synthetic-context|not-a-real-token|无权的消息/);
 });
 

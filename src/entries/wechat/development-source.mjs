@@ -11,6 +11,7 @@ export const credential = /-----BEGIN (?:[A-Z ]+ )?PRIVATE KEY-----|\b(?:sk-(?:p
 const git = promisify(execFile);
 const serverScript = fileURLToPath(new URL("../../../scripts/wechat-development-source.mjs", import.meta.url));
 const text = { type: "string" };
+export const developmentModel = Object.freeze({ model: "gpt-6.2-sol", reasoningEffort: "high" });
 export const developmentEditsSchema = {
   type: "object", additionalProperties: false, required: ["summary", "edits"],
   properties: { summary: text, edits: { type: "array", items: {

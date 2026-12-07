@@ -1,7 +1,7 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
-import { developmentEditsSchema, developmentSourceServer, openDevelopmentSource } from "../src/entries/wechat/development-source.mjs";
+import { developmentEditsSchema, developmentModel, developmentSourceServer, openDevelopmentSource } from "../src/entries/wechat/development-source.mjs";
 import { restrictedCodexEnvironment, runCodex } from "../src/video-notes/codex-summary.mjs";
 
 const source = await openDevelopmentSource({ revision: process.argv[2] });
@@ -60,7 +60,7 @@ if (process.argv[3] === "--delegate") {
         "用 summary 汇报发现或草案说明。需要改动时用 edits 返回 path、before、after，现有文件的 before 必须是原样源码。只做审查时可返回空 edits。",
         JSON.stringify({ task })
       ].join("\n"), developmentEditsSchema, AbortSignal.any([signal, shutdown.signal]), {
-        command: process.argv[4], disableExtraTools: true, environment: restrictedCodexEnvironment(),
+        ...developmentModel, command: process.argv[4], disableExtraTools: true, environment: restrictedCodexEnvironment(),
         mcpServers: developmentSourceServer(source.revision), timeoutMs: 180_000
       });
       const encoded = JSON.stringify(output);
