@@ -30,7 +30,7 @@ export function setupWorkspaceShortcuts({ createGoal, refreshTasks }) {
     { key: "2", mark: "▥", style: "command-dashboard", label: "图表看板", hint: "查看任务与投递来源分布", route: "/#dashboard", terms: "统计 dashboard chart" },
     { key: "3", mark: "◎", label: "我的目标", route: "/#goals", terms: "goal 学习 知识" },
     { key: "4", mark: "▤", label: "微信会话", run: () => openWechat(), terms: "微信助手 聊天 消息 wechat" },
-    { key: "5", mark: "⚙", label: "界面设置", run: () => document.querySelector(".wb-settings-toggle").click(), terms: "主题 深色 浅色 透明度 settings" },
+    { key: "5", mark: "⚙", label: "工作台设置", run: () => document.querySelector(".wb-settings-toggle").click(), terms: "界面 主题 深色 浅色 透明度 视频与存储 原片保留 settings" },
     { mark: "＋", label: "新增目标", run: createGoal, terms: "新建 创建 goal" },
     { mark: "↻", label: "刷新任务", run: () => {
       const alreadyHome = location.pathname === "/";

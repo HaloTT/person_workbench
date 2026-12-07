@@ -24,6 +24,20 @@
     </div>
   </header>
   <div data-wb-settings></div>
+  <template id="video-storage-template">
+    <section class="wb-video-settings" aria-labelledby="wb-video-storage-title">
+      <h3 id="wb-video-storage-title">视频与存储</h3>
+      <form id="video-storage-form">
+        <label for="video-retention-days">上传原片保留天数</label>
+        <div class="wb-retention-fields">
+          <input id="video-retention-days" type="number" min="1" step="1" required disabled>
+          <button class="btn secondary" id="video-storage-save" type="submit" disabled>保存</button>
+        </div>
+        <p class="drop-hint">成片验证通过后开始计时。到期清理上传原片，成片默认长期保存。</p>
+        <p id="video-storage-message" class="form-message" role="status" hidden></p>
+      </form>
+    </section>
+  </template>
   <div data-wechat-panel></div>
   <aside id="shortcut-guide" class="shortcut-guide wb-glass" popover="manual" aria-labelledby="shortcut-guide-title" hidden>
     <h2 id="shortcut-guide-title">直达快捷键</h2>
@@ -50,11 +64,77 @@
         <div id="drop-zone" class="drop-zone">
           <div class="media-icon" aria-hidden="true"><span></span></div>
           <p class="drop-label">选择<span class="drop-desktop">或拖入</span>一个视频</p>
-          <p class="drop-hint">从设备文件或相册选择，选好即上传。</p>
+          <p class="drop-hint">从设备文件或相册选择，再决定是否压缩。</p>
           <input type="file" id="file-input" accept="video/*,.mp4,.mov,.m4v,.webm,.mkv,.avi,.mpeg,.mpg,.3gp,.wmv" hidden>
           <button id="choose-file" class="btn primary" type="button"><span aria-hidden="true">＋</span> 选择视频</button>
         </div>
-        <p class="drop-hint">上传后模型会整理时间稿并生成阅读笔记，原片保存在电脑上。</p>
+        <section id="upload-preparation" class="upload-preparation" aria-label="上传选项" hidden>
+          <p id="upload-source-details" class="drop-hint"></p>
+          <div class="upload-choice">
+            <button id="upload-direct" class="btn primary" type="button">直接上传</button>
+            <button id="upload-compression-open" class="btn secondary" type="button" aria-expanded="false" aria-controls="upload-compression-options">上传前压缩</button>
+          </div>
+          <fieldset id="upload-compression-options" class="upload-compression-options" hidden>
+            <legend>本机预压缩</legend>
+            <label for="upload-frame-rate">帧率</label>
+            <select id="upload-frame-rate"><option value="0">保留原帧率</option></select>
+            <label for="upload-speed">倍速</label>
+            <select id="upload-speed" aria-describedby="upload-speed-hint">
+              <option value="0.75">0.75×</option>
+              <option value="1" selected>1× 原速</option>
+              <option value="1.25">1.25×</option>
+              <option value="1.5">1.5×</option>
+              <option value="1.75">1.75×</option>
+              <option value="2">2×</option>
+            </select>
+            <p id="upload-speed-hint" class="drop-hint">倍速会写入上传视频，也会改变声音音调。</p>
+            <label class="upload-mono"><input id="upload-mono" type="checkbox"> 合成单声道</label>
+            <details id="upload-advanced" class="upload-advanced">
+              <summary>高级压缩设置</summary>
+              <div class="upload-advanced-fields">
+                <label for="upload-resolution">分辨率
+                  <select id="upload-resolution"><option value="0">保留原分辨率</option></select>
+                </label>
+                <label for="upload-codec">视频编码
+                  <select id="upload-codec"><option value="avc">H.264（默认）</option></select>
+                </label>
+                <label for="upload-quality">视频画质
+                  <select id="upload-quality">
+                    <option value="auto">自动（默认）</option>
+                    <option value="high">清晰优先</option>
+                    <option value="small">省流</option>
+                    <option value="target">按目标大小</option>
+                  </select>
+                </label>
+                <label for="upload-audio-bitrate">音频码率
+                  <select id="upload-audio-bitrate">
+                    <option value="0">自动（默认）</option>
+                    <option value="48000">48 kbps</option>
+                    <option value="64000">64 kbps</option>
+                    <option value="96000">96 kbps</option>
+                    <option value="128000">128 kbps</option>
+                  </select>
+                </label>
+                <label id="upload-size-field" for="upload-target-size" hidden>目标大小（MB）
+                  <input id="upload-target-size" type="number" min="0.1" max="4096" step="any" inputmode="decimal" aria-describedby="upload-compression-estimate">
+                </label>
+              </div>
+            </details>
+            <p id="upload-compression-estimate" class="drop-hint" role="status"></p>
+            <label for="upload-preview-point">预览开始秒数</label>
+            <input id="upload-preview-point" type="number" min="0" step="1" value="0">
+            <div class="upload-choice">
+              <button id="upload-preview-create" class="btn secondary" type="button">试压 10 秒</button>
+              <button id="upload-compress-submit" class="btn primary" type="button">压缩后上传</button>
+              <button id="upload-compression-cancel" class="text-btn" type="button" hidden>取消压缩</button>
+            </div>
+            <progress id="upload-compression-progress" max="1" value="0" aria-label="本机压缩进度" hidden></progress>
+            <div class="upload-preview" id="upload-preview" hidden>
+              <label>原片<video id="upload-preview-original" controls playsinline preload="none"></video></label>
+              <label>试压结果<video id="upload-preview-compressed" controls playsinline preload="none"></video></label>
+            </div>
+          </fieldset>
+        </section>
         <div class="transfer" id="transfer" hidden>
           <div class="transfer-row"><strong id="transfer-title"></strong><span id="transfer-percent"></span></div>
           <progress id="transfer-bar" max="100" value="0" aria-label="视频上传进度"></progress>

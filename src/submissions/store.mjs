@@ -5,6 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import { createGoalStore } from "../knowledge/goals.mjs";
 import { createReadingFeedbackStore } from "../knowledge/reading-feedback.mjs";
 import { openVideoDiscoveryStore } from "./video-discoveries.mjs";
+import { createUploadMediaStore } from "./upload-media-store.mjs";
 
 const leaseDuration = 60 * 1000;
 
@@ -320,6 +321,7 @@ export function openStore(path) {
   }
 
   return {
+    uploadMedia: createUploadMediaStore(db, transaction),
     discovery: openVideoDiscoveryStore(db),
     goals: createGoalStore(db),
     readingFeedback: createReadingFeedbackStore(db),

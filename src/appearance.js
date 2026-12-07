@@ -54,6 +54,8 @@
           </section>
         </dialog>`;
       const dialog = workspaceSettings.querySelector("dialog");
+      const storageSettings = document.getElementById("video-storage-template");
+      if (storageSettings) dialog.append(storageSettings.content.cloneNode(true));
       workspaceSettings.querySelector("button").addEventListener("click", () => dialog.showModal());
     }
     let settings = document.querySelector(".wb-appearance-settings");

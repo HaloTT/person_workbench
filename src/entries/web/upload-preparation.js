@@ -1,0 +1,309 @@
+import { $, message } from "./navigation.js";
+
+const rateSteps = [8, 12, 15, 20, 24, 25, 30, 48, 50, 60];
+const get = key => $("upload-" + key);
+const minimumVideoRate = 40_000;
+const bytesPerMegabyte = 1024 ** 2;
+const codecOptions = [
+  { value: "avc", label: "H.264（默认）" },
+  { value: "hevc", label: "H.265 / HEVC", sample: "hvc1.1.6.L93.B0" },
+  { value: "av1", label: "AV1", sample: "av01.0.08M.08" },
+];
+
+export function setupUploadPreparation({ upload, size }) {
+  const status = $("upload-message");
+  const panel = get("preparation");
+  const optionsPanel = get("compression-options");
+  const direct = get("direct");
+  const showOptions = get("compression-open");
+  const fpsSelect = get("frame-rate");
+  const speedSelect = get("speed");
+  const monoCheck = get("mono");
+  const advanced = get("advanced");
+  const resolutionSelect = get("resolution");
+  const codecSelect = get("codec");
+  const qualitySelect = get("quality");
+  const audioRateSelect = get("audio-bitrate");
+  const sizeField = get("size-field");
+  const targetSize = get("target-size");
+  const estimate = get("compression-estimate");
+  const point = get("preview-point");
+  const previewButton = get("preview-create");
+  const compressButton = get("compress-submit");
+  const cancel = get("compression-cancel");
+  const progress = get("compression-progress");
+  const previewPanel = get("preview");
+  const originalVideo = get("preview-original");
+  const previewVideo = get("preview-compressed");
+  const urls = [];
+  let selected, metadata, worker, prepared, busy, transfer, sequence = 0, incoming;
+  const notify = (content, error) => message(status, content, error);
+
+  function clearPreview() {
+    previewPanel.hidden = true;
+    for (const video of [originalVideo, previewVideo]) {
+      video.removeAttribute("src");
+      video.load();
+    }
+    for (const url of urls.splice(0)) URL.revokeObjectURL(url);
+  }
+
+  function releaseOutput() {
+    if (prepared?.temporary) worker?.postMessage({ operation: "release", temporary: prepared.temporary });
+    prepared = undefined;
+  }
+
+  function resolution() {
+    return metadata.sizes[Number(resolutionSelect.value)];
+  }
+
+  function syncCodecOptions() {
+    const { codecs } = resolution();
+    const previous = codecSelect.value;
+    codecSelect.replaceChildren(...codecOptions.filter(({ value }) => value === "avc" || codecs.includes(value))
+      .map(({ value, label }) => {
+        const supported = codecs.includes(value);
+        const option = new Option(supported ? label : label + " · 不可用", value);
+        option.disabled = !supported;
+        return option;
+      }));
+    codecSelect.value = codecs.includes(previous) ? previous : "avc";
+  }
+
+  function settings() {
+    const fps = Number(fpsSelect.value);
+    const speed = Number(speedSelect.value);
+    const mono = monoCheck.checked;
+    const quality = qualitySelect.value;
+    const codec = codecSelect.value;
+    const requestedAudioRate = Number(audioRateSelect.value);
+    const { width, height, limit, codecs } = resolution();
+    const audioConfig = mono || (metadata.channels && (requestedAudioRate || speed !== 1))
+      ? { mono, bitrate: requestedAudioRate || (mono ? 64_000 : metadata.audioEncodeRate) } : undefined;
+    const audioRate = audioConfig?.bitrate ?? metadata.audioRate;
+    const duration = metadata.duration / speed;
+    const hasAdvancedOptions = Boolean(limit || codec !== "avc" || quality !== "auto" || requestedAudioRate);
+    let videoConfig, issue;
+    if (fps || speed !== 1 || limit || codec !== "avc" || quality !== "auto") {
+      const outputFps = fps || metadata.frameRate || 30;
+      const auto = Math.min(metadata.videoRate * 0.8, width * height * outputFps * 0.08);
+      let rate = auto;
+      if (quality === "high") rate = Math.min(metadata.videoRate, auto * 1.5);
+      if (quality === "small") rate = auto * 0.6;
+      if (quality === "target") {
+        const target = targetSize.valueAsNumber;
+        const needed = (minimumVideoRate + audioRate) * duration / (8 * bytesPerMegabyte * 0.98);
+        rate = Math.min(metadata.videoRate, target * bytesPerMegabyte * 8 * 0.98 / duration - audioRate);
+        if (!Number.isFinite(target) || !targetSize.validity.valid) issue = "请输入 0.1 到 4096 MB 的目标大小。";
+        else if (target < needed) issue = "按当前时长和音频设置，目标大小至少约 "
+          + (Math.ceil(needed * 10) / 10) + " MB。";
+      }
+      videoConfig = { codec, width, height, bitrate: Math.max(minimumVideoRate, Math.round(rate / 1000) * 1000) };
+      if (!codecs.includes(codec)) issue = "当前分辨率和视频编码不可用，请调整设置。";
+    }
+    if (audioConfig && !(mono ? metadata.monoOK : metadata.audioOK)) issue = "当前音频设置不可用，请调整设置。";
+    return {
+      options: { fps, speed, videoConfig, audioConfig },
+      duration, issue, hasAdvancedOptions,
+      enabled: Boolean(videoConfig || audioConfig) && !issue,
+      bytes: ((videoConfig?.bitrate ?? metadata.videoRate) + audioRate) * duration / 8,
+    };
+  }
+
+  const durationText = seconds => new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 1 }).format(seconds) + " 秒";
+
+  function updateEstimate() {
+    if (!metadata) return;
+    const current = settings();
+    if (current.issue) {
+      estimate.textContent = current.issue;
+    } else if (!current.enabled) {
+      estimate.textContent = "调整压缩设置后查看估算。";
+    } else {
+      estimate.textContent = "成片约 " + durationText(current.duration) + "，按码率估算约 " + size(current.bytes)
+        + "，原文件 " + size(selected.size) + "。";
+    }
+    sync();
+  }
+
+  function sync() {
+    direct.disabled = !selected || Boolean(busy || transfer);
+    showOptions.disabled = !selected || Boolean(transfer || busy);
+    const editing = Boolean(metadata && !busy && !transfer);
+    const videoOK = editing && resolution().codecs.includes(codecSelect.value);
+    const audioOK = editing && (monoCheck.checked ? metadata.monoOK : metadata.audioOK);
+    fpsSelect.disabled = !videoOK;
+    speedSelect.disabled = !videoOK || (metadata.channels > 0 && !audioOK);
+    monoCheck.disabled = !editing || !metadata?.monoOK;
+    resolutionSelect.disabled = !editing || resolutionSelect.options.length === 1;
+    codecSelect.disabled = !editing || codecSelect.options.length === 1;
+    qualitySelect.disabled = !videoOK;
+    audioRateSelect.disabled = !audioOK;
+    sizeField.hidden = qualitySelect.value !== "target";
+    targetSize.disabled = !videoOK || sizeField.hidden;
+    point.disabled = !editing;
+    const enabled = editing && settings().enabled;
+    previewButton.disabled = !enabled;
+    compressButton.disabled = !enabled && !prepared || Boolean(busy || transfer);
+    compressButton.textContent = prepared ? "上传已压缩的视频" : "压缩后上传";
+    cancel.hidden = busy !== "convert";
+  }
+
+  function request(operation, payload = {}) {
+    if (!worker) {
+      worker = new Worker("/upload-compression-worker.js", { type: "module" });
+      worker.onmessage = ({ data }) => {
+        if (!incoming || data.id !== incoming.id) return;
+        if (data.progress !== undefined) {
+          progress.value = data.progress;
+          return;
+        }
+        const pending = incoming;
+        incoming = undefined;
+        if (data.error) pending.reject(new Error(data.error));
+        else pending.resolve(data.result);
+      };
+      worker.onerror = () => {
+        incoming?.reject(new Error("暂时无法加载本机压缩模块，可直接上传。"));
+        incoming = undefined;
+        worker?.terminate();
+        worker = undefined;
+      };
+    }
+    return new Promise((resolve, reject) => {
+      const id = ++sequence;
+      incoming = { id, resolve, reject };
+      worker.postMessage({ operation, id, ...payload });
+    });
+  }
+
+  async function select(file) {
+    if (busy || transfer) {
+      notify("请先完成或取消当前的视频处理。", true);
+      return;
+    }
+    releaseOutput();
+    clearPreview();
+    selected = file;
+    metadata = undefined;
+    panel.hidden = false;
+    optionsPanel.hidden = true;
+    showOptions.setAttribute("aria-expanded", "false");
+    get("source-details").textContent = file.name + " · " + size(file.size);
+    notify("");
+    sync();
+  }
+
+  showOptions.addEventListener("click", async () => {
+    optionsPanel.hidden = false;
+    showOptions.setAttribute("aria-expanded", "true");
+    if (metadata || !selected) return;
+    if (!isSecureContext || typeof Worker === "undefined") {
+      notify("本机压缩需要在 HTTPS 工作台或本机地址打开。此处可直接上传。", true);
+      sync();
+      return;
+    }
+    busy = "probe";
+    notify("正在加载压缩模块并读取视频参数…");
+    sync();
+    try {
+      const playableCodecs = codecOptions.filter(({ sample }) =>
+        !sample || previewVideo.canPlayType('video/mp4; codecs="' + sample + '"')).map(({ value }) => value);
+      metadata = await request("probe", { file: selected, playableCodecs });
+      const roundedFps = Math.round(metadata.frameRate * 100) / 100;
+      fpsSelect.replaceChildren(new Option("保留原帧率", "0"),
+        ...rateSteps.filter(fps => fps < roundedFps - 0.1).map(fps => new Option(fps + " fps", fps)));
+      speedSelect.value = "1";
+      monoCheck.checked = false;
+      advanced.open = false;
+      resolutionSelect.replaceChildren(...metadata.sizes.map(({ width, height, limit, codecs }, index) => {
+        const option = new Option(limit ? limit + "p（" + width + "×" + height + "）" : "保留原分辨率", index);
+        option.disabled = Boolean(index && !codecs.length);
+        return option;
+      }));
+      resolutionSelect.value = "0";
+      codecSelect.value = "avc";
+      syncCodecOptions();
+      qualitySelect.value = "auto";
+      audioRateSelect.value = "0";
+      targetSize.value = "";
+      point.max = Math.max(0, Math.floor(metadata.duration - 1));
+      point.value = 0;
+      get("source-details").textContent += " · " + metadata.width + "×" + metadata.height
+        + " · " + roundedFps + " fps · " + Math.round(metadata.duration) + " 秒";
+      notify(!metadata.sizes.some(({ codecs }) => codecs.length) && !metadata.monoOK && !metadata.audioOK
+        ? "这个浏览器可直接上传该视频。" : "");
+      updateEstimate();
+    } catch (error) { notify(error.message, true); }
+    finally { busy = undefined; sync(); }
+  });
+
+  for (const control of [fpsSelect, speedSelect, monoCheck, resolutionSelect, codecSelect, qualitySelect, audioRateSelect, targetSize]) {
+    control.addEventListener(control === targetSize ? "input" : "change", () => {
+      if (control === resolutionSelect) syncCodecOptions();
+      releaseOutput();
+      clearPreview();
+      updateEstimate();
+    });
+  }
+
+  async function send(file) {
+    transfer = true;
+    sync();
+    try {
+      if (await upload(file)) {
+        releaseOutput();
+        clearPreview();
+        selected = undefined;
+        metadata = undefined;
+        panel.hidden = true;
+      }
+    } finally { transfer = false; sync(); }
+  }
+
+  direct.addEventListener("click", () => { if (selected) void send(selected); });
+  cancel.addEventListener("click", () => worker?.postMessage({ operation: "cancel" }));
+  async function compress(preview) {
+    if (busy || transfer || !metadata) return;
+    if (!preview && prepared) return send(prepared.file);
+    const current = settings();
+    if (!current.enabled) return;
+    const start = Math.min(Number(point.max), Math.max(0, Number(point.value) || 0));
+    busy = "convert";
+    progress.value = 0;
+    progress.hidden = false;
+    notify(preview ? "正在生成试压样片…" : "正在本机压缩，请保持页面打开。");
+    sync();
+    let nextUpload;
+    try {
+      const result = await request("convert", { options: { ...current.options, start, preview } });
+      if (preview) {
+        clearPreview();
+        const originalUrl = URL.createObjectURL(selected);
+        const previewUrl = URL.createObjectURL(result.file);
+        urls.push(originalUrl, previewUrl);
+        originalVideo.src = originalUrl + "#t=" + start + "," + (start + result.sourceDuration);
+        previewVideo.src = previewUrl;
+        previewPanel.hidden = false;
+        const fromSample = result.file.size / result.duration * current.duration;
+        estimate.textContent = "成片约 " + durationText(current.duration) + "，按样片折算约 " + size(fromSample)
+          + "。整片大小会随内容变化，原文件 " + size(selected.size) + "。";
+        notify("");
+      } else if (result.file.size >= selected.size && current.options.speed === 1 && !current.hasAdvancedOptions) {
+        if (result.temporary) worker.postMessage({ operation: "release", temporary: result.temporary });
+        notify("试压后的整片大小为 " + size(result.file.size) + "。可以直接上传较小的原文件。");
+      } else {
+        prepared = result;
+        estimate.textContent = "成片约 " + durationText(result.duration) + "，处理后 " + size(result.file.size)
+          + "，原文件 " + size(selected.size) + "。";
+        if (result.file.size < selected.size) nextUpload = result.file;
+        else notify("处理后文件较大。可以上传处理后的视频，或选择直接上传原文件。");
+      }
+    } catch (error) { notify(error.message, true); }
+    finally { busy = undefined; progress.hidden = true; sync(); }
+    if (nextUpload) await send(nextUpload);
+  }
+  previewButton.addEventListener("click", () => void compress(true));
+  compressButton.addEventListener("click", () => void compress(false));
+  return { select };
+}

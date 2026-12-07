@@ -1,8 +1,11 @@
+import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import { createServer } from "node:http";
+import { gzipSync } from "node:zlib";
 import { discoveryIntent, videoNoteRequested } from "../submissions/video-discovery-search.mjs";
 import { extractPublicVideoUrl } from "../submissions/public-video-source.mjs";
+import { validRetentionDays } from "../submissions/upload-media-store.mjs";
 import { BlockList, isIPv4 } from "node:net";
 import { networkInterfaces } from "node:os";
 import { join } from "node:path";
@@ -33,8 +36,27 @@ const assets = new Map([
   ["/plugin-live.js", [new URL("./web/plugin-live.js", import.meta.url), "text/javascript"]],
   ["/wechat-compose.js", [new URL("./web/wechat-compose.js", import.meta.url), "text/javascript"]],
   ["/task-history.js", [new URL("./web/task-history.js", import.meta.url), "text/javascript"]],
+  ["/upload-preparation.js", [new URL("./web/upload-preparation.js", import.meta.url), "text/javascript"]],
+  ["/upload-compression-worker.js", [new URL("./web/upload-compression-worker.js", import.meta.url), "text/javascript"]],
   ["/app.js", [new URL("./web/app.js", import.meta.url), "text/javascript"]]
 ]);
+const mediaLibraries = new Map([
+  ["/upload-media-library.js", new URL("../../node_modules/mediabunny/dist/bundles/mediabunny.min.mjs", import.meta.url)],
+  ["/upload-aac-encoder.js", new URL("../../node_modules/@mediabunny/aac-encoder/dist/bundles/mediabunny-aac-encoder.min.mjs", import.meta.url)],
+]);
+const libraryCache = new Map();
+async function readMediaLibrary(pathname, gzip) {
+  const key = pathname + String(gzip);
+  if (libraryCache.has(key)) return libraryCache.get(key);
+  let contents = await readFile(mediaLibraries.get(pathname), "utf8");
+  if (pathname === "/upload-aac-encoder.js") {
+    contents = contents.replace(/\bfrom\s*["']mediabunny["']/gu, 'from"/upload-media-library.js"');
+  }
+  const bytes = gzip ? gzipSync(contents) : Buffer.from(contents);
+  const version = { bytes, etag: '"' + createHash("sha256").update(bytes).digest("hex") + '"' };
+  libraryCache.set(key, version);
+  return version;
+}
 const uuid = "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}";
 const taskPath = new RegExp(`^/api/tasks/(${uuid})(?:/(retry|summarize))?$`, "i");
 const goalPath = new RegExp(`^/api/goals/(${uuid})(?:/(interview|evidence))?$`, "i");
@@ -115,8 +137,8 @@ async function jsonBody(req) {
 }
 
 function webTask(task) {
-  const { task_id, status, source, label, error, has_transcript } = task;
-  return { task_id, status, source, label, error,
+  const { task_id, status, source, label, error, has_transcript, video_archive } = task;
+  return { task_id, status, source, label, error, video_archive,
     ...(status === "complete" ? { reading_url: `/notes/${task_id}/` } : {}),
     ...(has_transcript ? { transcript_url: `/transcripts/${task_id}/` } : {}) };
 }
@@ -359,6 +381,20 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
         const [file, type] = assets.get(url.pathname);
         return response(res, 200, type, await readFile(file, "utf8"));
       }
+      if (mediaLibraries.has(pathname) && req.method === "GET") {
+        const useGzip = /(?:^|,\s*)gzip(?:,|$)/i.test(req.headers["accept-encoding"] || "");
+        const { bytes, etag } = await readMediaLibrary(pathname, useGzip);
+        const cache = { "Cache-Control": "private, no-cache", Vary: "Accept-Encoding", ETag: etag };
+        if (req.headers["if-none-match"] === etag) {
+          res.writeHead(304, cache);
+          return res.end();
+        }
+        res.writeHead(200, {
+          "Content-Type": "text/javascript; charset=utf-8", "Content-Length": bytes.length, ...cache,
+          ...(useGzip ? { "Content-Encoding": "gzip" } : {}),
+        });
+        return res.end(bytes);
+      }
       const formTarget = req.method === "POST" && pluginFrameRoute.exec(pathname);
       const localOpaqueForm = !remoteWorkspace && formTarget && req.headers.origin === "null";
       if (mutation && !fromWorkspace && !localOpaqueForm) {
@@ -368,6 +404,17 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
         return json(res, { plugins: pluginNavigation(pluginWorkspaces, Boolean(remoteWorkspace)), ...(remoteWorkspace && {
           remoteSession: true, frameBase: "/plugin-frame/" + remoteWorkspace.frameKey(req),
         }) });
+      }
+      if (pathname === "/api/settings/video-storage" && workbench.videoStorage) {
+        if (req.method === "GET") return json(res, workbench.videoStorage());
+        if (req.method === "PATCH") {
+          const body = await jsonBody(req);
+          const days = body?.retention_days;
+          if (!body || Object.keys(body).length !== 1 || !validRetentionDays(days)) {
+            throw error(400, "原片保留时间须为有效的正整数天数。");
+          }
+          return json(res, workbench.saveVideoStorage(days));
+        }
       }
       const frame = readFrame ? [remoteFrame[0], remoteFrame[2], remoteFrame[3]] :
         req.method === "GET" && pluginFrameRoute.exec(pathname);

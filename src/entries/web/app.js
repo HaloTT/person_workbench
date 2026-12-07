@@ -1,6 +1,7 @@
 import { $, message, requestError, api, element, activityTimestamp, openWorkspaceRoute, setupWechatPanel } from "./navigation.js";
 import { setupWorkspaceShortcuts } from "./workspace-shortcuts.js";
 import { buildTaskHistory } from "./task-history.js";
+import { setupUploadPreparation } from "./upload-preparation.js";
 
 const statuses = {
   queued: "等待处理", transcribing: "正在转写", ready: "时间稿就绪",
@@ -85,7 +86,7 @@ function upload(file) {
   });
 }
 
-async function choose(files) {
+function choose(files) {
   if (uploading || !files?.length) return;
   if (files.length !== 1) {
     message($("upload-message"), "请一次选择一个视频。", true);
@@ -96,6 +97,10 @@ async function choose(files) {
     message($("upload-message"), "这个文件为空，请重新选择。", true);
     return;
   }
+  void preparation.select(file);
+}
+
+async function submitVideoFile(file) {
   uploading = true;
   controls();
   $("transfer").hidden = false;
@@ -110,6 +115,7 @@ async function choose(files) {
     $("transfer-speed").textContent = "已上传";
     message($("upload-message"), "视频已接收，将自动转录并生成阅读笔记。可在最近任务中查看进度。");
     await refreshTasks();
+    return true;
   } catch (error) {
     if ([0, 502, 504].includes(error.status)) {
       $("transfer-speed").textContent = "等待核对任务";
@@ -119,11 +125,44 @@ async function choose(files) {
       $("transfer-speed").textContent = "上传未完成";
       message($("upload-message"), error.message, true);
     }
+    return false;
   } finally {
     uploading = false;
     controls();
   }
 }
+
+const preparation = setupUploadPreparation({ upload: submitVideoFile, size });
+
+async function editVideoStorage(method, retentionDays) {
+  const days = $("video-retention-days");
+  const save = $("video-storage-save");
+  const notice = $("video-storage-message");
+  if (!days) return;
+  days.disabled = save.disabled = true;
+  message(notice, method === "GET" ? "正在读取保存期限…" : "正在保存…");
+  try {
+    const result = await api("/api/settings/video-storage", method === "GET" ? {} : {
+      method: "PATCH", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ retention_days: retentionDays }),
+    });
+    days.value = result.retention_days;
+    message(notice, method === "PATCH" ? "已保存原片保留期限。" : "");
+  } catch (error) {
+    message(notice, error.message, true);
+  } finally {
+    days.disabled = save.disabled = !days.value;
+  }
+}
+
+document.addEventListener("click", event => {
+  if (event.target.closest?.(".wb-settings-toggle")) void editVideoStorage("GET");
+});
+document.addEventListener("submit", event => {
+  if (event.target.id !== "video-storage-form") return;
+  event.preventDefault();
+  void editVideoStorage("PATCH", $("video-retention-days").valueAsNumber);
+});
 
 $("choose-file").addEventListener("click", () => $("file-input").click());
 $("file-input").addEventListener("change", (event) => {
@@ -693,11 +732,13 @@ function awaitingUploadNote(task) {
 }
 
 function isTaskRunning(task) {
-  return awaitingUploadNote(task) || ["queued", "transcribing", "summarizing"].includes(task.status);
+  return awaitingUploadNote(task) || ["queued", "transcribing", "summarizing"].includes(task.status) ||
+    ["pending", "processing"].includes(task.video_archive?.state);
 }
 
 function isTaskPending(task) {
-  return task.status === "failed" || (task.status === "ready" && !awaitingUploadNote(task));
+  return task.status === "failed" || task.video_archive?.state === "failed" ||
+    (task.status === "ready" && !awaitingUploadNote(task));
 }
 
 function taskTitle(task) {
@@ -711,6 +752,11 @@ function renderTask(task, scope, upgradeId) {
   const meta = taskMeta(task);
   if (meta) details.append(element("p", "task-meta", meta));
   if (task.error?.message) details.append(element("p", "task-error", task.error.message));
+  const archive = task.video_archive;
+  if (archive?.state === "ready") details.append(element("p", "task-meta", archive.mode === "pip"
+    ? "画中画成片 · 长期保存" : "常规压缩成片 · 长期保存"));
+  if (archive?.state === "failed") details.append(element("p", "task-error", "成片处理失败 · " + archive.error));
+  if (["pending", "processing"].includes(archive?.state)) details.append(element("p", "task-meta", "正在准备长期保存的成片"));
   const summaryFailure = /summar|摘要|笔记/i.test(task.error?.stage || "");
   const waitingForNote = awaitingUploadNote(task);
   const canSummarize = (task.status === "ready" && !waitingForNote) || (task.status === "failed" && summaryFailure);
@@ -726,9 +772,9 @@ function renderTask(task, scope, upgradeId) {
     if (link) actions.append(link);
   }
   if (upgradeId) actions.append(discoveryButton(upgradeId, "upgrade", "用完整版重做"));
-  if (canSummarize || task.status === "failed") {
+  if (canSummarize || task.status === "failed" || archive?.state === "failed") {
     const button = element("button", "text-btn",
-      canSummarize ? (summaryFailure ? "重新生成笔记" : "生成笔记") : "重试");
+      canSummarize ? (summaryFailure ? "重新生成笔记" : "生成笔记") : archive?.state === "failed" ? "重试成片处理" : "重试");
     button.type = "button";
     button.dataset.task = task.task_id;
     button.dataset.action = canSummarize ? "summarize" : "retry";

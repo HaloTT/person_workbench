@@ -5,9 +5,11 @@ import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { renderVideoNote, validatePersonalPoints, validateVideoNote } from "../video-notes/render.mjs";
 import { createVideoDiscovery } from "./video-discoveries.mjs";
+import { createUploadArchive } from "./upload-archive.mjs";
+import { dayMs, defaultRetentionDays } from "./upload-media-store.mjs";
 
 const transcriptPageSize = 60;
-const uploadRetentionMs = 7 * 24 * 60 * 60 * 1000;
+const uploadRetentionMs = defaultRetentionDays * dayMs;
 const uploadIdPattern = /^[a-f0-9]{64}$/u;
 
 function failure(stage, error) {
@@ -36,11 +38,17 @@ async function writeArtifact(path, content) {
 }
 
 export function createWorkbench({ store, dataDirectory, extractShareUrl, resolveSource, transcribe, summarize,
-  autoSummarizeUploads = false, personalizationContext, recommend, goalInterviews, readingFeedback, discoverySearch, enableDiscovery = false }) {
+  autoSummarizeUploads = false, personalizationContext, recommend, goalInterviews, readingFeedback, discoverySearch,
+  enableDiscovery = false, makeUploadRendition, now = Date.now }) {
   const activeJobs = new Map();
   const playbackSources = new Map();
   let closing = false;
   let uploadSummaryTimer;
+  let uploadArchiveTimer;
+  let archiveInitialization;
+  const archive = makeUploadRendition && createUploadArchive({
+    index: store.uploadMedia, dataDirectory, makeRendition: makeUploadRendition, now
+  });
 
   function noteDirectory(task) { return join(dataDirectory, "notes", task.id); }
 
@@ -86,6 +94,7 @@ export function createWorkbench({ store, dataDirectory, extractShareUrl, resolve
   async function taskView(task, transcriptOffset) {
     const result = { task_id: task.id, status: task.status, source: task.source, label: task.label,
       error: task.error, has_transcript: task.hasTranscript ?? Boolean(task.transcript?.length) };
+    if (archive && task.source?.platform === "upload") result.video_archive = archive.view(task.source.id);
     if (task.status === "complete") return { ...result, note_id: task.id, note_path: await saveNoteJson(task) };
     if (task.status !== "ready" || transcriptOffset === undefined) return result;
     const transcript = task.transcript.slice(transcriptOffset, transcriptOffset + transcriptPageSize);
@@ -140,6 +149,7 @@ export function createWorkbench({ store, dataDirectory, extractShareUrl, resolve
     if (closing) throw new Error("工作台正在关闭，请重新连接后投递。");
     const task = store.registerSource("upload:" + source.id, source);
     store.restoreArchivedTask(task.id);
+    archive?.register(task.source.id, true);
     startTranscription(task, { ...task.source, localPath: localVideo(task.source) });
     return taskView(store.findById(task.id));
   }
@@ -240,15 +250,19 @@ export function createWorkbench({ store, dataDirectory, extractShareUrl, resolve
     if (!task) throw new Error("找不到这条投递。");
     if (task.status === "deleted") return taskView(task);
     if (task.source?.platform === "upload") {
-      startTranscription(task, { ...task.source, localPath: localVideo(task.source) });
+      archive?.retry(task.source.id);
+      const playback = await archive?.getPlayback(task.source);
+      startTranscription(task, { ...task.source, localPath: playback?.path ?? localVideo(task.source) });
       return taskView(store.findById(task.id));
     }
     return submitSharedVideo(task.shareUrl, taskId);
   }
 
   function deleteTask(taskId) {
+    const previous = archive && store.findById(taskId);
     const id = store.deleteTask(taskId);
     if (!id) return false;
+    if (previous?.source?.platform === "upload" && previous.status !== "complete") archive.cancel(previous.source.id);
     activeJobs.get(id)?.controller.abort(new Error("视频解析任务已删除。"));
     playbackSources.delete(id);
     return true;
@@ -325,6 +339,7 @@ export function createWorkbench({ store, dataDirectory, extractShareUrl, resolve
   async function getUpload(id) {
     const task = store.findBySource("upload", id);
     if (!task) return null;
+    if (archive) return archive.getPlayback(task.source);
     const path = localVideo(task.source);
     const info = await uploadFileInfo(path).catch(() => null);
     if (!info?.isFile() || info.size === 0 || info.mtimeMs <= Date.now() - uploadRetentionMs) return null;
@@ -332,6 +347,18 @@ export function createWorkbench({ store, dataDirectory, extractShareUrl, resolve
   }
 
   async function pruneExpiredUploads() {
+    if (archive) {
+      await archive.prune();
+      // An interrupted receipt or a deleted unfinished task can leave a file with no source record.
+      const cutoff = now() - store.uploadMedia.settings().retention_days * dayMs;
+      for (const id of await archive.listOriginals()) {
+        if (store.findBySource("upload", id) || archive.view(id)) continue;
+        const path = localVideo({ id });
+        const info = await uploadFileInfo(path);
+        if (info?.mtimeMs <= cutoff) await rm(path, { force: true });
+      }
+      return;
+    }
     const directory = join(dataDirectory, "uploads");
     const cutoff = Date.now() - uploadRetentionMs;
     const entries = await readdir(directory, { withFileTypes: true }).catch(error => {
@@ -352,7 +379,10 @@ export function createWorkbench({ store, dataDirectory, extractShareUrl, resolve
   async function close() {
     closing = true;
     clearTimeout(uploadSummaryTimer);
+    clearTimeout(uploadArchiveTimer);
     await videoDiscovery?.close();
+    await archiveInitialization;
+    await archive?.close();
     const active = [...activeJobs.values()];
     for (const { controller } of active) controller.abort(new Error("工作台已关闭，重新投递可继续处理。"));
     await Promise.all(active.map(({ promise }) => promise));
@@ -360,11 +390,25 @@ export function createWorkbench({ store, dataDirectory, extractShareUrl, resolve
   }
 
   if (autoSummarizeUploads && summarize) void processUploadNotes();
+  if (autoSummarizeUploads && archive) {
+    async function processArchives() {
+      try { await archive.processNext(); }
+      catch (error) { console.warn("录播归档队列失败", failure("archive", error).message); }
+      if (!closing) uploadArchiveTimer = setTimeout(processArchives, 1500).unref();
+    }
+    archiveInitialization = archive.listOriginals().then(ids => {
+      for (const id of ids) {
+        if (store.findBySource("upload", id)) archive.register(id);
+      }
+    }).catch(error => console.warn("检查旧录播失败", failure("archive", error).message));
+    void archiveInitialization.then(() => { if (!closing) void processArchives(); });
+  }
   const videoDiscovery = enableDiscovery && summarize ? createVideoDiscovery({ store: store.discovery,
     submitVideo, getVideoTask, summarizeTask, resolveSource, search: discoverySearch }) : null;
 
   return { submitVideo, submitUpload, getVideoTask, saveVideoNote, renderReadingPage, exportReadingPage,
     readArchivedNote, listTasks, listReadingNotes, retryTask, summarizeTask, deleteTask,
-    getTranscript, getUpload, pruneExpiredUploads, listGoals: store.goals.list, saveGoal: store.goals.save,
+    getTranscript, getUpload, pruneExpiredUploads, videoStorage: store.uploadMedia.settings,
+    saveVideoStorage: store.uploadMedia.saveSettings, listGoals: store.goals.list, saveGoal: store.goals.save,
     getGoalInterview: goalInterviews?.get, advanceGoalInterview: goalInterviews?.advance, readingFeedback, videoDiscovery, close };
 }

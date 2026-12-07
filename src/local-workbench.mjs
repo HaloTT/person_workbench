@@ -3,6 +3,7 @@ import { fileURLToPath } from "node:url";
 import { extractPublicVideoUrl, resolvePublicVideo, transcribePublicVideo } from "./submissions/public-video-source.mjs";
 import { openStore } from "./submissions/store.mjs";
 import { createWorkbench } from "./submissions/workbench.mjs";
+import { makeUploadRendition } from "./submissions/upload-rendition.mjs";
 import { createKnowledgeWiki } from "./knowledge/wiki.mjs";
 import { createPersonalizationContext } from "./knowledge/personalization.mjs";
 import { createReadingFeedbackService } from "./knowledge/reading-exercises.mjs";
@@ -27,7 +28,7 @@ export function openLocalWorkbench(options = {}) {
     readingFeedback: createReadingFeedbackService({ store }),
     recommend: recommendWithCodex,
     extractShareUrl: extractPublicVideoUrl, resolveSource: resolvePublicVideo, transcribe: transcribePublicVideo,
-    enableDiscovery: true, ...options
+    enableDiscovery: true, makeUploadRendition, ...options
   });
   return { workbench, dataDirectory };
 }

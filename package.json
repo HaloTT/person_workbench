@@ -12,8 +12,10 @@
     "test": "node --test \"test/**/*.test.mjs\""
   },
   "dependencies": {
+    "@mediabunny/aac-encoder": "1.66.5",
     "@modelcontextprotocol/sdk": "^1.29.0",
     "cordis": "4.0.0-rc.14",
+    "mediabunny": "1.66.5",
     "qrcode": "^1.5.4",
     "zod": "^4.1.0"
   },
