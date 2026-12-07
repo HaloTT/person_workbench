@@ -50,11 +50,14 @@ export function restrictedCodexEnvironment() {
   return Object.fromEntries(Object.entries(process.env).filter(([key]) => allowed.test(key)));
 }
 
-class CodexGenerationError extends Error {}
+export class CodexGenerationError extends Error {
+  constructor(message, reason = "process") { super(message); this.reason = reason; }
+}
 export class DoubaoFallbackError extends Error {}
 
 export async function runCodex(prompt, outputSchema, signal, { disableExtraTools = false, environment, onWebSearch,
-  mcpServers, model, reasoningEffort, command = process.env.WORKBENCH_CODEX || "codex", timeoutMs = 5 * 60_000 } = {}) {
+  mcpServers, model, reasoningEffort, onEvent, persistSession = false, resumeSession,
+  command = process.env.WORKBENCH_CODEX || "codex", timeoutMs = 5 * 60_000 } = {}) {
   signal?.throwIfAborted();
   const directory = await mkdtemp(join(tmpdir(), "workbench-summary-"));
   const schema = join(directory, "schema.json");
@@ -62,10 +65,12 @@ export async function runCodex(prompt, outputSchema, signal, { disableExtraTools
   try {
     await writeFile(schema, JSON.stringify(outputSchema), "utf8");
     const deadline = AbortSignal.timeout(timeoutMs);
-    const runSignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
+    const eventStop = new AbortController();
+    const runSignal = AbortSignal.any([deadline, eventStop.signal, ...(signal ? [signal] : [])]);
     runSignal.throwIfAborted();
+    const jsonEvents = Boolean(onEvent || onWebSearch);
     const args = [
-      "-a", "never", "exec", "--ephemeral", "--skip-git-repo-check", "--ignore-user-config", "--ignore-rules",
+      "-a", "never", "exec", ...(!persistSession ? ["--ephemeral"] : []), "--skip-git-repo-check", "--ignore-user-config", "--ignore-rules",
       ...(model ? ["--model", model] : []),
       ...(reasoningEffort ? ["-c", "model_reasoning_effort=" + JSON.stringify(reasoningEffort)] : []),
       "--disable", "shell_tool", "--disable", "hooks", "--disable", "multi_agent", "--disable", "multi_agent_v2",
@@ -74,28 +79,32 @@ export async function runCodex(prompt, outputSchema, signal, { disableExtraTools
       "-c", "mcp_servers={" + Object.entries(mcpServers ?? {}).map(([name, { command, args, toolTimeoutSec }]) =>
         `${name}={command=${JSON.stringify(command)},args=${JSON.stringify(args)},required=true,tool_timeout_sec=${toolTimeoutSec}}`).join(",") + "}",
       "-c", onWebSearch ? 'web_search="live"' : 'web_search="disabled"', "--sandbox", "read-only",
-      ...(onWebSearch ? ["--json"] : []), "--output-schema", schema, "-o", output, "-"
+      ...(jsonEvents ? ["--json"] : []), "--output-schema", schema, "-o", output,
+      ...(resumeSession ? ["resume", resumeSession] : []), "-"
     ];
     const env = Object.fromEntries(Object.entries(environment ?? process.env)
       .filter(([name]) => name.toUpperCase() !== "ARK_API_KEY"));
     const child = spawn(command, args, {
-      cwd: directory, env, stdio: ["pipe", onWebSearch ? "pipe" : "ignore", "ignore"], windowsHide: true, signal: runSignal
+      cwd: directory, env, stdio: ["pipe", jsonEvents ? "pipe" : "ignore", "ignore"], windowsHide: true, signal: runSignal
     });
     let failure;
     child.on("error", (error) => { failure = error; });
-    if (onWebSearch) {
+    if (jsonEvents) {
       createInterface({ input: child.stdout }).on("line", (line) => {
         let event;
         try { event = JSON.parse(line); } catch { return; }
-        if (event?.type === "item.completed" && event.item?.type === "web_search") onWebSearch(event.item);
+        if (event?.type === "item.completed" && event.item?.type === "web_search") onWebSearch?.(event.item);
+        try { onEvent?.(event); }
+        catch (error) { eventStop.abort(error); }
       });
     }
     child.stdin.on("error", () => {});
     child.stdin.end(prompt, "utf8");
     const code = await new Promise((resolve) => child.once("close", resolve));
     signal?.throwIfAborted();
-    if (deadline.aborted) throw new CodexGenerationError("Codex 生成笔记超时，可以重试。");
-    if (failure?.code === "ENOENT") throw new CodexGenerationError("找不到 Codex CLI，请检查 WORKBENCH_CODEX 或本机 PATH。");
+    eventStop.signal.throwIfAborted();
+    if (deadline.aborted) throw new CodexGenerationError("Codex 生成超时，可以重试。", "timeout");
+    if (failure?.code === "ENOENT") throw new CodexGenerationError("找不到 Codex CLI，请检查 WORKBENCH_CODEX 或本机 PATH。", "missing-cli");
     if (code !== 0 || failure) throw new CodexGenerationError("Codex 生成笔记失败，请检查本机 Codex 登录和网络后重试。");
     try {
       return JSON.parse(await readFile(output, "utf8"));

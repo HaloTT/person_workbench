@@ -9,6 +9,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { runAssistantTask } from "../src/entries/wechat/assistant.mjs";
 import { describeDevelopmentPlan, planDevelopment } from "../src/entries/wechat/development-plan.mjs";
+import { openDevelopmentCheckpoint } from "../src/entries/wechat/development-checkpoint.mjs";
 import { createIlink, downloadMedia, loginOwner } from "../src/entries/wechat/ilink.mjs";
 import { createReceiver } from "../src/entries/wechat/receiver.mjs";
 import { protectWechatDirectory } from "../src/entries/wechat/private-directory.mjs";
@@ -26,7 +27,7 @@ const logger = () => ({
 });
 async function drain(operation) { while (await operation()) {} }
 
-test("owner assistant tasks are acknowledged and queried while running, and a restart never reexecutes them", async t => {
+test("owner development tasks are acknowledged and queried while running, and a restart requeues the same task", async t => {
   const db = new DatabaseSync(":memory:");
   t.after(() => db.close());
   const transport = logger();
@@ -40,6 +41,7 @@ test("owner assistant tasks are acknowledged and queried while running, and a re
       runs++;
       assert.equal(mode, "development");
       assert.match(text, /整理测试/);
+      if (runs === 3) return "中断后续办完成。";
       if (ticket !== 2) {
         signal.throwIfAborted();
         return new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }));
@@ -79,11 +81,12 @@ test("owner assistant tasks are acknowledged and queried while running, and a re
   abort.abort();
   await assert.rejects(interrupted, { name: "AbortError" });
   receiver = create();
+  assert.equal(await receiver.processOne(undefined, "assistant"), true);
   assert.equal(await receiver.processOne(undefined, "assistant"), false);
-  assert.equal(runs, 2);
+  assert.equal(runs, 3);
   assert.equal(db.prepare("SELECT count(*) AS count FROM inbox WHERE kind='assistant'").get().count, 2);
   await drain(receiver.deliverOne);
-  assert.match(transport.messages.at(-1).text, /重启而中断/);
+  assert.match(transport.messages.at(-1).text, /中断后续办完成/);
 });
 
 async function workspace(t) {
@@ -149,6 +152,48 @@ test("development uses committed source to prepare an isolated draft without ask
   const [job] = await readdir(jobs);
   assert.match(await readFile(join(jobs, job, path), "utf8"), /development: "代码草案"/);
   assert.equal(await readFile(new URL("../" + path, import.meta.url), "utf8"), original);
+});
+
+test("the development checkpoint survives interruption, feeds the resumed session and publishes one draft", async t => {
+  const dataDirectory = await workspace(t);
+  const checkpointPath = join(dataDirectory, "checkpoint", "2.sqlite");
+  const path = "src/entries/wechat/capabilities.mjs";
+  const request = "为合成验收修改开发设置标签";
+  const summary = "已定位设置标签并保存编辑。";
+  const edits = [{ path, before: 'development: "开发任务"', after: 'development: "开发草案"' }];
+  const session = "00000000-0000-4000-8000-000000000002";
+  const action = { mode: "development", text: request };
+  const first = new AbortController();
+  await assert.rejects(runAssistantTask(action, {
+    dataDirectory, checkpointPath, signal: first.signal, async generate(_prompt, _schema, _signal, options) {
+      assert.equal(options.persistSession, true);
+      options.onEvent({ type: "thread.started", thread_id: session });
+      const { command, args } = options.mcpServers.workbench_source;
+      const client = new Client({ name: "test-development-checkpoint", version: "1.0.0" });
+      try {
+        await client.connect(new StdioClientTransport({ command, args }));
+        const incorrect = await client.callTool({ name: "save_progress", arguments: { summary, edits: [{ ...edits[0], before: "合成无效锚点" }] } });
+        assert.equal(incorrect.isError, true);
+        const saved = await client.callTool({ name: "save_progress", arguments: { summary, edits } });
+        assert.equal(JSON.parse(saved.content[0].text).saved, true);
+      } finally { await client.close(); }
+      first.abort();
+      first.signal.throwIfAborted();
+    },
+  }), { name: "AbortError" });
+  const checkpoint = openDevelopmentCheckpoint(checkpointPath);
+  try { assert.deepEqual(checkpoint.read("draft"), { summary, edits }); }
+  finally { checkpoint.close(); }
+  const signal = new AbortController().signal;
+  const result = await runAssistantTask(action, { dataDirectory, checkpointPath, signal, generate(prompt, _schema, _signal, options) {
+    assert.equal(options.resumeSession, session);
+    assert.deepEqual(JSON.parse(prompt.split("\n").at(-1)).savedDraft, { summary, edits });
+    return { summary, edits };
+  } });
+  assert.match(result, /通过语法检查/);
+  assert.equal(await runAssistantTask(action, { dataDirectory, checkpointPath, signal,
+    generate: () => assert.fail("already published") }), result);
+  assert.deepEqual(await readdir(join(dataDirectory, "assistant-jobs")), ["code-checkpoint-2"]);
 });
 
 test("only bound owner's DM is queued, replays after reopen are idempotent, results can be retrieved again", async t => {

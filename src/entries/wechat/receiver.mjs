@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { chmod } from "node:fs/promises";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as sleep } from "node:timers/promises";
 import { extractPublicVideoUrl } from "../../submissions/public-video-source.mjs";
@@ -13,6 +13,7 @@ import { createWechatOutbox, wechatReceiverDatabasePath } from "./outbox.mjs";
 import { buildResultAttachment } from "./result-attachment.mjs";
 import { assistantRequest, runAssistantTask } from "./assistant.mjs";
 import { describeDevelopmentPlan, planDevelopment } from "./development-plan.mjs";
+import { createDevelopmentJobs } from "./development-jobs.mjs";
 import { createWechatActivity, receiptDeliveryLabel } from "./activity.mjs";
 import { loadWechatCapabilities } from "./capabilities.mjs";
 import { searchWechatWeb } from "./web-search.mjs";
@@ -60,6 +61,8 @@ function actions(message, commands) {
   if (direct && text === "工作台登录") return [{ kind: "workspace-login", display: text }];
   const job = direct ? assistantRequest(text) : null;
   if (job?.mode === "development") return [{ kind: "development-plan", text: job.text, display: text }];
+  const resume = direct ? /^继续开发任务\s*#?\s*(\d{1,14})[。！!]?$/u.exec(text.normalize("NFKC")) : null;
+  if (resume) return [{ kind: "development-resume", ticket: Number(resume[1]), display: text }];
   const approval = direct ? /^(确认|取消)(?:开发)?方案\s*#?\s*(\d{1,14})[。！!]?$/u.exec(text.normalize("NFKC")) : null;
   if (approval) return [{ kind: "development-confirmation", planTicket: Number(approval[2]), cancel: approval[1] === "取消", display: text }];
   if (direct && /^(?:好[，,]\s*)?(?:确认方案|按(?:这个|刚才的)方案(?:做|执行))[。！!]?$/u.test(text)) {
@@ -74,7 +77,7 @@ function actions(message, commands) {
 
 export function createReceiver({ db, account, workbench, transport, dataDirectory, urlFor, shortenVideoUrl, remoteWorkspace,
   readResult = task => buildResultAttachment(task, workbench.renderReadingPage), generate, runAssistant = runAssistantTask,
-  proposeDevelopment = planDevelopment, searchWeb = searchWechatWeb }) {
+  proposeDevelopment = planDevelopment, searchWeb = searchWechatWeb, developmentClock }) {
   const { enqueue: queue, enqueueAgentAttachments, notify, rememberResultText } = createWechatOutbox(db);
   db.exec(`PRAGMA busy_timeout=3000; PRAGMA secure_delete=ON;
     CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -93,6 +96,9 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
     db.exec("ALTER TABLE inbox ADD COLUMN summary_started INTEGER NOT NULL DEFAULT 0");
   }
   const { record } = createWechatActivity(db);
+  const development = createDevelopmentJobs(db, { ...developmentClock,
+    checkpointDirectory: join(resolve(dataDirectory ?? "."), "development-checkpoints", createHash("sha256")
+      .update(JSON.stringify([account.bot, account.owner])).digest("hex").slice(0, 20)) });
   const commands = new Map();
   const agentTools = new Map();
   function registerWechatAgentTool(pluginId, { name, description, handle } = {}, lifecycle) {
@@ -205,7 +211,11 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
 
   // Work may have modified the repository before an interruption. Never replay that task automatically.
   for (const row of db.prepare("SELECT ticket FROM inbox WHERE kind='assistant' AND state='assistant_running'").all()) {
-    finish(row, `助手任务 #${row.ticket} 因本机服务重启而中断。如果是开发任务，请先查看仓库中的已有改动。`, null, false);
+    transaction(() => {
+      const state = development.recover(row.ticket);
+      if (state) db.prepare("UPDATE inbox SET state=?,next_check=? WHERE ticket=?").run(state, Date.now(), row.ticket);
+      else complete(row.ticket, `助手任务 #${row.ticket} 因本机服务重启而中断。`, null, false);
+    });
   }
 
   // A plugin binds writes to the stable message id and returns the same receipt on replay.
@@ -297,7 +307,8 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
       ? db.prepare("SELECT ticket,state,result FROM inbox WHERE ticket=? AND kind='assistant'").get(request)
       : db.prepare("SELECT ticket,state,result FROM inbox WHERE ticket<? AND kind='assistant' ORDER BY ticket DESC LIMIT 1").get(before);
     if (!row) return null;
-    return row.result || `助手任务 #${row.ticket} ${row.state === "assistant_running" ? "正在处理" : "已排队"}。`;
+    return row.result || development.status(row.ticket, row.state) ||
+      `助手任务 #${row.ticket} ${row.state === "assistant_running" ? "正在处理" : "已排队"}。`;
   }
 
   function queueAssistantReceipt(ticket, text) {
@@ -363,8 +374,35 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
       if (plan.delivery_state !== "sent") { complete(row.ticket, "请先等微信收到开发方案，再确认。"); return; }
       const payload = JSON.stringify({ mode: "development", text: plan.task_text });
       db.prepare("UPDATE inbox SET kind='assistant',payload=? WHERE ticket=?").run(payload, row.ticket);
+      development.add(row.ticket);
       db.prepare("UPDATE development_plans SET assistant_ticket=?,task_text='' WHERE ticket=?").run(row.ticket, plan.ticket);
       queueAssistantReceipt(row.ticket, capabilities.conversationHistory ? "确认方案 #" + plan.ticket : null);
+    });
+  }
+
+  function resumeDevelopment(row, ticket, capabilities) {
+    transaction(() => {
+      if (!capabilities.development) { complete(row.ticket, disabledCapabilityMessage("development")); return; }
+      const task = db.prepare("SELECT state FROM inbox WHERE ticket=? AND kind='assistant'").get(ticket);
+      if (!task) { complete(row.ticket, "没有找到对应的开发任务。"); return; }
+      if (!development.has(ticket)) {
+        const previous = db.prepare(`SELECT i.result AS plan FROM development_plans p JOIN inbox i ON i.ticket=p.ticket
+          WHERE p.assistant_ticket=?`).get(ticket);
+        if (task.state !== "failed" || !previous?.plan) { complete(row.ticket, "这条任务没有可继续的开发方案。"); return; }
+        development.add(ticket);
+        const text = ["已确认的开发方案", previous.plan.split("\n").slice(1, -1).join("\n")].join("\n\n");
+        db.prepare("UPDATE inbox SET payload=? WHERE ticket=?").run(JSON.stringify({ mode: "development", text }), ticket);
+        record(ticket, "decision", "旧任务从已确认方案重新开始");
+      } else {
+        if (task.state !== "assistant_paused") {
+          complete(row.ticket, task.state === "done" ? `开发任务 #${ticket} 已完成。` : development.status(ticket, task.state));
+          return;
+        }
+        if (!development.resume(ticket)) { complete(row.ticket, development.status(ticket, task.state)); return; }
+      }
+      db.prepare("UPDATE inbox SET state='new',result=NULL,next_check=? WHERE ticket=?").run(Date.now(), ticket);
+      record(ticket, "handoff", "继续原开发任务");
+      complete(row.ticket, `已将开发任务 #${ticket} 重新排队。`);
     });
   }
 
@@ -401,9 +439,24 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
     let action;
     try {
       action = JSON.parse(row.payload);
+      if (action.mode === "development") development.add(row.ticket);
       record(row.ticket, "tool", "后台助手开始处理任务");
-      const answer = await runAssistant(action, { signal, dataDirectory, ticket: row.ticket,
-        onActivity: (type, label, detail) => record(row.ticket, type, label, detail) });
+      const onActivity = (type, label, detail) => record(row.ticket, type, label, detail);
+      const execute = options => runAssistant(action, { signal, dataDirectory, ticket: row.ticket, onActivity, ...options });
+      let answer;
+      if (development.has(row.ticket)) {
+        const outcome = await development.run(row.ticket, signal, execute, onActivity);
+        if (outcome.state) {
+          transaction(() => {
+            db.prepare("UPDATE inbox SET state=?,next_check=? WHERE ticket=?").run(outcome.state, Date.now(), row.ticket);
+            const status = development.status(row.ticket, outcome.state);
+            record(row.ticket, "decision", outcome.state === "new" ? "本轮结束，继续排队" : "开发任务已暂停", status);
+            if (outcome.state === "assistant_paused") queue(`development-paused:${outcome.attempt}:${row.ticket}`, status);
+          });
+          return;
+        }
+        answer = outcome.answer;
+      } else answer = await execute();
       if (typeof answer === "string" && answer.trim()) {
         finish(row, `助手任务 #${row.ticket}\n${answer.trim().slice(0, 3000)}`);
       } else finishAgentReply(row,answer);
@@ -527,7 +580,7 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
   }
 
   async function processOne(signal, lane = "all") {
-    const kinds = { control: "AND kind IN ('query','assistant-query','help','workspace-login')", video: "AND kind IN ('url','media')",
+    const kinds = { control: "AND kind IN ('query','assistant-query','help','workspace-login','development-resume')", video: "AND kind IN ('url','media')",
       conversation: "AND kind IN ('conversation','plugin-command','development-plan','development-confirmation')", assistant: "AND kind='assistant'",
       discovery: "AND kind='discovery'" }[lane] || "";
     const row = db.prepare(`SELECT * FROM inbox WHERE (state='new' OR (state='tracking' AND next_check<=?)) ${kinds} ORDER BY next_check,ticket LIMIT 1`).get(Date.now());
@@ -552,9 +605,13 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
       return true;
     }
     if (row.kind === "assistant") { await processAssistant(row, signal); return true; }
-    const needsSettings = ["assistant-query", "help", "query", "conversation", "development-plan", "development-confirmation"].includes(row.kind);
+    const needsSettings = ["assistant-query", "help", "query", "conversation", "development-plan", "development-confirmation", "development-resume"].includes(row.kind);
     const capabilities = needsSettings ? readCapabilities() : null;
     if (needsSettings && !capabilities) { finish(row, settingsUnavailable, null, false); return true; }
+    if (row.kind === "development-resume") {
+      resumeDevelopment(row, JSON.parse(row.payload).ticket, capabilities);
+      return true;
+    }
     if (row.kind === "development-confirmation") {
       confirmDevelopment(row, JSON.parse(row.payload), capabilities);
       return true;
@@ -771,6 +828,7 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
     const manual = row.id.startsWith("manual:");
     const ticket = manual ? NaN : Number(/(?:^|:)(\d+)$/u.exec(row.id)?.[1]);
     const finalReply = row.id === `reply:${ticket}` || row.id.startsWith("plugin-reply:");
+    const developmentPaused = row.id.startsWith("development-paused:");
     const loginCode = row.id.startsWith("workspace-code:");
     // Keep the original result delivery key so a retry after an upgrade also deduplicates.
     const deliveryId = row.note_id ? "html:" + row.id : row.state === "pending_image" ? "image:" + row.id : row.id;
@@ -816,6 +874,7 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
         db.prepare("UPDATE outbox SET state='sent',image=NULL,attachment=NULL,result_text=NULL,body=CASE WHEN ? THEN '' ELSE body END WHERE id=?")
           .run(Number(loginCode), row.id);
         const label = loginCode ? "微信已确认发送工作台登录码" :
+          developmentPaused ? "微信已确认发送开发暂停通知" :
           linkedResult || row.id.startsWith("browser:") ? "微信已确认发送阅读链接" :
           row.note_id ? "微信已确认发送笔记附件" : finalReply ? "微信已确认发送回复" : receiptDeliveryLabel;
         record(ticket, "delivery", label, detail, { notify: finalReply });

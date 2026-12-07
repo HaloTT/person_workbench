@@ -9,7 +9,7 @@ import { createReceiver } from "../src/entries/wechat/receiver.mjs";
 import { createGoalStore } from "../src/knowledge/goals.mjs";
 
 function conversation(t, { respond, workbench = {}, runAssistant = () => assert.fail("Unexpected assistant job"),
-  proposeDevelopment = () => assert.fail("Unexpected development plan"),
+  proposeDevelopment = () => assert.fail("Unexpected development plan"), developmentClock,
   searchWeb = () => assert.fail("Unexpected public search"), download = () => assert.fail("Unexpected attachment download") }) {
   const directory = mkdtempSync(join(tmpdir(), "workbench-conversation-test-"));
   const path = join(directory, "receiver.sqlite");
@@ -19,7 +19,7 @@ function conversation(t, { respond, workbench = {}, runAssistant = () => assert.
   function reopen() {
     db?.close();
     db = new DatabaseSync(path);
-    receiver = createReceiver({ db, account, dataDirectory: directory, workbench, runAssistant, proposeDevelopment, searchWeb,
+    receiver = createReceiver({ db, account, dataDirectory: directory, workbench, runAssistant, proposeDevelopment, searchWeb, developmentClock,
       transport: { download, send: async text => { sent.push(text); } },
       generate: (prompt, schema) => respond(JSON.parse(prompt.split("\n").at(-1)), schema.properties.action.enum) });
   }
@@ -204,6 +204,83 @@ test("a request to develop does not create a pending plan when a combination of 
   assert.doesNotMatch(result, /确认方案/);
   assert.match(await chat.ask("确认方案 #1"), /没有找到待确认的开发方案/);
   assert.equal(await chat.step("assistant"), false);
+});
+
+test("a development job keeps running past 8 minutes, yields after 30, pauses on a stall and resumes once by the original ticket", async t => {
+  let now = Date.UTC(2026, 11, 7);
+  let tick;
+  const attempts = [];
+  const chat = conversation(t, {
+    respond: () => reply("development"),
+    proposeDevelopment: () => examplePlan,
+    developmentClock: { now: () => now, watch: callback => { tick = callback; return () => { tick = undefined; }; } },
+    runAssistant(_action, options) {
+      const completion = Promise.withResolvers();
+      attempts.push({ ...options, completion });
+      options.signal.addEventListener("abort", () => completion.reject(options.signal.reason), { once: true });
+      return completion.promise;
+    },
+  });
+  const minutes = count => { now += count * 60_000; tick(); };
+  await chat.ask("开发：给合成列表加筛选");
+  assert.match(await chat.ask("确认方案 #1"), /助手任务 #2/);
+  const first = chat.step("assistant");
+  assert.equal(attempts[0].timeoutMs, 30 * 60_000);
+  minutes(9);
+  assert.equal(attempts[0].signal.aborted, false);
+  assert.match(await chat.ask("查助手任务 2", false, "control"), /5 分钟没有新的可见进展/);
+  attempts[0].onProgress("已保存第一批");
+  minutes(9);
+  attempts[0].onProgress("已保存第二批");
+  minutes(7);
+  attempts[0].onProgress("已保存第三批");
+  minutes(5);
+  await first;
+  assert.match(await chat.ask("查助手任务 2", false, "control"), /已排队[\s\S]*本轮时间额度用完/);
+  chat.reopen();
+  const second = chat.step("assistant");
+  assert.equal(attempts[1].ticket, 2);
+  assert.equal(attempts[1].checkpointPath, attempts[0].checkpointPath);
+  minutes(12);
+  await second;
+  assert.match((await chat.deliver())[0], /连续 12 分钟.*疑似卡住/);
+  assert.match(await chat.ask("继续开发任务 #2", false, "control"), /任务 #2 重新排队/);
+  assert.match(await chat.ask("继续开发任务 #2", false, "control"), /任务 #2 已排队/);
+  const third = chat.step("assistant");
+  assert.equal(attempts[2].ticket, 2);
+  assert.equal(attempts[2].checkpointPath, attempts[0].checkpointPath);
+  attempts[2].completion.resolve("续办完成。");
+  await third;
+  assert.match((await chat.deliver())[0], /任务 #2\n续办完成/);
+  assert.equal(await chat.step("assistant"), false);
+});
+
+test("continuous progress reaches the 60 minute budget and cannot start another round without an owner reply", async t => {
+  let now = Date.UTC(2026, 11, 7);
+  let tick;
+  let worker;
+  const chat = conversation(t, {
+    proposeDevelopment: () => examplePlan,
+    developmentClock: { now: () => now, watch: callback => { tick = callback; return () => { tick = undefined; }; } },
+    runAssistant(_action, options) {
+      worker = options;
+      return new Promise((_, reject) => options.signal.addEventListener("abort", () => reject(options.signal.reason), { once: true }));
+    },
+  });
+  await chat.ask("开发：给合成列表加筛选");
+  await chat.ask("确认方案 #1");
+  for (let round = 0; round < 2; round++) {
+    const pending = chat.step("assistant");
+    for (let step = 1; step <= 6; step++) {
+      now += 5 * 60_000;
+      if (step < 6) worker.onProgress("阶段 " + step);
+      tick();
+    }
+    await pending;
+  }
+  assert.match((await chat.deliver())[0], /任务 #2 已暂停[\s\S]*60 分钟运行额度/);
+  assert.equal(await chat.step("assistant"), false);
+  assert.match(await chat.ask("查助手任务 #2", false, "control"), /继续开发任务 #2/);
 });
 
 test("natural goal and video-status questions use the confirmed plan and the correct video receipt", async t => {

@@ -20,9 +20,11 @@ export const developmentEditsSchema = {
   } } }
 };
 
-export function developmentSourceServer(revision, { delegation = false } = {}) {
+export function developmentSourceServer(revision, { delegation = false, checkpointPath, checkpointKey } = {}) {
   const args = [serverScript, revision];
   if (delegation) args.push("--delegate", process.env.WORKBENCH_CODEX || "codex");
+  if (checkpointPath) args.push("--checkpoint", checkpointPath);
+  if (checkpointKey) args.push("--checkpoint-key", checkpointKey);
   return { workbench_source: { command: process.execPath, args, toolTimeoutSec: delegation ? 200 : 20 } };
 }
 

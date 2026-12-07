@@ -1,8 +1,9 @@
 import { spawn } from "node:child_process";
-import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { basename, dirname, join, resolve } from "node:path";
 import { tmpdir } from "node:os";
-import { generateTextWithFallback, restrictedCodexEnvironment as environment, runCodex } from "../../video-notes/codex-summary.mjs";
+import { CodexGenerationError, generateTextWithFallback, restrictedCodexEnvironment as environment, runCodex } from "../../video-notes/codex-summary.mjs";
+import { checkedCheckpoint, openDevelopmentCheckpoint, progressKey } from "./development-checkpoint.mjs";
 import { allowedPath, credential, developmentEditsSchema, developmentModel, developmentSourceServer, openDevelopmentSource, repository,
   rootFiles, sourceDirectories, sourceLimit } from "./development-source.mjs";
 
@@ -68,18 +69,68 @@ function checkJavaScript(code, name, signal) {
   });
 }
 
-async function develop(text, { dataDirectory, signal, generate, onActivity }) {
+export class DevelopmentConflict extends Error {}
+
+async function develop(text, { dataDirectory, signal, generate, onActivity, onProgress, checkpoint, checkpointPath, timeoutMs }) {
+  const directory = join(resolve(dataDirectory), "assistant-jobs");
+  const published = checkpoint && join(directory, "code-" + basename(dirname(checkpointPath)) + "-" + basename(checkpointPath, ".sqlite"));
+  if (published) {
+    try { return await readFile(join(published, ".workbench-development-result"), "utf8"); }
+    catch (error) { if (error.code !== "ENOENT") throw error; }
+  }
   let source;
   try {
-    source = await openDevelopmentSource({ signal });
+    source = await openDevelopmentSource({ revision: checkpoint?.read("revision") ?? undefined, signal });
   } catch {
-    signal.throwIfAborted();
+    signal?.throwIfAborted();
+    if (checkpoint) throw new DevelopmentConflict("固定的源码版本无法读取，需要重新核对方案。");
     onActivity?.("decision", "无法读取 Git 源码，改用消息提供的材料");
   }
-  const options = { ...developmentModel, disableExtraTools: true, environment: environment(), timeoutMs: 8 * 60_000 };
-  if (source) options.mcpServers = developmentSourceServer(source.revision, { delegation: true });
+  if (source && checkpoint) checkpoint.save("revision", source.revision);
+  const options = { ...developmentModel, disableExtraTools: true, environment: environment(), timeoutMs };
+  if (source) options.mcpServers = developmentSourceServer(source.revision, { delegation: true, checkpointPath });
+  let edits = checkpoint?.read("final");
+  const draft = checkpoint?.read("draft");
+  const delegates = checkpoint?.delegates();
+  const savedPaths = new Set([...(edits?.edits ?? []), ...(draft?.edits ?? [])].map(edit => edit.path));
+  if (savedPaths.size) {
+    const current = await openDevelopmentSource({ signal });
+    if (current.revision !== source.revision) {
+      for (const path of savedPaths) {
+        if (await source.read(path) !== await current.read(path)) {
+          throw new DevelopmentConflict("已保存草案涉及的源码版本发生变化，需要重新核对方案。");
+        }
+      }
+    }
+  }
+  if (checkpoint && !edits) {
+    const observed = new Set(checkpoint.keys());
+    let previousDraft = JSON.stringify(draft);
+    options.persistSession = true;
+    options.onEvent = event => {
+      if (event?.type === "thread.started" && /^[a-f0-9-]{36}$/iu.test(event.thread_id)) {
+        checkpoint.save("session", event.thread_id);
+        return;
+      }
+      const item = event?.item;
+      if (event?.type !== "item.completed" || item?.type !== "mcp_tool_call" ||
+          item.server !== "workbench_source" || item.status === "failed" || item.error || item.result?.isError) return;
+      if (item.tool === "save_progress") {
+        const current = JSON.stringify(checkpoint.read("draft"));
+        if (current !== previousDraft) { previousDraft = current; onProgress?.("已保存阶段和累计草案"); }
+        return;
+      }
+      if (!["list_source", "search_source", "read_source", "delegate_development"].includes(item.tool)) return;
+      const key = "observed:" + progressKey([item.tool, item.arguments]);
+      if (!observed.has(key)) {
+        checkpoint.save(key, true);
+        observed.add(key);
+        onProgress?.(item.tool === "delegate_development" ? "已收到委派结果" : "已核对新的源码资料");
+      }
+    };
+  }
   onActivity?.("agent", "调用开发助手（Codex）", "开发助手可委派子 Agent 定位源码、起草改动或审查。");
-  const edits = await generate([
+  const prompt = [
     "你是个人工作台的开发助手，只针对用户直接委托的正常开发需求生成可供本机审阅的源码草案。",
     "收到已确认的开发方案时，按方案中的目标、技术做法和影响范围拟草案。原请求帮助理解目标，发现需要扩大范围时说明差异并交回确认。",
     "较复杂或用户明确要求协作的任务，使用 delegate_development 直接交给独立 Agent，可在你自己定位源码之前委派。给出本次要求和分工，核对它返回的建议和编辑后汇总。",
@@ -89,8 +140,25 @@ async function develop(text, { dataDirectory, signal, generate, onActivity }) {
     "用 path、before、after 返回最少的源码编辑。改已有文件时，before 必须原样取自该路径的源码或用户提供的原文。只有用的是用户原文且不知道路径时才可返回空 path。",
     "用户明确要求新建文件或独立示例时可用空 before，选用 src、scripts、test、docs 或 examples 下合适的相对路径。不要以另做一个孤立示例代替对既有功能的修改。",
     "summary 简单说明草案功能。缺少能定位的原文时返回空 edits，在 summary 中指出请用户提供哪段代码或界面文字。不要编造测试和完成情况。",
-    JSON.stringify({ request: text })].join("\n"),
-    developmentEditsSchema, signal, options);
+    ...(checkpoint ? ["定位后、完成每批编辑以后和返回前用 save_progress 保存现实进展与累计编辑，恢复时从已保存进度接着做。最终 edits 必须包含全部改动。"] : []),
+    JSON.stringify({ request: text, savedDraft: draft ?? undefined, delegatedWork: delegates?.length ? delegates : undefined }),
+  ].join("\n");
+  if (!edits) {
+    const session = checkpoint?.read("session");
+    try {
+      edits = await generate(prompt, developmentEditsSchema, signal, { ...options, ...(session && { resumeSession: session }) });
+    } catch (error) {
+      if (!session || !(error instanceof CodexGenerationError) || error.reason !== "process" || signal?.aborted) throw error;
+      checkpoint.save("session", null);
+      onActivity?.("decision", "原会话未能恢复，改从本机进度继续");
+      edits = await generate(prompt, developmentEditsSchema, signal, options);
+    }
+    if (checkpoint) {
+      edits = await checkedCheckpoint(edits, source);
+      checkpoint.save("final", edits);
+      onProgress?.("完整草案已保存，正在校验");
+    }
+  }
   if (!Array.isArray(edits?.edits) || edits.edits.length > 20) throw new Error("这次变更未能整理成可核对的源码编辑。");
   if (!edits.edits.length) {
     onActivity?.("decision", "开发助手未生成源码改动");
@@ -122,6 +190,9 @@ async function develop(text, { dataDirectory, signal, generate, onActivity }) {
     }
     if (!allowedPath(path)) throw new Error("草案含有范围外的文件。");
     const current = files.get(path);
+    if (checkpoint && ((await source.read(path)) ?? undefined)?.replace(/\r\n/g, "\n") !== current?.replace(/\r\n/g, "\n")) {
+      throw new DevelopmentConflict("受影响的源码已变化，需要重新核对方案。");
+    }
     if (current === undefined && !/(?:新建|创建|新增|增加|添加|独立|示例|new file|create|add a file)/iu.test(text) && !text.replaceAll("\\", "/").includes(path)) {
       onActivity?.("decision", "需要明确是否要新建文件");
       return "请说明是要新建一个文件，还是修改已有功能。修改已有文件时请附上一段原样代码或界面文字。";
@@ -147,7 +218,6 @@ async function develop(text, { dataDirectory, signal, generate, onActivity }) {
     if (path.endsWith(".json")) { JSON.parse(files.get(path)); checks.push(path); }
   }
   if (checks.length) onActivity?.("tool", "本机语法检查通过", `已检查 ${checks.length} 个 JavaScript 或 JSON 文件。`);
-  const directory = join(resolve(dataDirectory), "assistant-jobs");
   await mkdir(directory, { recursive: true, mode: 0o700 });
   const job = await mkdtemp(join(directory, "code-"));
   try {
@@ -157,21 +227,34 @@ async function develop(text, { dataDirectory, signal, generate, onActivity }) {
       await mkdir(dirname(path), { recursive: true });
       await writeFile(path, content, { flag: "wx", mode: 0o600 });
     }
-    onActivity?.("tool", "已写入独立的本机源码副本", `改动文件：${[...changed].join("、")}`);
-    return ["开发草案已写入独立源码副本。", String(edits.summary ?? "").trim().slice(0, 300), `改动文件：${[...changed].join("、")}`,
+    const reply = ["开发草案已写入独立源码副本。", String(edits.summary ?? "").trim().slice(0, 300), `改动文件：${[...changed].join("、")}`,
       checks.length ? `已通过语法检查：${checks.join("、")}。` : "已核对文本替换的位置。",
-      "尚未运行项目功能测试。", `本机目录：${job}`].filter(Boolean).join("\n");
+      "尚未运行项目功能测试。", `本机目录：${published ?? job}`].filter(Boolean).join("\n");
+    if (published) {
+      await writeFile(join(job, ".workbench-development-result"), reply, { flag: "wx", mode: 0o600 });
+      signal.throwIfAborted();
+      await rename(job, published);
+    }
+    onActivity?.("tool", "已写入独立的本机源码副本", `改动文件：${[...changed].join("、")}`);
+    return reply;
   } catch (error) { await rm(job, { recursive: true, force: true }); throw error; }
 }
 
-export async function runAssistantTask({ mode, text }, { signal, dataDirectory = join(repository, ".workbench"), generate, onActivity } = {}) {
+export async function runAssistantTask({ mode, text }, { signal, dataDirectory = join(repository, ".workbench"), generate, onActivity,
+  checkpointPath, timeoutMs, onProgress } = {}) {
   if (typeof text !== "string" || !text.trim()) return "请把要处理的具体任务或开发计划发给我。";
   if (text.length > 12_000) return "这条任务超过 12000 个字符，请分成几个独立任务。";
   signal?.throwIfAborted();
   if (mode === "development") {
+    if (checkpointPath) {
+      const checkpoint = openDevelopmentCheckpoint(checkpointPath);
+      try { return await develop(text, { dataDirectory, signal, generate: generate ?? runCodex,
+        onActivity, onProgress, checkpoint, checkpointPath, timeoutMs }); }
+      finally { checkpoint.close(); }
+    }
     const timeout = AbortSignal.timeout(9 * 60_000);
     return develop(text, { dataDirectory, signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-      generate: generate ?? runCodex, onActivity });
+      generate: generate ?? runCodex, onActivity, timeoutMs: 8 * 60_000 });
   }
   if (mode !== "general") throw new Error("助手任务类型无效。");
   onActivity?.("agent", "调用文字助手（Codex）");
