@@ -742,7 +742,7 @@ function isTaskPending(task) {
 }
 
 function taskTitle(task) {
-  return task.source?.title || task.label || (task.source?.platform === "upload" ? "上传的视频" : "视频投递");
+  return task.note_title || task.source?.title || task.label || (task.source?.platform === "upload" ? "上传的视频" : "视频投递");
 }
 
 function renderTask(task, scope, upgradeId) {

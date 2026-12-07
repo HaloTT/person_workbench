@@ -320,6 +320,12 @@ export function openStore(path) {
     });
   }
 
+  const updateNoteTitle = db.prepare(`UPDATE submissions SET note = json_set(note, '$.title', ?)
+    WHERE id = (SELECT COALESCE(merged_into, id) FROM submissions WHERE id = ?)
+      AND status = 'complete' AND note IS NOT NULL`);
+
+  function renameNote(id, title) { return Boolean(updateNoteTitle.run(title, id).changes); }
+
   return {
     uploadMedia: createUploadMediaStore(db, transaction),
     discovery: openVideoDiscoveryStore(db),
@@ -328,7 +334,7 @@ export function openStore(path) {
     findByShareUrl, findById, findBySource, listRecent, findPendingUploadSummary,
     listArchivedSources, recordResolutionFailure, registerSource, deleteTask, restoreArchivedTask,
     claimTranscription, renewTranscription, markTranscriptReady, markTranscriptionFailed,
-    claimSummary, renewSummary, markSummaryFailed, saveNote,
+    claimSummary, renewSummary, markSummaryFailed, saveNote, renameNote,
     close: () => db.close()
   };
 }

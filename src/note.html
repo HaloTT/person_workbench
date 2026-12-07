@@ -25,7 +25,7 @@
     .spread { display:grid; grid-template-columns:minmax(18rem,22rem) minmax(0,1fr); column-gap:clamp(2rem,5vw,5rem); row-gap:.9rem; grid-template-areas:"player intro" "player notes"; align-content:start; align-items:start; margin-top:var(--spread-gap); }
     .intro { grid-area:intro; }
     .meta { color:var(--muted); font-size:.91rem; font-weight:600; margin:0 0 .65rem; }
-    h1 { font-family:"Source Sans 3","PingFang SC","Microsoft YaHei",sans-serif; font-size:clamp(1.8rem,3.3vw,2.75rem); line-height:1.22; letter-spacing:-.035em; margin:0; }
+    h1 { font-family:"Source Sans 3","PingFang SC","Microsoft YaHei",sans-serif; font-size:clamp(1.8rem,3.3vw,2.75rem); line-height:1.22; letter-spacing:-.035em; margin:0; overflow-wrap:anywhere; }
     .lede { font-size:1.035rem; line-height:1.85; margin:0 0 1.5rem; }
     .player { grid-area:player; min-width:0; background:#fff; border:1px solid var(--line); border-radius:1rem; overflow:hidden; }
     .player.is-playable { position:sticky; top:var(--player-top); z-index:1; }
@@ -122,6 +122,7 @@
     <section class="intro" aria-labelledby="title">
       <p class="meta">{{META}}</p>
       <h1 id="title">{{TITLE}}</h1>
+      <!-- READING_TITLE_EDITOR -->
     </section>
     {{#PLAYBACK}}
     <section class="player{{PLAYER_CLASS}}" id="player" aria-label="视频播放器">

@@ -12,6 +12,7 @@ import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { renderReadingLibrary } from "./reading-library.mjs";
 import { renderReadingFeedbackPanel } from "./reading-feedback-panel.mjs";
+import { renderReadingTitleEditor } from "./reading-title-editor.mjs";
 import { pluginForms, pluginNavigation } from "./plugin-workspaces.mjs";
 import { readPluginReadingPage } from "./plugin-reading.mjs";
 import { pluginReadingRoute, shortReadingRoute } from "./reading-links.mjs";
@@ -36,6 +37,7 @@ const assets = new Map([
   ["/plugin-live.js", [new URL("./web/plugin-live.js", import.meta.url), "text/javascript"]],
   ["/wechat-compose.js", [new URL("./web/wechat-compose.js", import.meta.url), "text/javascript"]],
   ["/task-history.js", [new URL("./web/task-history.js", import.meta.url), "text/javascript"]],
+  ["/reading-title.js", [new URL("./web/reading-title.js", import.meta.url), "text/javascript"]],
   ["/upload-preparation.js", [new URL("./web/upload-preparation.js", import.meta.url), "text/javascript"]],
   ["/upload-compression-worker.js", [new URL("./web/upload-compression-worker.js", import.meta.url), "text/javascript"]],
   ["/app.js", [new URL("./web/app.js", import.meta.url), "text/javascript"]]
@@ -61,6 +63,7 @@ const uuid = "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}";
 const taskPath = new RegExp(`^/api/tasks/(${uuid})(?:/(retry|summarize))?$`, "i");
 const goalPath = new RegExp(`^/api/goals/(${uuid})(?:/(interview|evidence))?$`, "i");
 const feedbackPath = new RegExp(`^/api/reading-feedback/(${uuid})$`, "i");
+const noteTitlePath = new RegExp(`^/api/notes/(${uuid})/title$`, "i");
 const readingPath = new RegExp(`^/(notes|transcripts)/(${uuid})/$`, "i");
 const mediaPath = /^\/uploads\/([0-9a-f]{64})$/;
 const resultPath = new RegExp(`^/results/(${uuid})/(video)?$`);
@@ -137,13 +140,13 @@ async function jsonBody(req) {
 }
 
 function webTask(task) {
-  const { task_id, status, source, label, error, has_transcript, video_archive } = task;
+  const { task_id, status, source, label, error, has_transcript, video_archive, note_title } = task;
   return { task_id, status, source, label, error, video_archive,
-    ...(status === "complete" ? { reading_url: `/notes/${task_id}/` } : {}),
+    ...(status === "complete" ? { reading_url: `/notes/${task_id}/`, note_title } : {}),
     ...(has_transcript ? { transcript_url: `/transcripts/${task_id}/` } : {}) };
 }
 
-async function sendReadingPage(res, workbench, id, url, { feedback, refreshPlayback, signedUploadUrl }) {
+async function sendReadingPage(res, workbench, id, url, { feedback, canRename, refreshPlayback, signedUploadUrl }) {
   const download = url.searchParams.get("download") === "html";
   const html = await workbench.renderReadingPage(id, { online: !download, refreshPlayback, signedUploadUrl });
   if (!html) throw error(404, "阅读页尚未生成。");
@@ -154,8 +157,10 @@ async function sendReadingPage(res, workbench, id, url, { feedback, refreshPlayb
   const parameters = new URLSearchParams(url.searchParams);
   parameters.set("download", "html");
   const href = url.pathname + "?" + parameters.toString().replaceAll("&", "&amp;");
-  const page = html.replace("</header>", () => `<a href="${href}" download>下载 HTML</a></header>`);
-  return response(res, 200, "text/html", feedback ? renderReadingFeedbackPanel(page, id) : page);
+  let page = html.replace("</header>", () => `<a href="${href}" download>下载 HTML</a></header>`);
+  if (feedback) page = renderReadingFeedbackPanel(page, id);
+  if (canRename && workbench.renameVideoNote) page = renderReadingTitleEditor(page, id);
+  return response(res, 200, "text/html", page);
 }
 
 function byteRange(value, size) {
@@ -313,7 +318,8 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
           return await streamVideo(req, res, task.source.platform === "upload" && await workbench.getUpload(task.source.id));
         }
         const signedUploadUrl = `/results/${id}/video?${url.searchParams}`;
-        return await sendReadingPage(res, workbench, id, url, { feedback: canUseFeedback, refreshPlayback: true, signedUploadUrl });
+        return await sendReadingPage(res, workbench, id, url, { feedback: canUseFeedback, refreshPlayback: true, signedUploadUrl,
+          canRename: remoteWorkspace ? remoteWorkspace.hasSession(req) : !readingOnly && canOpenWorkspace(req) });
       }
       const pathname = url.pathname;
       const uploadControl = uploadControlPath.exec(pathname);
@@ -553,6 +559,16 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
           return json(res, state, state.preparing ? 202 : 200);
         }
       }
+      const noteTitleMatch = noteTitlePath.exec(pathname);
+      if (noteTitleMatch && req.method === "PATCH" && workbench.renameVideoNote) {
+        if (req.headers["content-type"]?.split(";", 1)[0] !== "application/json") {
+          throw error(415, "请在阅读页修改笔记标题。");
+        }
+        const { title } = (await jsonBody(req)) ?? {};
+        const renamed = workbench.renameVideoNote(noteTitleMatch[1].toLowerCase(), title);
+        if (!renamed) throw error(404, "找不到已生成的阅读笔记。");
+        return json(res, renamed);
+      }
       if (req.method === "POST" && pathname === "/api/upload") {
         return await acceptWebUpload(req, res, {
           name: url.searchParams.get("name"), workbench, dataDirectory, maxBytes, uploads, remote: Boolean(remoteWorkspace),
@@ -577,7 +593,7 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
         return json(res, webTask(await workbench.submitVideo(input?.share_text)), 202);
       }
       if (req.method === "GET" && pathname === "/api/tasks") {
-        return json(res, { tasks: (await workbench.listTasks()).map(webTask),
+        return json(res, { tasks: (await workbench.listTasks({ exportNote: false })).map(webTask),
           ...(workbench.videoDiscovery ? { discoveries: workbench.videoDiscovery.list() } : {}) });
       }
       const discoveryPath = /^\/api\/video-discoveries\/(\d{1,14})(?:\/(answer|retry|upgrade|choose))?$/u.exec(pathname);
@@ -625,7 +641,7 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
           return response(res, 200, "text/html", renderTimedTranscript(transcript, { hasUpload }));
         }
         return await sendReadingPage(res, workbench, id.toLowerCase(), url,
-          { feedback: workbench.readingFeedback, refreshPlayback: Boolean(remoteWorkspace) });
+          { feedback: workbench.readingFeedback, canRename: true, refreshPlayback: Boolean(remoteWorkspace) });
       }
       const media = mediaPath.exec(pathname);
       if (media && (head || req.method === "GET")) return await streamVideo(req, res, await workbench.getUpload(media[1]));

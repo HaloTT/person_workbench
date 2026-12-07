@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { access, mkdir, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
+import { access, mkdir, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
@@ -11,6 +11,7 @@ import { dayMs, defaultRetentionDays } from "./upload-media-store.mjs";
 const transcriptPageSize = 60;
 const uploadRetentionMs = defaultRetentionDays * dayMs;
 const uploadIdPattern = /^[a-f0-9]{64}$/u;
+export const maxNoteTitleLength = 200;
 
 function failure(stage, error) {
   const message = error instanceof Error ? error.message : String(error);
@@ -55,12 +56,17 @@ export function createWorkbench({ store, dataDirectory, extractShareUrl, resolve
   async function saveNoteJson(task) {
     const directory = noteDirectory(task);
     const notePath = join(directory, "note.json");
+    let existing;
     try {
-      await access(notePath);
+      existing = await readFile(notePath, "utf8");
     } catch (error) {
       if (error.code !== "ENOENT") throw error;
+    }
+    const latest = store.findById(task.id).note;
+    const noteJson = JSON.stringify(latest, null, 2) + "\n";
+    if (existing !== noteJson) {
       await mkdir(directory, { recursive: true });
-      await writeArtifact(notePath, JSON.stringify(task.note, null, 2) + "\n");
+      await writeArtifact(notePath, noteJson);
     }
     return notePath;
   }
@@ -91,11 +97,12 @@ export function createWorkbench({ store, dataDirectory, extractShareUrl, resolve
     return { ...result, reading_path: pagePath, reading_url: pathToFileURL(pagePath).href };
   }
 
-  async function taskView(task, transcriptOffset) {
+  async function taskView(task, transcriptOffset, { exportNote = true } = {}) {
     const result = { task_id: task.id, status: task.status, source: task.source, label: task.label,
       error: task.error, has_transcript: task.hasTranscript ?? Boolean(task.transcript?.length) };
     if (archive && task.source?.platform === "upload") result.video_archive = archive.view(task.source.id);
-    if (task.status === "complete") return { ...result, note_id: task.id, note_path: await saveNoteJson(task) };
+    if (task.status === "complete") return { ...result, note_id: task.id, note_title: task.note.title,
+      ...(exportNote ? { note_path: await saveNoteJson(task) } : {}) };
     if (task.status !== "ready" || transcriptOffset === undefined) return result;
     const transcript = task.transcript.slice(transcriptOffset, transcriptOffset + transcriptPageSize);
     const next = transcriptOffset + transcript.length;
@@ -224,6 +231,14 @@ export function createWorkbench({ store, dataDirectory, extractShareUrl, resolve
     return taskView(store.saveNote(taskId, note, token));
   }
 
+  function renameVideoNote(taskId, value) {
+    const title = typeof value === "string" ? value.trim() : "";
+    if (!title || title.length > maxNoteTitleLength || /[\r\n\u0000]/u.test(title)) {
+      throw new Error(`请输入 1 到 ${maxNoteTitleLength} 个字符的单行标题。`);
+    }
+    return store.renameNote(taskId, title) ? { title } : null;
+  }
+
   function readArchivedNote(taskId) {
     if (typeof taskId !== "string" || !taskId.trim()) throw new Error("读取视频笔记需要任务 ID。");
     const task = store.findById(taskId);
@@ -237,8 +252,8 @@ export function createWorkbench({ store, dataDirectory, extractShareUrl, resolve
     };
   }
 
-  async function listTasks() {
-    return Promise.all(store.listRecent().map((task) => taskView(task)));
+  async function listTasks({ exportNote = true } = {}) {
+    return Promise.all(store.listRecent().map((task) => taskView(task, undefined, { exportNote })));
   }
 
   function listReadingNotes(limit, offset) {
@@ -406,7 +421,7 @@ export function createWorkbench({ store, dataDirectory, extractShareUrl, resolve
   const videoDiscovery = enableDiscovery && summarize ? createVideoDiscovery({ store: store.discovery,
     submitVideo, getVideoTask, summarizeTask, resolveSource, search: discoverySearch }) : null;
 
-  return { submitVideo, submitUpload, getVideoTask, saveVideoNote, renderReadingPage, exportReadingPage,
+  return { submitVideo, submitUpload, getVideoTask, saveVideoNote, renameVideoNote, renderReadingPage, exportReadingPage,
     readArchivedNote, listTasks, listReadingNotes, retryTask, summarizeTask, deleteTask,
     getTranscript, getUpload, pruneExpiredUploads, videoStorage: store.uploadMedia.settings,
     saveVideoStorage: store.uploadMedia.saveSettings, listGoals: store.goals.list, saveGoal: store.goals.save,
