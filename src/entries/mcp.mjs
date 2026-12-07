@@ -1,5 +1,6 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
+import { transcriptCorrectionGuidance } from "../video-notes/transcript-editing.mjs";
 
 const taskId = z.string().uuid();
 const text = (limit) => z.string().trim().min(1).max(limit);
@@ -21,7 +22,11 @@ export function createMcpServer(workbench) {
     return workbench.exportReadingPage(await task);
   }
   const server = new McpServer({ name: "person-workbench", version: "0.1.0" }, {
-    instructions: "用户投递公开抖音分享文案时，先调用 submit_video。调用 get_video_task 查看进度，转录就绪后读完所有分页。根据原片时间稿写摘要、精炼稿和精华片段，并逐段清理全文，使用原始起止时间保存有内容的段落到 cleaned_transcript，再调用 save_video_note。阅读页路径来自工具结果。已完成的投递直接返回已有阅读页。"
+    instructions: [
+      "用户投递公开抖音分享文案时，先调用 submit_video。调用 get_video_task 查看进度，转录就绪后读完所有分页。",
+      transcriptCorrectionGuidance,
+      "使用原始起止时间保存有内容的逐字稿段落到 cleaned_transcript，再调用 save_video_note。阅读页路径来自工具结果。已完成的投递直接返回已有阅读页。"
+    ].join("\n")
   });
 
   server.registerTool("submit_video", {
