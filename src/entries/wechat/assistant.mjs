@@ -92,13 +92,16 @@ async function develop(text, { dataDirectory, signal, generate, onActivity, onPr
   let edits = checkpoint?.read("final");
   const draft = checkpoint?.read("draft");
   const delegates = checkpoint?.delegates();
-  const savedPaths = new Set([...(edits?.edits ?? []), ...(draft?.edits ?? [])].map(edit => edit.path));
-  if (savedPaths.size) {
+  const savedEdits = edits?.edits ?? draft?.edits ?? [];
+  if (savedEdits.length) {
     const current = await openDevelopmentSource({ signal });
     if (current.revision !== source.revision) {
-      for (const path of savedPaths) {
-        if (await source.read(path) !== await current.read(path)) {
-          throw new DevelopmentConflict("已保存草案涉及的源码版本发生变化，需要重新核对方案。");
+      for (const { path, before } of savedEdits) {
+        const present = current.paths.includes(path);
+        const contents = (await current.read(path))?.replace(/\r\n/g, "\n");
+        const anchor = before.replace(/\r\n/g, "\n");
+        if (anchor ? !contents?.includes(anchor) || contents.indexOf(anchor) !== contents.lastIndexOf(anchor) : present) {
+          throw new DevelopmentConflict(`源码「${path}」中的草案位置已变化，需要重新核对方案。`);
         }
       }
     }
@@ -190,10 +193,6 @@ async function develop(text, { dataDirectory, signal, generate, onActivity, onPr
     }
     if (!allowedPath(path)) throw new Error("草案含有范围外的文件。");
     const current = files.get(path);
-    if (checkpoint && !changed.has(path) &&
-        ((await source.read(path)) ?? undefined)?.replace(/\r\n/g, "\n") !== current?.replace(/\r\n/g, "\n")) {
-      throw new DevelopmentConflict(`源码「${path}」与固定版本不同，需要重新核对方案。`);
-    }
     if (current === undefined && !/(?:新建|创建|新增|增加|添加|独立|示例|new file|create|add a file)/iu.test(text) && !text.replaceAll("\\", "/").includes(path)) {
       onActivity?.("decision", "需要明确是否要新建文件");
       return "请说明是要新建一个文件，还是修改已有功能。修改已有文件时请附上一段原样代码或界面文字。";
@@ -202,6 +201,7 @@ async function develop(text, { dataDirectory, signal, generate, onActivity, onPr
     const anchor = before.replace(/\r?\n/g, newline);
     const replacement = after.replace(/\r?\n/g, newline);
     if (current === undefined ? anchor !== "" : !anchor || !current.includes(anchor) || current.indexOf(anchor) !== current.lastIndexOf(anchor)) {
+      if (checkpoint) throw new DevelopmentConflict(`源码「${path}」中的草案位置已变化，需要重新核对方案。`);
       throw new Error(`草案与源码未能唯一匹配：${path}`);
     }
     // Normal Windows filesystems are case-insensitive. Do not create another spelling of an existing path.

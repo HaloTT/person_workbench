@@ -92,7 +92,8 @@ function conversationSnapshot(db, summary) {
     ${activity ? "LEFT JOIN conversation_activity a ON a.ticket=i.ticket AND a.type='incoming'" : ""}
     ${legacy ? "LEFT JOIN conversation_turns c ON c.ticket=i.ticket" : ""}
     LEFT JOIN outbox r ON r.id='received:' || i.ticket
-    LEFT JOIN outbox p ON p.id='reply:' || i.ticket
+    LEFT JOIN outbox p ON p.id=coalesce(
+      (SELECT id FROM outbox WHERE id='reply:continued:' || i.ticket), 'reply:' || i.ticket)
     ORDER BY i.ticket`).all(recentLimit);
   const byTicket = new Map(entries.map(entry => [entry.ticket, { receiptAt: null, replyAt: null, events: [] }]));
   if (activity && entries.length) {
@@ -103,7 +104,8 @@ function conversationSnapshot(db, summary) {
       const entry = byTicket.get(ticket);
       entry.events.push(event);
       if (event.type !== "delivery" || !Number.isSafeInteger(event.time) || event.time <= 0) continue;
-      if (notify === 1) entry.replyAt ??= event.time;
+      if (event.label === "微信已确认发送续办结果") entry.replyAt = event.time;
+      else if (notify === 1) entry.replyAt ??= event.time;
       else if (receiptDeliveryLabels.includes(event.label)) entry.receiptAt ??= event.time;
     }
   }

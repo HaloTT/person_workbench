@@ -458,7 +458,14 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
         answer = outcome.answer;
       } else answer = await execute();
       if (typeof answer === "string" && answer.trim()) {
-        finish(row, `助手任务 #${row.ticket}\n${answer.trim().slice(0, 3000)}`);
+        const body = `助手任务 #${row.ticket}\n${answer.trim().slice(0, 3000)}`;
+        const previous = development.has(row.ticket) && db.prepare("SELECT 1 FROM outbox WHERE id=?").get(`reply:${row.ticket}`);
+        if (previous) {
+          transaction(() => {
+            complete(row.ticket, body);
+            queue(`reply:continued:${row.ticket}`, body);
+          });
+        } else finish(row, body);
       } else finishAgentReply(row,answer);
     } catch (error) {
       if (signal?.aborted) throw error;
@@ -827,7 +834,8 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
     }
     const manual = row.id.startsWith("manual:");
     const ticket = manual ? NaN : Number(/(?:^|:)(\d+)$/u.exec(row.id)?.[1]);
-    const finalReply = row.id === `reply:${ticket}` || row.id.startsWith("plugin-reply:");
+    const continuedReply = row.id.startsWith("reply:continued:");
+    const finalReply = row.id === `reply:${ticket}` || continuedReply || row.id.startsWith("plugin-reply:");
     const developmentPaused = row.id.startsWith("development-paused:");
     const loginCode = row.id.startsWith("workspace-code:");
     // Keep the original result delivery key so a retry after an upgrade also deduplicates.
@@ -875,6 +883,7 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
           .run(Number(loginCode), row.id);
         const label = loginCode ? "微信已确认发送工作台登录码" :
           developmentPaused ? "微信已确认发送开发暂停通知" :
+          continuedReply ? "微信已确认发送续办结果" :
           linkedResult || row.id.startsWith("browser:") ? "微信已确认发送阅读链接" :
           row.note_id ? "微信已确认发送笔记附件" : finalReply ? "微信已确认发送回复" : receiptDeliveryLabel;
         record(ticket, "delivery", label, detail, { notify: finalReply });
