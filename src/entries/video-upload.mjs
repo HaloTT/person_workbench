@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { createReadStream } from "node:fs";
 import { link, lstat, mkdir, open, unlink } from "node:fs/promises";
 import { extname, join, resolve, win32 } from "node:path";
 
@@ -13,7 +14,9 @@ function inputError(statusCode, message) {
   return Object.assign(new Error(message), { statusCode });
 }
 
-function videoName(name) {
+export const maxVideoUploadBytes = 4 * 1024 ** 3;
+
+export function videoName(name) {
   if (typeof name !== "string" || !name.trim() || name.length > 4096) {
     throw inputError(400, "请提供视频文件名。");
   }
@@ -24,6 +27,11 @@ function videoName(name) {
   if (!mediaType) throw inputError(415, "请选择 MOV、MP4、WebM 等支持的视频文件。");
   const stem = filename.slice(0, -extension.length).trim();
   return { title: Array.from(stem).slice(0, 160).join("") || "上传的视频", mediaType };
+}
+
+export function validateVideoHeader(header, mediaType) {
+  if (header.length < 16) throw inputError(400, "视频文件为空或不完整。");
+  if (!matchesContainer(header, mediaType)) throw inputError(415, "文件内容与视频格式不符。");
 }
 
 function matchesContainer(header, mediaType) {
@@ -43,7 +51,34 @@ function matchesContainer(header, mediaType) {
   }
 }
 
-export async function receiveVideo(request, { name, directory, maxBytes = 4 * 1024 ** 3, onProgress }) {
+async function publishVideo(partial, root, info, size, id) {
+  const localPath = join(root, id);
+  try {
+    // A hard link publishes a complete file without replacing a concurrent upload.
+    await link(partial, localPath);
+  } catch (error) {
+    if (error.code !== "EEXIST") throw error;
+    const existing = await lstat(localPath);
+    if (!existing.isFile() || existing.size !== size) throw new Error("已存原片与上传内容不一致。");
+  }
+  return { platform: "upload", id, title: info.title, media_type: info.mediaType, size_bytes: size, localPath };
+}
+
+export async function finalizeVideoUpload(partial, directory, name, size) {
+  const info = videoName(name);
+  const hash = createHash("sha256");
+  let bytes = 0;
+  for await (const chunk of createReadStream(partial, { highWaterMark: 512 * 1024 })) {
+    if (!bytes) validateVideoHeader(chunk, info.mediaType);
+    bytes += chunk.length;
+    if (bytes > size) throw new Error("视频暂存大小异常。");
+    hash.update(chunk);
+  }
+  if (bytes !== size) throw new Error("视频暂存不完整。");
+  return publishVideo(partial, directory, info, size, hash.digest("hex"));
+}
+
+export async function receiveVideo(request, { name, directory, maxBytes = maxVideoUploadBytes, onProgress }) {
   if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0) throw new RangeError("上传大小上限无效。");
   const { title, mediaType } = videoName(name);
   const headers = request.headers;
@@ -71,9 +106,7 @@ export async function receiveVideo(request, { name, directory, maxBytes = 4 * 10
       if (size + chunk.length > maxBytes) throw lengthError();
       if (size < header.length) {
         header.set(chunk.subarray(0, header.length - size), size);
-        if (size + chunk.length >= header.length && !matchesContainer(header, mediaType)) {
-          throw inputError(415, "文件内容与视频格式不符。");
-        }
+        if (size + chunk.length >= header.length) validateVideoHeader(header, mediaType);
       }
       size += chunk.length;
       onProgress?.(size);
@@ -91,17 +124,7 @@ export async function receiveVideo(request, { name, directory, maxBytes = 4 * 10
       throw inputError(400, "视频上传不完整，请重新选择文件。");
     }
     if (size < header.length) throw inputError(400, "视频文件为空或不完整。");
-    const id = hash.digest("hex");
-    const localPath = join(root, id);
-    try {
-      // A hard link publishes a complete file in one operation, without replacing a concurrent upload.
-      await link(partial, localPath);
-    } catch (error) {
-      if (error.code !== "EEXIST") throw error;
-      const existing = await lstat(localPath);
-      if (!existing.isFile() || existing.size !== size) throw new Error("已存原片与上传内容不一致。");
-    }
-    return { platform: "upload", id, title, media_type: mediaType, size_bytes: size, localPath };
+    return await publishVideo(partial, root, { title, mediaType }, size, hash.digest("hex"));
   } catch (error) {
     if (request.aborted || ["ECONNRESET", "ERR_STREAM_PREMATURE_CLOSE", "ABORT_ERR"].includes(error.code)) {
       throw inputError(400, "视频上传中断，请重新选择文件。");

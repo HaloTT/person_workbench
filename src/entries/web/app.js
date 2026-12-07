@@ -1,8 +1,9 @@
-import { $, message, requestError, api, element, activityTimestamp, openWorkspaceRoute, setupWechatPanel } from "./navigation.js";
+import { $, message, api, element, activityTimestamp, openWorkspaceRoute, setupWechatPanel } from "./navigation.js";
 import { setupWorkspaceShortcuts } from "./workspace-shortcuts.js";
 import { buildTaskHistory } from "./task-history.js";
 import { setupUploadPreparation } from "./upload-preparation.js";
 import { formatRemaining, trackProgressTime } from "./progress-time.js";
+import { createResumableUploader } from "./resumable-upload.js";
 
 const statuses = {
   queued: "等待处理", transcribing: "正在转写", ready: "时间稿就绪",
@@ -15,7 +16,12 @@ const homeDay = new Intl.DateTimeFormat("zh-CN", { timeZone: shanghai, year: "nu
 const homeDate = new Intl.DateTimeFormat("zh-CN", { timeZone: shanghai, month: "long", day: "numeric", weekday: "long" });
 const homeTime = new Intl.DateTimeFormat("zh-CN", { timeZone: shanghai, hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 let uploading = false;
+let checkingResume = false;
+let uploadController;
 let recentUploadRate;
+let resumeSelection;
+const recoverBySelection = new Set();
+const resumable = createResumableUploader();
 let postingLink = false;
 let tasks = [];
 let lastList = "";
@@ -37,8 +43,11 @@ let interviewBusy = false;
 const interviewDrafts = new Map();
 
 function controls() {
-  $("choose-file").disabled = uploading;
-  $("file-input").disabled = uploading;
+  $("choose-file").disabled = uploading || checkingResume;
+  $("file-input").disabled = uploading || checkingResume;
+  $("upload-resume-start").disabled = uploading || checkingResume;
+  $("transfer-pause").hidden = !uploading;
+  $("transfer-pause").disabled = Boolean(uploadController?.signal.aborted);
   $("submit-link").disabled = postingLink;
   const goalEditorOpen = !$("goal-form").hidden || Boolean(interviewGoal);
   $("new-goal").disabled = !goalsLoaded || savingGoal || goalEditorOpen;
@@ -58,55 +67,57 @@ function size(bytes) {
   return `${bytes.toFixed(unit === 0 || bytes >= 100 ? 0 : 1)} ${units[unit]}`;
 }
 
-function upload(file) {
-  return new Promise((resolve, reject) => {
-    const xhr = new XMLHttpRequest();
-    xhr.open("POST", "/api/upload?" + new URLSearchParams({ name: file.name }));
-    xhr.setRequestHeader("Content-Type", "application/octet-stream");
-    xhr.responseType = "json";
-    const speed = $("transfer-speed");
-    const remainingTime = $("transfer-remaining");
-    const tracker = trackProgressTime(file.size, ({ remaining, rate, stalled, sampledNow, complete }) => {
+function updateResume() {
+  const entry = resumable.recent();
+  $("upload-resume").hidden = !entry || uploading;
+  if (entry) {
+    $("upload-resume-details").textContent = `${entry.name} · 已确认 ${size(entry.offset)} / ${size(entry.size)}`;
+  }
+}
+
+function uploadProgress(total) {
+  const speed = $("transfer-speed");
+  const remainingTime = $("transfer-remaining");
+  let offset = 0;
+  let tracker;
+
+  function onProgress(bytes) {
+    const percent = Math.min(100, Math.floor(bytes / total * 100));
+    $("transfer-bar").value = percent;
+    $("transfer-percent").textContent = percent + "%";
+    $("transfer-bytes").textContent = size(bytes) + " / " + size(total);
+    tracker?.update(bytes - offset);
+  }
+
+  function onStatus(text) {
+    tracker?.stop();
+    tracker = undefined;
+    speed.textContent = text;
+    remainingTime.textContent = "";
+    remainingTime.hidden = true;
+  }
+
+  function onOffset(bytes) {
+    onStatus(bytes ? "正在续传…" : "正在上传…");
+    offset = bytes;
+    onProgress(bytes);
+    if (bytes === total) return;
+    tracker = trackProgressTime(total - offset, ({ remaining, rate, stalled, sampledNow, complete }) => {
       if (complete) return;
       if (sampledNow && rate) recentUploadRate = { rate, measuredAt: performance.now() };
       speed.textContent = stalled ? "正在等待上传进度…" : rate ? size(rate) + "/s" : "正在计算速度…";
       remainingTime.textContent = remaining ? `预计还需 ${formatRemaining(remaining)}` : "";
       remainingTime.hidden = !remaining;
     });
-    function showProgress(bytes) {
-      const percent = Math.min(100, Math.floor(bytes / file.size * 100));
-      $("transfer-bar").value = percent;
-      $("transfer-percent").textContent = percent + "%";
-      $("transfer-bytes").textContent = size(bytes) + " / " + size(file.size);
-      tracker.update(bytes);
-    }
-    function stopTracking() {
-      tracker.stop();
-      remainingTime.textContent = "";
-      remainingTime.hidden = true;
-    }
-    showProgress(0);
-    speed.textContent = "正在连接…";
-    xhr.upload.addEventListener("progress", (event) => showProgress(event.loaded));
-    xhr.upload.addEventListener("load", () => {
-      showProgress(file.size);
-      stopTracking();
-      speed.textContent = "等待电脑确认…";
-    });
-    xhr.addEventListener("loadend", stopTracking);
-    xhr.addEventListener("load", () => {
-      if (xhr.status === 202 && typeof xhr.response?.task_id === "string") resolve(xhr.response);
-      else if (xhr.status >= 200 && xhr.status < 300) reject(requestError(502, { message: "没有收到工作台的任务确认。" }));
-      else reject(requestError(xhr.status, xhr.response));
-    });
-    xhr.addEventListener("error", () => reject(requestError(0, { message: "上传连接中断。" })));
-    xhr.addEventListener("abort", () => reject(new Error("上传已中断。")));
-    try { xhr.send(file); } catch (error) { stopTracking(); reject(error); }
-  });
+  }
+
+  onProgress(0);
+  onStatus("正在连接…");
+  return { onProgress, onStatus, onOffset };
 }
 
 function choose(files) {
-  if (uploading || !files?.length) return;
+  if (uploading || checkingResume || !files?.length) return;
   if (files.length !== 1) {
     message($("upload-message"), "请一次选择一个视频。", true);
     return;
@@ -119,35 +130,35 @@ function choose(files) {
   void preparation.select(file);
 }
 
-async function submitVideoFile(file) {
+async function submitVideoFile(file, options) {
+  if (uploading || checkingResume) return false;
   uploading = true;
+  uploadController = new AbortController();
   controls();
+  updateResume();
   $("transfer").hidden = false;
   $("transfer-title").textContent = file.name;
+  const progress = uploadProgress(file.size);
   message($("upload-message"), "");
   try {
-    await upload(file);
+    await resumable.upload(file, { ...options, ...progress, signal: uploadController.signal });
     rememberActivity("已接收本地视频", file.name);
-    $("transfer-bar").value = 100;
-    $("transfer-percent").textContent = "100%";
-    $("transfer-bytes").textContent = size(file.size) + " / " + size(file.size);
-    $("transfer-speed").textContent = "已上传";
+    progress.onProgress(file.size);
+    progress.onStatus("已上传");
     message($("upload-message"), "视频已接收，将自动转录并生成阅读笔记。可在最近任务中查看进度。");
     await refreshTasks();
     return true;
   } catch (error) {
-    if ([0, 502, 504].includes(error.status)) {
-      $("transfer-speed").textContent = "等待核对任务";
-      message($("upload-message"), error.message + " 请在最近任务里确认是否已收到这段录像，再决定是否重试。", true);
-      await refreshTasks();
-    } else {
-      $("transfer-speed").textContent = "上传未完成";
-      message($("upload-message"), error.message, true);
-    }
+    const paused = error.status === 499;
+    progress.onStatus(paused ? "已暂停" : "上传未完成");
+    const retry = [0, 401, 408, 409, 429, 499].includes(error.status) || error.status >= 500;
+    message($("upload-message"), error.message + (retry ? " 已确认的进度会保留，可点击「继续上传」。" : ""), !paused);
     return false;
   } finally {
     uploading = false;
+    uploadController = undefined;
     controls();
+    updateResume();
   }
 }
 
@@ -155,7 +166,57 @@ function latestUploadRate() {
   if (recentUploadRate && performance.now() - recentUploadRate.measuredAt < 5 * 60_000) return recentUploadRate.rate;
 }
 
-const preparation = setupUploadPreparation({ upload: submitVideoFile, size, latestUploadRate });
+const preparation = setupUploadPreparation({
+  upload: submitVideoFile, size, latestUploadRate, keepsTemporary: resumable.keepsTemporary,
+});
+
+async function resumeSavedUpload(entry) {
+  checkingResume = true;
+  controls();
+  message($("upload-message"), "正在查找上次的上传进度…");
+  let file;
+  try {
+    if (await resumable.recover(entry)) {
+      $("transfer").hidden = true;
+      message($("upload-message"), "视频已接收，可在最近任务中查看。");
+      await refreshTasks();
+    } else {
+      file = await resumable.fileFor(entry);
+      if (!file) {
+        recoverBySelection.add(entry.id);
+        message($("upload-message"), "请再次点击「继续上传」并选择原来上传的同一份视频。", true);
+      }
+    }
+  } catch (error) {
+    message($("upload-message"), error.message + " 请稍后继续上传。", true);
+  } finally {
+    checkingResume = false;
+    controls();
+    updateResume();
+  }
+  if (file) await submitVideoFile(file, { entry });
+}
+
+$("upload-resume-start").addEventListener("click", () => {
+  const entry = resumable.recent();
+  if (!entry || uploading || checkingResume || preparation.isBusy()) return;
+  if (recoverBySelection.has(entry.id) || (!resumable.canRead(entry) && entry.offset < entry.size)) {
+    resumeSelection = entry;
+    $("upload-resume-file").click();
+  } else void resumeSavedUpload(entry);
+});
+
+$("transfer-pause").addEventListener("click", () => {
+  uploadController?.abort();
+  controls();
+});
+
+$("upload-resume-file").addEventListener("change", event => {
+  const file = event.target.files[0];
+  event.target.value = "";
+  if (file && resumeSelection && !preparation.isBusy()) void submitVideoFile(file, { entry: resumeSelection });
+});
+updateResume();
 
 async function editVideoStorage(method, retentionDays) {
   const days = $("video-retention-days");

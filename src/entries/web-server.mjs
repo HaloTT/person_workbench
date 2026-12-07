@@ -18,6 +18,7 @@ import { readPluginReadingPage } from "./plugin-reading.mjs";
 import { pluginReadingRoute, shortReadingRoute } from "./reading-links.mjs";
 import { renderTimedTranscript } from "./timed-transcript.mjs";
 import { receiveVideo } from "./video-upload.mjs";
+import { createResumableVideoUploads, uploadChunkBytes } from "./resumable-video-upload.mjs";
 import { createWechatConversationViewer } from "./wechat/activity.mjs";
 import { loadWechatCapabilities, saveWechatCapabilities } from "./wechat/capabilities.mjs";
 import { maxMediaBytes, validWechatFilename } from "./wechat/ilink.mjs";
@@ -41,6 +42,7 @@ const assets = new Map([
   ["/upload-preparation.js", [new URL("./web/upload-preparation.js", import.meta.url), "text/javascript"]],
   ["/upload-compression-worker.js", [new URL("./web/upload-compression-worker.js", import.meta.url), "text/javascript"]],
   ["/progress-time.js", [new URL("./web/progress-time.js", import.meta.url), "text/javascript"]],
+  ["/resumable-upload.js", [new URL("./web/resumable-upload.js", import.meta.url), "text/javascript"]],
   ["/app.js", [new URL("./web/app.js", import.meta.url), "text/javascript"]]
 ]);
 const mediaLibraries = new Map([
@@ -75,6 +77,7 @@ const signInPage = new URL("./web/sign-in.html", import.meta.url);
 const signInScript = new URL("./web/sign-in.js", import.meta.url);
 const feedbackScript = new URL("./web/reading-feedback.js", import.meta.url);
 const uploadControlPath = /^\/internal\/runtime\/uploads\/(drain|resume)$/u;
+const uploadSessionPath = /^\/api\/upload-sessions\/([a-f0-9]{32})(\/complete)?$/u;
 
 function response(res, code, type, body) {
   res.writeHead(code, { "Content-Type": type + "; charset=utf-8" });
@@ -193,7 +196,7 @@ async function streamVideo(req, res, upload) {
   await pipeline(createReadStream(upload.path, { highWaterMark: 512 * 1024, ...range }), res);
 }
 
-async function acceptWebUpload(req, res, { name, workbench, dataDirectory, maxBytes, uploads, remote }) {
+async function withUpload(res, uploads, action) {
   if (uploads.draining) {
     res.setHeader("Retry-After", "5");
     throw error(503, "工作台正在更新，请稍等后重新上传。");
@@ -208,7 +211,15 @@ async function acceptWebUpload(req, res, { name, workbench, dataDirectory, maxBy
   }
   res.once("finish", releaseUpload);
   res.once("close", releaseUpload);
+  try {
+    return await action();
+  } finally {
+    handling = false;
+    releaseUpload();
+  }
+}
 
+async function acceptWebUpload(req, res, { name, workbench, dataDirectory, maxBytes, remote }) {
   const started = Date.now();
   let receivedBytes = 0;
   let phase = "receiving";
@@ -231,8 +242,6 @@ async function acceptWebUpload(req, res, { name, workbench, dataDirectory, maxBy
     if (phase === "accepted") {
       console.info("[upload]", JSON.stringify({ remote, phase, receivedBytes, elapsedMs: Date.now() - started }));
     }
-    handling = false;
-    releaseUpload();
   }
 }
 
@@ -276,6 +285,9 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
   const canOpenWorkspace = workspaceAccess(lanInterfaces);
   const forms = pluginForms();
   let uploadingWechatAttachment = false;
+  const resumable = dataDirectory && (uploads.resumable ??= createResumableVideoUploads({
+    directory: join(dataDirectory, "uploads"), maxBytes, submit: async source => webTask(await workbench.submitUpload(source)),
+  }));
   const server = createServer({ requestTimeout: 0 }, async (req, res) => {
     res.setHeader("Referrer-Policy", "no-referrer");
     res.setHeader("X-Content-Type-Options", "nosniff");
@@ -571,9 +583,31 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
         return json(res, renamed);
       }
       if (req.method === "POST" && pathname === "/api/upload") {
-        return await acceptWebUpload(req, res, {
-          name: url.searchParams.get("name"), workbench, dataDirectory, maxBytes, uploads, remote: Boolean(remoteWorkspace),
-        });
+        return await withUpload(res, uploads, () => acceptWebUpload(req, res, {
+          name: url.searchParams.get("name"), workbench, dataDirectory, maxBytes, remote: Boolean(remoteWorkspace),
+        }));
+      }
+      if (resumable && req.method === "POST" && pathname === "/api/upload-sessions") {
+        if (req.headers["content-type"]?.split(";", 1)[0] !== "application/json") {
+          throw error(415, "请从工作台发起续传。");
+        }
+        return await withUpload(res, uploads, async () => json(res, await resumable.create(await jsonBody(req))));
+      }
+      const uploadSession = resumable && uploadSessionPath.exec(pathname);
+      if (uploadSession) {
+        const [, id, complete] = uploadSession;
+        if (req.method === "GET" && !complete) return json(res, await resumable.status(id));
+        if (req.method === "POST") {
+          if (complete) return await withUpload(res, uploads, async () => json(res, await resumable.finish(id)));
+          if (req.headers["content-type"] !== "application/octet-stream" ||
+              (req.headers["content-encoding"] ?? "identity").toLowerCase() !== "identity") {
+            throw error(415, "请上传原始视频数据。");
+          }
+          const offset = url.searchParams.get("offset");
+          if (!/^\d{1,10}$/u.test(offset ?? "")) throw error(400, "续传位置无效。");
+          return await withUpload(res, uploads, async () =>
+            json(res, await resumable.append(id, Number(offset), await boundedBody(req, uploadChunkBytes))));
+        }
       }
       if (req.method === "POST" && pathname === "/api/submissions") {
         const input = await jsonBody(req);

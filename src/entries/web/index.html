@@ -61,6 +61,13 @@
     <div class="entry-grid" id="submission-forms" hidden>
       <section class="upload-card" id="submission-upload" aria-labelledby="upload-title" hidden>
         <div class="card-heading"><span class="section-mark" aria-hidden="true"></span><h2 id="upload-title">上传视频</h2></div>
+        <div id="upload-resume" class="upload-preparation" hidden>
+          <p id="upload-resume-details" class="drop-hint"></p>
+          <div class="upload-choice">
+            <button id="upload-resume-start" class="btn secondary" type="button">继续上传</button>
+          </div>
+          <input id="upload-resume-file" type="file" accept="video/*,.mp4,.mov,.m4v,.webm,.mkv,.avi,.mpeg,.mpg,.3gp,.wmv" hidden>
+        </div>
         <div id="drop-zone" class="drop-zone">
           <div class="media-icon" aria-hidden="true"><span></span></div>
           <p class="drop-label">选择<span class="drop-desktop">或拖入</span>一个视频</p>
@@ -141,6 +148,9 @@
           <progress id="transfer-bar" max="100" value="0" aria-label="视频上传进度"></progress>
           <div class="transfer-row transfer-detail"><span id="transfer-bytes"></span><span id="transfer-speed"></span></div>
           <span id="transfer-remaining" class="transfer-detail" hidden></span>
+          <div class="upload-choice">
+            <button id="transfer-pause" class="btn secondary" type="button" hidden>暂停上传</button>
+          </div>
         </div>
         <p id="upload-message" class="form-message" role="status" hidden></p>
       </section>

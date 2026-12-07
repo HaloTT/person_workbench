@@ -11,7 +11,7 @@ const codecOptions = [
   { value: "av1", label: "AV1", sample: "av01.0.08M.08" },
 ];
 
-export function setupUploadPreparation({ upload, size, latestUploadRate }) {
+export function setupUploadPreparation({ upload, size, latestUploadRate, keepsTemporary }) {
   const status = $("upload-message");
   const panel = get("preparation");
   const optionsPanel = get("compression-options");
@@ -51,7 +51,9 @@ export function setupUploadPreparation({ upload, size, latestUploadRate }) {
   }
 
   function releaseOutput() {
-    if (prepared?.temporary) worker?.postMessage({ operation: "release", temporary: prepared.temporary });
+    if (prepared?.temporary && !keepsTemporary(prepared.temporary)) {
+      worker?.postMessage({ operation: "release", temporary: prepared.temporary });
+    }
     prepared = undefined;
   }
 
@@ -254,7 +256,8 @@ export function setupUploadPreparation({ upload, size, latestUploadRate }) {
     transfer = true;
     sync();
     try {
-      if (await upload(file)) {
+      const output = prepared?.file === file ? { compressed: true, temporary: prepared.temporary } : undefined;
+      if (await upload(file, output)) {
         releaseOutput();
         clearPreview();
         selected = undefined;
@@ -327,5 +330,5 @@ export function setupUploadPreparation({ upload, size, latestUploadRate }) {
   }
   previewButton.addEventListener("click", () => void compress(true));
   compressButton.addEventListener("click", () => void compress(false));
-  return { select };
+  return { select, isBusy: () => Boolean(busy || transfer) };
 }

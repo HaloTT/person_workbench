@@ -50,7 +50,10 @@ if (publicPortValue) {
 }
 
 function pruneUploads() {
-  return workbench.pruneExpiredUploads().catch(error => console.warn("检查到期录播失败", error.code));
+  return Promise.all([
+    workbench.pruneExpiredUploads().catch(error => console.warn("检查到期录播失败", error.code)),
+    uploads.resumable.prune().catch(error => console.warn("清理过期续传失败", error.code)),
+  ]);
 }
 
 void pruneUploads();

@@ -120,7 +120,7 @@ async function storage() {
     for await (const handle of root.values()) {
       if (handle.kind !== "file" || !handle.name.startsWith(temporaryPrefix)) continue;
       const file = await handle.getFile().catch(() => null);
-      if (file && Date.now() - file.lastModified > 86_400_000) await root.removeEntry(handle.name).catch(() => {});
+      if (file && Date.now() - file.lastModified > 7 * 86_400_000) await root.removeEntry(handle.name).catch(() => {});
     }
     return root;
   } catch {

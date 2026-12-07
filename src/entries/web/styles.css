@@ -102,6 +102,7 @@ button:disabled { opacity: .55; cursor: default; }
 }
 .wb-retention-fields input { width: 6rem; }
 .upload-preparation { margin-block: .8rem; }
+#upload-resume-details { margin: 0; overflow-wrap: anywhere; }
 .upload-compression-options { min-width: 0; padding: .7rem; border: 1px solid var(--line); border-radius: .7rem; }
 .upload-compression-options legend { padding-inline: .3rem; }
 .upload-mono { display: flex; align-items: center; min-height: 44px; gap: .4rem; }
