@@ -132,6 +132,7 @@
             <input id="upload-preview-point" type="number" min="0" step="1" value="0">
             <div class="upload-choice">
               <button id="upload-preview-create" class="btn secondary" type="button">试压 10 秒</button>
+              <button id="upload-compress-only" class="btn secondary" type="button">仅压缩</button>
               <button id="upload-compress-submit" class="btn primary" type="button">压缩后上传</button>
               <button id="upload-compression-cancel" class="text-btn" type="button" hidden>取消压缩</button>
             </div>
@@ -142,6 +143,13 @@
               <label>试压结果<video id="upload-preview-compressed" controls playsinline preload="none"></video></label>
             </div>
           </fieldset>
+        </section>
+        <section id="upload-compressed-result" class="upload-preparation" aria-label="最近一次压缩成片" hidden>
+          <p id="upload-compressed-details" class="drop-hint"></p>
+          <div class="upload-choice">
+            <a id="upload-compressed-download" class="btn secondary" download>下载压缩视频</a>
+            <button id="upload-compressed-submit" class="btn secondary" type="button">上传压缩视频</button>
+          </div>
         </section>
         <div class="transfer" id="transfer" hidden>
           <div class="transfer-row"><strong id="transfer-title"></strong><span id="transfer-percent"></span></div>

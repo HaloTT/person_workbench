@@ -11,7 +11,7 @@ const codecOptions = [
   { value: "av1", label: "AV1", sample: "av01.0.08M.08" },
 ];
 
-export function setupUploadPreparation({ upload, size, latestUploadRate, keepsTemporary }) {
+export function setupUploadPreparation({ upload, size, latestUploadRate, canUpload, rememberCompressed, loadCompressed }) {
   const status = $("upload-message");
   const panel = get("preparation");
   const optionsPanel = get("compression-options");
@@ -31,6 +31,10 @@ export function setupUploadPreparation({ upload, size, latestUploadRate, keepsTe
   const point = get("preview-point");
   const previewButton = get("preview-create");
   const compressButton = get("compress-submit");
+  const compressOnly = get("compress-only");
+  const resultPanel = get("compressed-result");
+  const download = get("compressed-download");
+  const uploadResult = get("compressed-submit");
   const cancel = get("compression-cancel");
   const progress = get("compression-progress");
   const compressionTime = get("compression-time");
@@ -38,7 +42,7 @@ export function setupUploadPreparation({ upload, size, latestUploadRate, keepsTe
   const originalVideo = get("preview-original");
   const previewVideo = get("preview-compressed");
   const urls = [];
-  let selected, metadata, worker, prepared, busy, transfer, sequence = 0, incoming;
+  let selected, metadata, worker, prepared, latest, busy, transfer, sequence = 0, incoming;
   const notify = (content, error) => message(status, content, error);
 
   function clearPreview() {
@@ -50,11 +54,14 @@ export function setupUploadPreparation({ upload, size, latestUploadRate, keepsTe
     for (const url of urls.splice(0)) URL.revokeObjectURL(url);
   }
 
-  function releaseOutput() {
-    if (prepared?.temporary && !keepsTemporary(prepared.temporary)) {
-      worker?.postMessage({ operation: "release", temporary: prepared.temporary });
-    }
-    prepared = undefined;
+  function showResult(output) {
+    if (latest) URL.revokeObjectURL(download.href);
+    latest = output;
+    download.href = URL.createObjectURL(output.file);
+    download.download = output.file.name;
+    get("compressed-details").textContent = output.file.name + " · " + size(output.file.size);
+    resultPanel.hidden = false;
+    sync();
   }
 
   function resolution() {
@@ -86,7 +93,6 @@ export function setupUploadPreparation({ upload, size, latestUploadRate, keepsTe
       ? { mono, bitrate: requestedAudioRate || (mono ? 64_000 : metadata.audioEncodeRate) } : undefined;
     const audioRate = audioConfig?.bitrate ?? metadata.audioRate;
     const duration = metadata.duration / speed;
-    const hasAdvancedOptions = Boolean(limit || codec !== "avc" || quality !== "auto" || requestedAudioRate);
     let videoConfig, issue;
     if (fps || speed !== 1 || limit || codec !== "avc" || quality !== "auto") {
       const outputFps = fps || metadata.frameRate || 30;
@@ -108,7 +114,7 @@ export function setupUploadPreparation({ upload, size, latestUploadRate, keepsTe
     if (audioConfig && !(mono ? metadata.monoOK : metadata.audioOK)) issue = "当前音频设置不可用，请调整设置。";
     return {
       options: { fps, speed, videoConfig, audioConfig },
-      duration, issue, hasAdvancedOptions,
+      duration, issue,
       enabled: Boolean(videoConfig || audioConfig) && !issue,
       bytes: ((videoConfig?.bitrate ?? metadata.videoRate) + audioRate) * duration / 8,
     };
@@ -131,7 +137,8 @@ export function setupUploadPreparation({ upload, size, latestUploadRate, keepsTe
   }
 
   function sync() {
-    direct.disabled = !selected || Boolean(busy || transfer);
+    const readyToUpload = canUpload() && !busy && !transfer;
+    direct.disabled = !selected || !readyToUpload;
     showOptions.disabled = !selected || Boolean(transfer || busy);
     const editing = Boolean(metadata && !busy && !transfer);
     const videoOK = editing && resolution().codecs.includes(codecSelect.value);
@@ -148,8 +155,10 @@ export function setupUploadPreparation({ upload, size, latestUploadRate, keepsTe
     point.disabled = !editing;
     const enabled = editing && settings().enabled;
     previewButton.disabled = !enabled;
-    compressButton.disabled = !enabled && !prepared || Boolean(busy || transfer);
+    compressOnly.disabled = !enabled || Boolean(prepared);
+    compressButton.disabled = !readyToUpload || (!enabled && !prepared);
     compressButton.textContent = prepared ? "上传已压缩的视频" : "压缩后上传";
+    uploadResult.disabled = !latest || !readyToUpload;
     cancel.hidden = busy !== "convert";
   }
 
@@ -187,7 +196,7 @@ export function setupUploadPreparation({ upload, size, latestUploadRate, keepsTe
       notify("请先完成或取消当前的视频处理。", true);
       return;
     }
-    releaseOutput();
+    prepared = undefined;
     clearPreview();
     selected = file;
     metadata = undefined;
@@ -246,19 +255,22 @@ export function setupUploadPreparation({ upload, size, latestUploadRate, keepsTe
   for (const control of [fpsSelect, speedSelect, monoCheck, resolutionSelect, codecSelect, qualitySelect, audioRateSelect, targetSize]) {
     control.addEventListener(control === targetSize ? "input" : "change", () => {
       if (control === resolutionSelect) syncCodecOptions();
-      releaseOutput();
+      prepared = undefined;
       clearPreview();
       updateEstimate();
     });
   }
 
-  async function send(file) {
+  async function send(output) {
+    if (!canUpload() || busy || transfer) return;
+    const file = output?.file ?? selected;
+    if (!file) return;
     transfer = true;
     sync();
     try {
-      const output = prepared?.file === file ? { compressed: true, temporary: prepared.temporary } : undefined;
-      if (await upload(file, output)) {
-        releaseOutput();
+      const uploaded = await upload(file, output && { compressed: true, temporary: output.temporary });
+      if (uploaded && (!output || output === prepared)) {
+        prepared = undefined;
         clearPreview();
         selected = undefined;
         metadata = undefined;
@@ -267,11 +279,15 @@ export function setupUploadPreparation({ upload, size, latestUploadRate, keepsTe
     } finally { transfer = false; sync(); }
   }
 
-  direct.addEventListener("click", () => { if (selected) void send(selected); });
+  direct.addEventListener("click", () => void send());
+  uploadResult.addEventListener("click", () => void send(latest));
   cancel.addEventListener("click", () => worker?.postMessage({ operation: "cancel" }));
-  async function compress(preview) {
+  async function compress({ preview = false, autoUpload = false } = {}) {
     if (busy || transfer || !metadata) return;
-    if (!preview && prepared) return send(prepared.file);
+    if (!preview && prepared) {
+      if (autoUpload) await send(prepared);
+      return;
+    }
     const current = settings();
     if (!current.enabled) return;
     const start = Math.min(Number(point.max), Math.max(0, Number(point.value) || 0));
@@ -284,10 +300,10 @@ export function setupUploadPreparation({ upload, size, latestUploadRate, keepsTe
     sync();
     const tracker = trackProgressTime(1, ({ remaining, stalled, complete }) => {
       if (remaining) {
-        const rate = !preview && current.bytes < selected.size && latestUploadRate();
+        const rate = autoUpload && current.bytes < selected.size && latestUploadRate();
         compressionTime.textContent = `压缩预计还需 ${formatRemaining(remaining)}` + (rate
           ? ` · 压缩和上传合计约 ${formatRemaining(remaining + current.bytes / rate)}`
-          : preview ? "" : " · 开始上传后估算上传时间");
+          : autoUpload ? " · 开始上传后估算上传时间" : "");
       } else {
         compressionTime.textContent = complete ? "正在生成压缩文件…" :
           stalled ? "正在等待压缩进度…" : "正在估算剩余时间…";
@@ -308,15 +324,21 @@ export function setupUploadPreparation({ upload, size, latestUploadRate, keepsTe
         estimate.textContent = "成片约 " + durationText(current.duration) + "，按样片折算约 " + size(fromSample)
           + "。整片大小会随内容变化，原文件 " + size(selected.size) + "。";
         notify("");
-      } else if (result.file.size >= selected.size && current.options.speed === 1 && !current.hasAdvancedOptions) {
-        if (result.temporary) worker.postMessage({ operation: "release", temporary: result.temporary });
-        notify("试压后的整片大小为 " + size(result.file.size) + "。可以直接上传较小的原文件。");
       } else {
+        busy = "saving";
+        notify("正在保存压缩成片…");
         prepared = result;
+        showResult(result);
         estimate.textContent = "成片约 " + durationText(result.duration) + "，处理后 " + size(result.file.size)
           + "，原文件 " + size(selected.size) + "。";
-        if (result.file.size < selected.size) nextUpload = result.file;
-        else notify("处理后文件较大。可以上传处理后的视频，或选择直接上传原文件。");
+        try {
+          await rememberCompressed(result);
+          if (autoUpload && result.file.size < selected.size) nextUpload = result;
+          else if (autoUpload) notify("压缩成片没有变小。可以下载或上传成片，也可以直接上传原文件。");
+          else notify("压缩完成，可以下载压缩视频。");
+        } catch {
+          notify("压缩完成，浏览器暂时无法保存成片。请在刷新前下载压缩视频。", true);
+        }
       }
     } catch (error) { notify(error.message, true); }
     finally {
@@ -328,7 +350,9 @@ export function setupUploadPreparation({ upload, size, latestUploadRate, keepsTe
     }
     if (nextUpload) await send(nextUpload);
   }
-  previewButton.addEventListener("click", () => void compress(true));
-  compressButton.addEventListener("click", () => void compress(false));
-  return { select, isBusy: () => Boolean(busy || transfer) };
+  previewButton.addEventListener("click", () => void compress({ preview: true }));
+  compressOnly.addEventListener("click", () => void compress());
+  compressButton.addEventListener("click", () => void compress({ autoUpload: true }));
+  void loadCompressed().then(output => { if (output && !latest) showResult(output); });
+  return { select, sync, isBusy: () => Boolean(busy || transfer) };
 }

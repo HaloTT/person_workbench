@@ -6,7 +6,6 @@ import {
 let input, meta, active;
 let aacFallback;
 const temporaryPrefix = "workbench-upload-";
-const tempFiles = new Map();
 const fallbackLimit = 64 * 1024 ** 2;
 const audioSampleRate = 48_000;
 const videoCodecs = ["avc", "hevc", "av1"];
@@ -116,7 +115,7 @@ async function storage() {
   if (!navigator.storage?.getDirectory) return;
   try {
     const root = await navigator.storage.getDirectory();
-    // Clean up output from a prior browser session that was closed mid-conversion.
+    // Clear old outputs, including files left by interrupted compression.
     for await (const handle of root.values()) {
       if (handle.kind !== "file" || !handle.name.startsWith(temporaryPrefix)) continue;
       const file = await handle.getFile().catch(() => null);
@@ -215,10 +214,7 @@ async function convert(id, { fps, speed, videoConfig, audioConfig, start, previe
     if (!bytes) throw new Error("本机压缩未生成文件。");
     const file = new File([bytes], name, { type: "video/mp4" });
     if (!file.size) throw new Error("本机压缩未生成文件。");
-    if (target instanceof StreamTarget) {
-      tempFiles.set(filename, root);
-      keepFile = true;
-    }
+    keepFile = target instanceof StreamTarget;
     return { file, duration, sourceDuration, ...(!keepFile ? {} : { temporary: filename }) };
   } finally {
     if (access) access.close();
@@ -227,13 +223,7 @@ async function convert(id, { fps, speed, videoConfig, audioConfig, start, previe
 }
 
 self.onmessage = async ({ data }) => {
-  const { id, operation, options, file, playableCodecs, temporary } = data;
-  if (operation === "release") {
-    const root = tempFiles.get(temporary);
-    tempFiles.delete(temporary);
-    await root?.removeEntry(temporary).catch(() => {});
-    return;
-  }
+  const { id, operation, options, file, playableCodecs } = data;
   if (operation === "cancel") {
     if (active) {
       active.canceled = true;

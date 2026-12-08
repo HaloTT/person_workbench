@@ -43,6 +43,7 @@ let interviewBusy = false;
 const interviewDrafts = new Map();
 
 function controls() {
+  preparation.sync();
   $("choose-file").disabled = uploading || checkingResume;
   $("file-input").disabled = uploading || checkingResume;
   $("upload-resume-start").disabled = uploading || checkingResume;
@@ -167,7 +168,9 @@ function latestUploadRate() {
 }
 
 const preparation = setupUploadPreparation({
-  upload: submitVideoFile, size, latestUploadRate, keepsTemporary: resumable.keepsTemporary,
+  upload: submitVideoFile, size, latestUploadRate,
+  canUpload: () => !uploading && !checkingResume,
+  rememberCompressed: resumable.rememberCompressed, loadCompressed: resumable.loadCompressed,
 });
 
 async function resumeSavedUpload(entry) {

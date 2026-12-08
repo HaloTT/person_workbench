@@ -2,6 +2,7 @@ import { requestError } from "./navigation.js";
 
 const endpoint = "/api/upload-sessions";
 const recordPrefix = "workbench-video-upload:";
+const latestCompressedKey = "latest-compressed";
 const retentionMs = 7 * 24 * 60 * 60 * 1000;
 const temporaryName = /^workbench-upload-[a-f0-9-]+\.mp4$/u;
 const crcTable = Uint32Array.from({ length: 256 }, (_, byte) => {
@@ -38,11 +39,17 @@ async function compressedFileCache(operation, key, value) {
     return await new Promise((resolve, reject) => {
       const transaction = db.transaction("files", operation === "get" ? "readonly" : "readwrite");
       const store = transaction.objectStore("files");
-      const request = operation === "put" ? store.put(value, key) : store[operation](key);
+      const request = value === undefined ? store[operation](key) : store[operation](value, key);
       transaction.oncomplete = () => resolve(request.result);
       transaction.onabort = () => reject(transaction.error);
     });
   } finally { db.close(); }
+}
+
+async function temporaryFile(temporary, name) {
+  const directory = await navigator.storage.getDirectory();
+  const handle = await directory.getFileHandle(temporary);
+  return new File([await handle.getFile()], name, { type: "video/mp4" });
 }
 
 function paused() { return requestError(499, { message: "上传已暂停。" }); }
@@ -92,17 +99,18 @@ export function createResumableUploader() {
     catch { /* Keep the entry in memory when browser storage is unavailable. */ }
   }
 
-  function keepsTemporary(temporary) {
-    return [...records.values()].some(entry => entry.temporary === temporary);
-  }
-
   async function forget(entry) {
     records.delete(entry.id);
     liveFiles.delete(entry.id);
     try { localStorage.removeItem(recordPrefix + entry.id); } catch {}
     if (entry.cached) await compressedFileCache("delete", entry.id).catch(() => {});
     if (entry.temporary && temporaryName.test(entry.temporary)) {
-      try { await (await navigator.storage.getDirectory()).removeEntry(entry.temporary); } catch {}
+      try {
+        const latest = await compressedFileCache("get", latestCompressedKey);
+        if (latest?.temporary !== entry.temporary) {
+          await (await navigator.storage.getDirectory()).removeEntry(entry.temporary);
+        }
+      } catch { /* Leave cleanup to the compression worker when storage cannot be checked. */ }
     }
   }
 
@@ -118,15 +126,41 @@ export function createResumableUploader() {
     if (liveFiles.has(entry.id)) return liveFiles.get(entry.id);
     try {
       if (entry.temporary && temporaryName.test(entry.temporary)) {
-        const directory = await navigator.storage.getDirectory();
-        const handle = await directory.getFileHandle(entry.temporary);
-        return new File([await handle.getFile()], entry.name, { type: "video/mp4" });
+        return await temporaryFile(entry.temporary, entry.name);
       }
       if (entry.cached) {
         const cached = await compressedFileCache("get", entry.id);
         if (cached) return new File([cached], entry.name, { type: cached.type });
       }
     } catch { /* A cleared browser cache can be recovered by selecting the same file. */ }
+  }
+
+  async function rememberCompressed({ file, temporary }, { replace = true } = {}) {
+    const stored = temporary && temporaryName.test(temporary)
+      ? { temporary } : { blob: file.slice(0, file.size, file.type) };
+    await compressedFileCache(replace ? "put" : "add", latestCompressedKey, {
+      ...stored, name: file.name, size: file.size, savedAt: Date.now(),
+    });
+  }
+
+  async function loadCompressed() {
+    try {
+      const saved = await compressedFileCache("get", latestCompressedKey);
+      if (saved && saved.savedAt + retentionMs > Date.now()) {
+        const file = saved.temporary && temporaryName.test(saved.temporary)
+          ? await temporaryFile(saved.temporary, saved.name)
+          : saved.blob && new File([saved.blob], saved.name, { type: saved.blob.type });
+        if (file?.size === saved.size) return { file, temporary: saved.temporary };
+      }
+    } catch { /* Existing resumable uploads may still have a readable local file. */ }
+    const entry = recent();
+    const file = entry?.compressed && await fileFor(entry);
+    if (file) {
+      const result = { file, temporary: entry.temporary };
+      // A resumed upload can complete before a new compression creates a result.
+      await rememberCompressed(result, { replace: false }).catch(() => {});
+      return result;
+    }
   }
 
   async function verifyPrefix(file, state, trusted, onStatus, signal) {
@@ -223,5 +257,5 @@ export function createResumableUploader() {
   for (const entry of records.values()) {
     if (entry.updatedAt + retentionMs <= Date.now()) void forget(entry);
   }
-  return { upload, recent, canRead, fileFor, keepsTemporary, recover };
+  return { upload, recent, canRead, fileFor, rememberCompressed, loadCompressed, recover };
 }
