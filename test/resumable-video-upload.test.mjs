@@ -25,8 +25,9 @@ test("web video uploads resume from confirmed bytes after disconnect and restart
   const binary = { ...owner, "Content-Type": "application/octet-stream" };
   let registered = 0;
   const workbench = {
-    async submitUpload(video) {
+    async submitUpload(video, options) {
       registered++;
+      assert.deepEqual(options, { notifyWechat: true });
       assert.equal(video.id, createHash("sha256").update(source).digest("hex"));
       assert.deepEqual(await readFile(video.localPath), source);
       return { task_id: "accepted-task", status: "queued" };

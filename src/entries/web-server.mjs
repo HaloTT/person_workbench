@@ -229,7 +229,7 @@ async function acceptWebUpload(req, res, { name, workbench, dataDirectory, maxBy
       onProgress: size => { receivedBytes = size; },
     });
     phase = "registering";
-    const task = await workbench.submitUpload(source);
+    const task = await workbench.submitUpload(source, { notifyWechat: true });
     phase = "accepted";
     return json(res, webTask(task), 202);
   } catch (failure) {
@@ -286,7 +286,8 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
   const forms = pluginForms();
   let uploadingWechatAttachment = false;
   const resumable = dataDirectory && (uploads.resumable ??= createResumableVideoUploads({
-    directory: join(dataDirectory, "uploads"), maxBytes, submit: async source => webTask(await workbench.submitUpload(source)),
+    directory: join(dataDirectory, "uploads"), maxBytes,
+    submit: async source => webTask(await workbench.submitUpload(source, { notifyWechat: true })),
   }));
   const server = createServer({ requestTimeout: 0 }, async (req, res) => {
     res.setHeader("Referrer-Policy", "no-referrer");

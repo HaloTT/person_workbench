@@ -818,11 +818,23 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
     return rememberResultText(row.id, `${name}解析#${original} ${url}`);
   }
 
+  function enqueueWebUploadResult() {
+    if (!urlFor) return;
+    const result = workbench.nextWechatUploadResult?.();
+    if (!result) return;
+    const title = compactVideoResultTitle({ title: result.title, platform: "upload" });
+    // A restart between these writes reuses the same outbox key.
+    queue("web-upload:" + result.id, `${title} · 笔记已完成`, result.id, null, null, Date.now());
+    workbench.markWechatUploadResultQueued(result.id);
+  }
+
   async function deliverOne(signal) {
     const now = Date.now();
     expireNotices.run(now);
     const context = getMeta("context");
     if (!context) return false;
+    try { enqueueWebUploadResult(); }
+    catch (error) { console.warn("网页上传笔记的微信通知入队失败，稍后重试。", error.code); }
     const contextTicket = getMeta("context_ticket");
     const row = nextDelivery.get(now);
     if (!row) return false;
@@ -833,6 +845,7 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
       return true;
     }
     const manual = row.id.startsWith("manual:");
+    const webUpload = row.id.startsWith("web-upload:");
     const ticket = manual ? NaN : Number(/(?:^|:)(\d+)$/u.exec(row.id)?.[1]);
     const continuedReply = row.id.startsWith("reply:continued:");
     const finalReply = row.id === `reply:${ticket}` || continuedReply || row.id.startsWith("plugin-reply:");
@@ -854,7 +867,10 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
         const readingUrl = urlFor ? await urlFor(row.note_id) : undefined;
         const task = await workbench.getVideoTask(row.note_id);
         linkedResult = Boolean(readingUrl);
-        if (linkedResult) {
+        if (webUpload) {
+          if (!readingUrl) throw new Error("网页上传笔记需要 HTTPS 阅读链接。");
+          await transport.send(`${row.body}\n${readingUrl}`, context, clientId, signal);
+        } else if (linkedResult) {
           await transport.send(await resultText(row, task, readingUrl, ticket, signal), context, clientId, signal);
         } else {
           const { bytes, filename } = await readResult(task);

@@ -5,11 +5,13 @@ import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
+import { DatabaseSync } from "node:sqlite";
 import { setTimeout as sleep } from "node:timers/promises";
 import { test } from "node:test";
 import { receiveVideo } from "../src/entries/video-upload.mjs";
 import { createWebServer } from "../src/entries/web-server.mjs";
 import { createReadingLinks } from "../src/entries/reading-links.mjs";
+import { createReceiver } from "../src/entries/wechat/receiver.mjs";
 import { openStore } from "../src/submissions/store.mjs";
 import { createWorkbench } from "../src/submissions/workbench.mjs";
 
@@ -118,7 +120,8 @@ test("release draining waits for an accepted public upload and gates both worksp
 
 test("upload notes play available originals and keep text after expiry", { timeout: 10_000 }, async () => {
   const temporary = await mkdtempDisposable(join(tmpdir(), "workbench-upload-note-"));
-  const store = openStore(":memory:");
+  const storePath = join(temporary.path, "workbench.sqlite");
+  const store = openStore(storePath);
   const existing = store.registerSource("upload:" + "a".repeat(64), {
     platform: "upload", id: "a".repeat(64), title: "以前的录播",
   });
@@ -142,6 +145,13 @@ test("upload notes play available originals and keep text after expiry", { timeo
     },
   });
   const readingLinks = createReadingLinks({ secret: "b".repeat(64), baseUrl: "https://notes.example" });
+  const wechatDb = new DatabaseSync(":memory:");
+  const receivingWorkbench = createWorkbench({ store: openStore(storePath), dataDirectory: temporary.path });
+  const sent = [];
+  const openReceiver = () => createReceiver({ db: wechatDb, workbench: receivingWorkbench,
+    dataDirectory: temporary.path, account: { bot: "bot", owner: "owner" }, urlFor: readingLinks.urlFor,
+    transport: { async send(text, context) { sent.push({ text, context }); } } });
+  const receiver = openReceiver();
   const resultPath = id => {
     const url = new URL(readingLinks.urlFor(id));
     return url.pathname + url.search;
@@ -168,6 +178,8 @@ test("upload notes play available originals and keep text after expiry", { timeo
     });
 
     await waitFor(existing.id, task => task.status === "complete");
+    wechatDb.prepare("INSERT INTO meta VALUES('context', 'owner-conversation')").run();
+    assert.equal(await receiver.deliverOne(), false);
     const legacyExport = await workbench.exportReadingPage(await workbench.getVideoTask(existing.id));
     await writeFile(legacyExport.reading_path, '<video src="../../uploads/old"></video>');
     const migrated = await (await fetch(base + `/notes/${existing.id}/`)).text();
@@ -181,10 +193,19 @@ test("upload notes play available originals and keep text after expiry", { timeo
     assert.equal((await (await upload()).json()).task_id, id);
     const failed = await waitFor(id, task => task.error?.stage === "summary");
     assert.equal(failed.status, "ready");
+    assert.equal(await receiver.deliverOne(), false);
     assert.match(await (await fetch(base + failed.transcript_url)).text(), /这里有一条原文/);
     const retry = await fetch(base + `/api/tasks/${id}/summarize`, { method: "POST" });
     assert.equal(retry.status, 202);
     const finished = await waitFor(id, task => task.status === "complete");
+    const receiverAfterRestart = openReceiver();
+    assert.equal(await receiverAfterRestart.deliverOne(), true);
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].context, "owner-conversation");
+    const sentUrl = new URL(sent[0].text.split(/\s+/u).at(-1));
+    assert.equal(sentUrl.pathname, `/results/${id}/`);
+    assert.equal(readingLinks.verify(id, sentUrl.searchParams), true);
+    assert.equal(await receiverAfterRestart.deliverOne(), false);
     const reading = await (await fetch(base + finished.reading_url)).text();
     assert.match(reading, /这是阅读笔记/);
     assert.match(reading, /00:01–00:04/);
@@ -231,12 +252,15 @@ test("upload notes play available originals and keep text after expiry", { timeo
     const restored = await upload();
     assert.equal(restored.status, 202);
     assert.equal((await restored.json()).task_id, id);
+    assert.equal(await receiverAfterRestart.deliverOne(), false);
     assert.equal((await fetch(base + signedVideo, { method: "HEAD", headers: forwarded })).status, 200);
     await assert.rejects(readFile(join(temporary.path, "notes", id, "index.html")), { code: "ENOENT" });
     assert.equal(transcriptions, 1);
     assert.deepEqual(attempts, [existing.source.id, finished.source.id, finished.source.id]);
   } finally {
     if (server.listening) await new Promise(resolve => server.close(resolve));
+    wechatDb.close();
+    await receivingWorkbench.close();
     await workbench.close();
     await temporary.remove();
   }

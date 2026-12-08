@@ -152,9 +152,9 @@ export function createWorkbench({ store, dataDirectory, extractShareUrl, resolve
       (token, signal) => runTranscription(task.id, token, source, signal));
   }
 
-  async function submitUpload(source) {
+  async function submitUpload(source, options) {
     if (closing) throw new Error("工作台正在关闭，请重新连接后投递。");
-    const task = store.registerSource("upload:" + source.id, source);
+    const task = store.registerSource("upload:" + source.id, source, options);
     store.restoreArchivedTask(task.id);
     archive?.register(task.source.id, true);
     startTranscription(task, { ...task.source, localPath: localVideo(task.source) });
@@ -422,6 +422,7 @@ export function createWorkbench({ store, dataDirectory, extractShareUrl, resolve
     submitVideo, getVideoTask, summarizeTask, resolveSource, search: discoverySearch }) : null;
 
   return { submitVideo, submitUpload, getVideoTask, saveVideoNote, renameVideoNote, renderReadingPage, exportReadingPage,
+    nextWechatUploadResult: store.nextWechatUploadResult, markWechatUploadResultQueued: store.markWechatUploadResultQueued,
     readArchivedNote, listTasks, listReadingNotes, retryTask, summarizeTask, deleteTask,
     getTranscript, getUpload, pruneExpiredUploads, videoStorage: store.uploadMedia.settings,
     saveVideoStorage: store.uploadMedia.saveSettings, listGoals: store.goals.list, saveGoal: store.goals.save,

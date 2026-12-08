@@ -85,6 +85,9 @@ export function openStore(path) {
     CREATE TABLE IF NOT EXISTS share_urls (
       url TEXT PRIMARY KEY, submission_id TEXT NOT NULL REFERENCES submissions(id)
     );
+    CREATE TABLE IF NOT EXISTS web_upload_wechat_results (
+      submission_id TEXT PRIMARY KEY REFERENCES submissions(id), queued INTEGER NOT NULL DEFAULT 0
+    );
   `);
   const hasDeletion = () => db.prepare("PRAGMA table_info(submissions)").all().some(column => column.name === "deleted_at");
   if (!hasDeletion()) transaction(() => {
@@ -121,6 +124,13 @@ export function openStore(path) {
       AND error IS NULL AND (lease_token IS NULL OR lease_until <= ?)
     ORDER BY rowid LIMIT 1`);
   function findPendingUploadSummary() { return fromRow(pendingUploadSummary.get(Date.now())); }
+
+  const requestWechatUploadResult = db.prepare("INSERT OR IGNORE INTO web_upload_wechat_results(submission_id) VALUES (?)");
+  const pendingWechatUploadResult = db.prepare(`SELECT task.id, json_extract(task.note, '$.title') AS title
+    FROM web_upload_wechat_results result JOIN submissions task ON task.id = result.submission_id
+    WHERE result.queued = 0 AND task.status = 'complete' AND task.note IS NOT NULL AND task.deleted_at IS NULL
+    ORDER BY result.rowid LIMIT 1`);
+  const queuedWechatUploadResult = db.prepare("UPDATE web_upload_wechat_results SET queued = 1 WHERE submission_id = ?");
 
   const archivedSources = db.prepare(`SELECT id AS task_id, platform, source_id,
     json_extract(note, '$.title') AS title FROM submissions
@@ -178,7 +188,7 @@ export function openStore(path) {
     });
   }
 
-  function registerSource(shareUrl, input) {
+  function registerSource(shareUrl, input, { notifyWechat = false } = {}) {
     const source = fields(input, ["platform", "id", "title", "author", "duration_seconds", "language", "discovery"]);
     if (source.platform === "upload") {
       if (typeof source.id !== "string" || !/^[a-f0-9]{64}$/.test(source.id) || shareUrl !== "upload:" + source.id) {
@@ -205,6 +215,7 @@ export function openStore(path) {
     return transaction(() => {
       const previous = findByShareUrl(shareUrl);
       const canonical = findBySource(source.platform, source.id);
+      const notifyUpload = notifyWechat && source.platform === "upload";
       if (previous?.source && previous.id !== canonical?.id) throw new Error("分享链接已关联其他原作。");
       if (canonical) {
         if (previous && previous.id !== canonical.id) {
@@ -212,6 +223,7 @@ export function openStore(path) {
           db.prepare("UPDATE submissions SET merged_into = ? WHERE id = ?").run(canonical.id, previous.id);
         }
         linkUrl.run(shareUrl, canonical.id);
+        if (notifyUpload) requestWechatUploadResult.run(canonical.id);
         if (source.discovery && canonical.status !== "complete" && !canonical.source.discovery) {
           db.prepare("UPDATE submissions SET source=? WHERE id=?").run(JSON.stringify({ ...canonical.source, discovery: source.discovery,
             ...(source.language ? { language: source.language } : {}) }), canonical.id);
@@ -225,6 +237,7 @@ export function openStore(path) {
         status = 'queued', error = NULL WHERE id = ?`)
         .run(source.platform, source.id, JSON.stringify(source), id);
       linkUrl.run(shareUrl, id);
+      if (notifyUpload) requestWechatUploadResult.run(id);
       return findById(id);
     });
   }
@@ -332,6 +345,8 @@ export function openStore(path) {
     goals: createGoalStore(db),
     readingFeedback: createReadingFeedbackStore(db),
     findByShareUrl, findById, findBySource, listRecent, findPendingUploadSummary,
+    nextWechatUploadResult: () => pendingWechatUploadResult.get(),
+    markWechatUploadResultQueued: id => queuedWechatUploadResult.run(id),
     listArchivedSources, recordResolutionFailure, registerSource, deleteTask, restoreArchivedTask,
     claimTranscription, renewTranscription, markTranscriptReady, markTranscriptionFailed,
     claimSummary, renewSummary, markSummaryFailed, saveNote, renameNote,
