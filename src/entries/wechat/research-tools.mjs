@@ -105,8 +105,9 @@ export function compareReturns(series, baseline, windows, end) {
     baselineReturn: round(result.baselineReturn), difference: round(result.difference) });
   return windows.map(window => {
     const within = values.slice(0, window);
+    const max = within.reduce((a, b) => a.difference >= b.difference ? a : b);
     return { window, exact: display(within.at(-1)),
-      max: display(within.reduce((a, b) => a.difference >= b.difference ? a : b)),
+      max: display(max), maxLeavesAfterSessions: window - max.sessions + 1,
       min: display(within.reduce((a, b) => a.difference <= b.difference ? a : b)) };
   });
 }

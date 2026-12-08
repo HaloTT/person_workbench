@@ -34,7 +34,7 @@ server.registerTool("daily_closes", {
 });
 
 server.registerTool("compare_period_returns", {
-  description: "对齐两条日线，以给定交易日为末日。对每个窗口返回整段涨跌幅差，以及以同日为末日、最多 N 个交易日的最大和最小涨跌幅差。数值单位为百分比/百分点。需要 N+1 个收盘价和相同交易日，缺数或错位会报错。工具不决定交易所口径、复权规则或起算日。",
+  description: "对齐两条日线，以给定交易日为末日。对每个窗口返回整段涨跌幅差，以及以同日为末日、最多 N 个交易日的最大和最小涨跌幅差。maxLeavesAfterSessions 是这次最大值的起点完全移出对应窗口所需的新增交易日数。它不预测后续价格、监管状态或何时解除。需要 N+1 个相同交易日的收盘价。工具不决定交易所口径、复权规则或起算日。",
   inputSchema: { security: z.string().max(100), benchmark: z.string().max(100), end: date,
     windows: z.array(z.number().int().min(1).max(120)).min(1).max(8) },
   annotations: { ...readonly, openWorldHint: false },
@@ -47,6 +47,13 @@ server.registerTool("compare_period_returns", {
       values: compareReturns(first, second, windows, end), sources: [first.source, second.source] });
   } catch (cause) { return error(cause.message); }
 });
+
+server.registerTool("record_findings", {
+  description: "在继续查剩余问题前，将已核实的微信答复文字和出处交给当前接收器。助手机制会校验链接。每次提交应包含目前所有已核实的部分。只处理本次请求的内存进度。",
+  inputSchema: { answer: z.string().trim().min(1).max(1800), sources: z.array(z.string().max(500)).min(1).max(8),
+    missing: z.string().trim().min(1).max(350) },
+  annotations: { ...readonly, openWorldHint: false },
+}, findings => output(findings));
 
 server.registerTool("calculate", {
   description: "对已核实的数字计算带括号的加、减、乘、除；可一次计算多条表达式。不执行代码。",

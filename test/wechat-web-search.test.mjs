@@ -76,6 +76,7 @@ test("compare_returns uses matched closing dates and reports both requested and 
   const [result] = compareReturns(stock, index, [2], end);
   assert.equal(result.exact.difference, 15);
   assert.deepEqual([result.max.sessions, result.max.difference], [1, 45]);
+  assert.equal(result.maxLeavesAfterSessions, 2);
   assert.throws(() => compareReturns(stock, closes([100, 101]), [2], end), /没有按交易日对齐/u);
   assert.equal(calculate("(12/10-105/100)*100").toFixed(2), "15.00");
   assert.throws(() => calculate("process.exit()"), /只接受/u);
@@ -96,4 +97,56 @@ test("research accepts sources observed in the public market tool and tracks the
   assert.match(result, /偏离 15 个百分点/u);
   assert.ok(result.includes(api));
   assert.deepEqual(activities, ["已根据公开数据完成计算"]);
+});
+
+test("a combined query retains dated comparisons and cites actual inputs even when both answer generations time out", async () => {
+  const sources = ["https://quotes.example.com/security", "https://quotes.example.com/index"];
+  const point = (sessions, difference) => ({ sessions, start: "2026-11-24", end: "2026-12-07", difference });
+  const responses = [
+    { security: "sz000001", benchmark: "sz399107", basis: "unadjusted", sources,
+      values: [{ window: 10, exact: point(10, 72.25), max: point(8, 81.2), min: point(1, 3.4) }] },
+    { security: "sh600000", benchmark: "sh000002", basis: "unadjusted", sources,
+      values: [{ window: 10, exact: point(10, 61.32), max: point(10, 61.32), min: point(1, 4.2) }] },
+  ];
+  let attempts = 0;
+  const result = await searchWechatWeb("查两个合成标的10日偏离值，还要卡几天的异动？", {
+    generate: async (_prompt, _schema, _signal, { onEvent, onWebSearch }) => {
+      if (++attempts === 1) {
+        onWebSearch({ action: { url: sources[0] } });
+        const checkpoint = { answer: "部分规则已核实。", sources: [sources[0]], missing: "其余条款仍待核对。" };
+        for (const [tool, evidence] of [["record_findings", checkpoint], ...responses.map(data => ["compare_period_returns", data])]) {
+          onEvent({ type: "item.completed", item: { type: "mcp_tool_call", server: "workbench_research",
+            tool, status: "completed", result: { content: [{ type: "text", text: JSON.stringify(evidence) }] } } });
+        }
+      }
+      throw new DOMException("synthetic model timeout", "TimeoutError");
+    },
+  });
+  assert.equal(attempts, 2);
+  assert.match(result, /部分规则已核实。[\s\S]*其余条款仍待核对。/u);
+  assert.match(result, /2026-12-07/u);
+  assert.match(result, /72\.25[\s\S]*81\.20[\s\S]*3 个交易日/u);
+  assert.match(result, /61\.32[\s\S]*1 个交易日/u);
+  assert.match(result, /只表示.*移出/u);
+  for (const source of sources) assert.ok(result.includes(source));
+});
+
+test("a news checkpoint keeps its sourced text across timeouts and cannot register its own evidence", async () => {
+  const known = "https://notice.example.com/original";
+  const unknown = "https://other.example.com/unobserved";
+  const result = await searchWechatWeb("先查公告，再核实后续。", {
+    generate: async (_prompt, _schema, _signal, { onWebSearch, onEvent }) => {
+      onWebSearch({ action: { url: known } });
+      for (const [answer, source] of [["公告已经核实。", known], ["不应发出的结论。", unknown]]) {
+        onEvent({ type: "item.completed", item: { type: "mcp_tool_call", server: "workbench_research",
+          tool: "record_findings", status: "completed", result: { content: [
+            { type: "text", text: JSON.stringify({ answer, sources: [source], missing: "后续情况仍需确认。" }) },
+          ] } } });
+      }
+      throw new DOMException("synthetic provider timeout", "TimeoutError");
+    },
+  });
+  assert.match(result, /公告已经核实。[\s\S]*后续情况仍需确认。/u);
+  assert.match(result, /notice\.example\.com/u);
+  assert.doesNotMatch(result, /不应发出的结论|unobserved/u);
 });
