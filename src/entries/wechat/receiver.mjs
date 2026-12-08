@@ -20,15 +20,17 @@ import { searchWechatWeb, WechatResearchError } from "./web-search.mjs";
 import { configureRemoteWorkspace } from "../remote-workspace.mjs";
 import { createSuolShortener } from "./suol.mjs";
 import { compactVideoResultTitle } from "./video-result-title.mjs";
+import { createWechatAgentSteps } from "./agent-steps.mjs";
 
 const decisions = { reply: "直接回复这条消息", answer: "依据已核对的资料作答", result: "领取指定的视频笔记",
   goals: "查询当前目标", assistant_status: "查询助手任务进度", development: "准备开发方案",
   clarify: "需要补充任务参数", capability_gap: "所需能力当前不可用",
-  web_search: "查询公开网页", disabled: "所请求的能力已关闭" };
+  web_search: "查询公开网页", agent_tool: "选择已安装的 Agent 工具", agent_command: "选择已安装的插件指令",
+  disabled: "所请求的能力已关闭" };
 const intakeCapability = { url: "videoSubmission", media: "videoSubmission", "development-plan": "development" };
 const settingsUnavailable = "暂时无法读取微信助手的能力设置。可以在工作台微信浮窗左上角查看设置。";
 
-function actions(message, commands) {
+function actions(message, commands, conversationEnabled) {
   const result = [];
   const plainText = [];
   const items = Array.isArray(message.item_list) ? message.item_list : [];
@@ -69,8 +71,10 @@ function actions(message, commands) {
     return [{ kind: "development-confirmation", planTicket: null, cancel: false, display: text }];
   }
   if (direct && text.length <= 6000) {
-    const pluginIds = [...commands].filter(([, command]) => command.match.test(text)).map(([id]) => id);
-    if (pluginIds.length) return [{ kind: "plugin-command", pluginIds, text, display: text }];
+    const matching = [...commands].filter(([, command]) => command.match.test(text));
+    if (matching.length && !matching.some(([, command]) => conversationEnabled && command.description)) {
+      return [{ kind: "plugin-command", pluginIds: matching.map(([id]) => id), text, display: text }];
+    }
   }
   return [{ kind: "conversation", text: text.slice(0, 6000), direct }];
 }
@@ -96,17 +100,20 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
     db.exec("ALTER TABLE inbox ADD COLUMN summary_started INTEGER NOT NULL DEFAULT 0");
   }
   const { record } = createWechatActivity(db);
+  const agentSteps = createWechatAgentSteps(db);
   const development = createDevelopmentJobs(db, { ...developmentClock,
     checkpointDirectory: join(resolve(dataDirectory ?? "."), "development-checkpoints", createHash("sha256")
       .update(JSON.stringify([account.bot, account.owner])).digest("hex").slice(0, 20)) });
   const commands = new Map();
   const agentTools = new Map();
-  function registerWechatAgentTool(pluginId, { name, description, handle } = {}, lifecycle) {
+  function registerWechatAgentTool(pluginId, { name, description, handle, effect = "read" } = {}, lifecycle) {
     const id = pluginId + "/" + name;
     if (typeof name !== "string" || !/^[a-z][a-z0-9_-]{0,39}$/u.test(name) ||
         typeof description !== "string" || !description.trim() || description.length > 600 ||
-        typeof handle !== "function" || agentTools.has(id)) throw new Error("无效或重复的微信 Agent 工具。");
-    agentTools.set(id,{ id, description:description.trim(), handle, lifecycle });
+        typeof handle !== "function" || !["read", "write"].includes(effect) || agentTools.has(id)) {
+      throw new Error("无效或重复的微信 Agent 工具。");
+    }
+    agentTools.set(id,{ id, description:description.trim(), handle, effect, lifecycle });
     lifecycle.addEventListener("abort",() => agentTools.delete(id),{once:true});
   }
   function registerWechatCommand(pluginId, { match, handle, description, followUp } = {}, lifecycle) {
@@ -156,7 +163,7 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
             (message.to_user_id && message.to_user_id !== account.bot)) continue;
         const id = message.message_id ?? message.client_id ?? message.seq;
         if (!["string", "number"].includes(typeof id) || !String(id).length || String(id).length > 256) continue;
-        for (const [index, { display, ...action }] of actions(message, commands).entries()) {
+        for (const [index, { display, ...action }] of actions(message, commands, capabilities?.conversation).entries()) {
           const key = JSON.stringify([String(id), index]);
           const capability = intakeCapability[action.kind];
           const blocked = capability && !capabilities?.[capability];
@@ -199,6 +206,7 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
 
   function complete(ticket, body, noteId = null, success = true, userText, resultTicket = ticket) {
     db.prepare("UPDATE inbox SET state=?,payload=NULL,result=? WHERE ticket=?").run(success ? "done" : "failed", body, ticket);
+    agentSteps.clear(ticket);
     if (!success) record(ticket, "error", "处理未完成", body);
     queue("reply:" + ticket, body, noteId, noteId ? resultTicket : null);
     remember(ticket, userText, body);
@@ -221,6 +229,7 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
   // A plugin binds writes to the stable message id and returns the same receipt on replay.
   db.exec("UPDATE inbox SET state='new' WHERE kind='plugin-command' AND state='plugin_running'");
   db.exec("UPDATE inbox SET state='new' WHERE kind IN ('conversation','development-plan') AND state='planning'");
+  db.exec("UPDATE inbox SET state='new' WHERE kind='conversation' AND state='agent_running'");
 
   function finishAgentReply(row, reply, userText) {
     if (typeof reply === "string" && reply.trim()) {
@@ -287,7 +296,7 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
 
   async function dispatchAgentPlugin(row, request, signal) {
     const payload = JSON.stringify(request);
-    const switched = db.prepare("UPDATE inbox SET kind='plugin-command',payload=? WHERE ticket=? AND kind='conversation' AND state='new'")
+    const switched = db.prepare("UPDATE inbox SET kind='plugin-command',state='new',payload=? WHERE ticket=? AND kind='conversation' AND state IN ('new','agent_running')")
       .run(payload, row.ticket);
     if (switched.changes) await processPluginCommand({ ...row, payload }, signal);
   }
@@ -323,7 +332,7 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
       finish(row, "你想让工作台实现什么结果？", null, true, rememberText);
       return;
     }
-    const claimed = db.prepare("UPDATE inbox SET state='planning' WHERE ticket=? AND state='new'").run(row.ticket);
+    const claimed = db.prepare("UPDATE inbox SET state='planning' WHERE ticket=? AND state IN ('new','agent_running')").run(row.ticket);
     if (!claimed.changes) return;
     const context = history.map(turn => ({ role: turn.role, text: turn.text.slice(0, 1000) }));
     const availableTools = [...commands.values(), ...agentTools.values()].flatMap(tool => tool.description ? [tool.description] : []);
@@ -417,7 +426,7 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
     return ["你现在关注的目标", ...descriptions].join("\n\n").slice(0, 2800);
   }
 
-  async function replyWithWebSearch(row, query, signal, rememberText) {
+  async function runWebSearch(row, query, signal) {
     let body;
     let success = true;
     try {
@@ -433,7 +442,40 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
           : "这次公开查询没有完成。";
       success = false;
     }
-    finish(row, body, null, success, rememberText);
+    return { text: body, ok: success };
+  }
+
+  async function runAgentStep(row, originalText, call, id, stop, signal) {
+    try {
+      const capabilities = readCapabilities();
+      if (call.action === "web_search") {
+        if (!capabilities?.webSearch) return { ok: false, text: disabledCapabilityMessage("webSearch") };
+        return await runWebSearch(row, call.query, stop);
+      }
+      const tool = agentTools.get(call.toolId);
+      if (!capabilities?.conversation || !tool || tool.effect !== call.effect) {
+        return { ok: false, text: "这项工具当前不可用。" };
+      }
+      const toolSignal = AbortSignal.any([stop, tool.lifecycle]);
+      toolSignal.throwIfAborted();
+      record(row.ticket, "tool", "调用已安装的 Agent 工具", call.toolId);
+      const result = await tool.handle({ id, text: call.query, signal: toolSignal,
+        ...(tool.effect === "write" && { originalText }) });
+      if (typeof result === "string" && result.trim() && tool.effect === "read") {
+        return { ok: true, text: result.trim().slice(0, 2800) };
+      }
+      if (typeof result?.ok === "boolean" && typeof result.text === "string" && result.text.trim()) {
+        const { operationKey } = result;
+        return { ok: result.ok, text: result.text.trim().slice(0, 2800),
+          ...(typeof operationKey === "string" && operationKey.length <= 200 && { operationKey }) };
+      }
+      return { ok: false, text: tool.effect === "write"
+        ? "工具没有返回可核对的操作回执。" : "这项工具未返回可供后续处理的文本结果。" };
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      return { ok: false, text: call.effect === "write"
+        ? "操作没有返回回执，暂时无法确认是否已生效。" : "这项查询暂未返回结果。" };
+    }
   }
 
   async function processAssistant(row, signal) {
@@ -671,12 +713,32 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
         const assistantTickets = capabilities.assistantStatus
           ? db.prepare("SELECT ticket FROM inbox WHERE ticket<? AND kind='assistant' ORDER BY ticket DESC LIMIT 4").all(row.ticket)
             .map(item => item.ticket) : [];
+        const claimed = db.prepare("UPDATE inbox SET state='agent_running' WHERE ticket=? AND state='new'").run(row.ticket);
+        if (!claimed.changes) return true;
         let reply;
-        try { reply = await interpretWechatMessage({ text, recent, assistantTickets, history,
-          direct: direct === true, agentTools:[...agentTools.values()], capabilities, workbench, generate, signal,
-          agentCommands: [...commands].filter(([, command]) => command.description)
-            .map(([id, { description }]) => ({ id, description })),
-          onActivity: (type, label, detail) => record(row.ticket, type, label, detail) }); }
+        try {
+          reply = await agentSteps.run({
+            ticket: row.ticket, messageId: [account.bot, account.owner, row.message_key], signal,
+            interpret: (steps, stop) => interpretWechatMessage({ text, recent, assistantTickets, history, steps,
+              direct: direct === true, agentTools: [...agentTools.values()], capabilities, workbench, generate, signal: stop,
+              agentCommands: [...commands].filter(([, command]) => command.description)
+                .map(([id, { description, match }]) => ({ id, description, matchesText: match.test(text) })),
+              onActivity: (type, label, detail) => record(row.ticket, type, label, detail),
+            }),
+            allow: (decision, inProgress) => {
+              if (decision.action === "agent_tool") {
+                const tool = agentTools.get(decision.toolId);
+                if (tool && (tool.effect === "write" || decision.continue || inProgress)) {
+                  return { action: decision.action, toolId: decision.toolId, query: decision.query, effect: tool.effect };
+                }
+              }
+              if (decision.action === "web_search" && (decision.continue || inProgress)) {
+                return { action: decision.action, query: decision.query };
+              }
+            },
+            execute: (call, id, stop) => runAgentStep(row, text, call, id, stop, signal),
+          });
+        }
         catch (error) {
           if (signal?.aborted) throw error;
           const detail = asksForInstructions(text) ? "\n" + instructions(capabilities) : "，你方便时可以再发一次。";
@@ -714,7 +776,8 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
           return true;
         }
         if (reply.action === "web_search") {
-          await replyWithWebSearch(row, reply.query, signal, rememberText);
+          const result = await runWebSearch(row, reply.query, signal);
+          finish(row, result.text, null, result.ok, rememberText);
           return true;
         }
         if (reply.action === "capability_gap") {

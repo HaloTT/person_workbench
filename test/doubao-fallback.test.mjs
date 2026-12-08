@@ -142,7 +142,7 @@ test("the Codex-only entry never calls Doubao even when it is configured", async
 
 test("WeChat uses the fallback for a reply and records the provider switch", async t => {
   configure(t);
-  const fetch = t.mock.method(globalThis, "fetch", async () => arkResponse({ ...reply, ticket: 0, facts: [] }));
+  const fetch = t.mock.method(globalThis, "fetch", async () => arkResponse({ ...reply, ticket: 0, facts: [], continue: false }));
   const onActivity = t.mock.fn();
 
   assert.deepEqual(await interpretWechatMessage({ text: "你好", direct: true, onActivity }), reply);

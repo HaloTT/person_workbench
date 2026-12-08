@@ -13,14 +13,14 @@ const textItem = text => ({ type: 1, text_item: { text } });
 const inbound = (message_id, item_list, extra = {}) => ({ message_id, item_list, message_type: 1,
   from_user_id: account.owner, to_user_id: account.bot, context_token: "synthetic-context", ...extra });
 
-function setup(t, generate = async () => ({ action:"reply", text:"普通对话" })) {
+function setup(t, generate = async () => ({ action:"reply", text:"普通对话" }), searchWeb) {
   const db = new DatabaseSync(":memory:");
   t.after(() => db.close());
   const sent = [];
   const open = () => createReceiver({ db, account, workbench: {}, dataDirectory: ".",
     proposeDevelopment: async () => ({ question: "具体要调整哪个合成示例？" }),
     transport: { send: async body => sent.push(body), sendImage:async ({filename}) => sent.push(filename),
-      sendFile:async ({filename}) => sent.push(filename) }, generate });
+      sendFile:async ({filename}) => sent.push(filename) }, generate, searchWeb });
   return { open, db, sent };
 }
 
@@ -94,6 +94,114 @@ test("an opted-in plugin handles natural requests using only the original owner 
   while (await receiver.deliverOne()) {}
   assert.deepEqual(calls, [text]);
   assert.equal(sent[0], "已加入关注名单。");
+});
+
+test("matching a plugin does not bypass the Agent's decision to answer or execute", async t => {
+  const question = "合成甲突破日内高点的提醒是怎么算的？";
+  const request = "合成甲和合成乙突破日内高点的时候提醒我";
+  const calls = [];
+  const { open, db, sent } = setup(t, prompt => {
+    assert.match(prompt, /"matchesText":true/u);
+    const { message } = JSON.parse(prompt.split("\n").at(-1));
+    return message === request ? { action: "command:example" } : { action: "reply", text: "以上一笔已观察到的日内高点为基准。" };
+  });
+  const receiver = open();
+  receiver.registerWechatCommand("example", { match: /提醒/u, description: "支持多个标的的日内高点提醒。",
+    handle({ text }) { calls.push(text); return "已开启合成甲和合成乙的提醒。"; },
+  }, new AbortController().signal);
+  receiver.accept({ msgs: [inbound("question", [textItem(question)]), inbound("request", [textItem(request)])] });
+  assert.equal(db.prepare("SELECT count(*) AS n FROM inbox WHERE kind='conversation'").get().n, 2);
+  while (await receiver.processOne(undefined, "conversation")) {}
+  while (await receiver.deliverOne()) {}
+  assert.deepEqual(calls, [request]);
+  assert.deepEqual(sent, ["以上一笔已观察到的日内高点为基准。", "已开启合成甲和合成乙的提醒。"]);
+});
+
+test("the Agent can keep a completed write, look up a second target, and retry it with verified data", async t => {
+  const text = "合成甲和合成乙突破日内高点的时候提醒我";
+  const action = "tool:example/alert";
+  const script = [
+    { action, text: "合成甲" },
+    { action, text: "合成乙" },
+    { action: "web_search", text: "合成乙 证券代码", continue: true },
+    { action, text: "合成乙 代码002" },
+    { action: "reply", text: "" },
+  ];
+  const calls = [];
+  const { open, db, sent } = setup(t, (prompt, schema, _signal, { fallbackSchema }) => {
+    const { steps } = JSON.parse(prompt.split("\n").at(-1));
+    const index = steps.length;
+    assert.ok(schema.properties.action.enum.includes(action));
+    assert.ok(!fallbackSchema.properties.action.enum.includes(action));
+    if (index >= 1) assert.equal(steps[0].ok, true);
+    if (index >= 2) assert.equal(steps[1].ok, false);
+    if (index >= 3) assert.match(steps[2].text, /代码002/u);
+    return script[index];
+  }, async query => {
+    assert.equal(query, "合成乙 证券代码");
+    return "公开证券名录显示合成乙的代码002。";
+  });
+  const receiver = open();
+  receiver.registerWechatAgentTool("example", { name: "alert", effect: "write", description: "为指定证券添加提醒。",
+    handle(request) {
+      assert.equal(request.originalText, text);
+      calls.push({ id: request.id, text: request.text });
+      const operationKey = request.text.split(" ")[0];
+      return request.text === "合成乙" ? { ok: false, text: "合成乙的名称查询暂时无结果。", operationKey }
+        : { ok: true, text: "已创建提醒：" + request.text, operationKey };
+    },
+  }, new AbortController().signal);
+  const input = inbound("multi-step", [textItem(text)]);
+  receiver.accept({ msgs: [input, input] });
+  assert.equal(await receiver.processOne(undefined, "conversation"), true);
+  assert.equal(await receiver.processOne(undefined, "conversation"), false);
+  await receiver.deliverOne();
+  assert.deepEqual(calls.map(call => call.text), ["合成甲", "合成乙", "合成乙 代码002"]);
+  assert.equal(new Set(calls.map(call => call.id)).size, 3);
+  assert.match(sent[0], /已创建提醒：合成甲[\s\S]*已创建提醒：合成乙 代码002/u);
+  assert.doesNotMatch(sent[0], /暂时无结果/u);
+  assert.equal(db.prepare("SELECT count(*) AS n FROM wechat_agent_steps").get().n, 0);
+});
+
+test("an interrupted multi-step conversation replays only the unfinished write with the same id", async t => {
+  const action = "tool:example/alert";
+  const { open, sent } = setup(t, prompt => {
+    const { steps } = JSON.parse(prompt.split("\n").at(-1));
+    return steps.length === 2 ? { action: "reply", text: "" }
+      : { action, text: steps.length ? "合成乙" : "合成甲" };
+  });
+  const calls = [];
+  const firstRun = new AbortController();
+  const started = Promise.withResolvers();
+  function install(receiver, interrupt) {
+    receiver.registerWechatAgentTool("example", { name: "alert", effect: "write", description: "为指定证券添加提醒。",
+      async handle({ text, id, signal }) {
+        calls.push([text, id]);
+        if (interrupt && text === "合成乙") {
+          started.resolve();
+          await new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }));
+        }
+        return { ok: true, text: "已创建提醒：" + text };
+      },
+    }, new AbortController().signal);
+  }
+  let receiver = open();
+  install(receiver, true);
+  const input = inbound("interrupted-multi-step", [textItem("给合成甲和合成乙设提醒")]);
+  receiver.accept({ msgs: [input] });
+  const running = receiver.processOne(firstRun.signal, "conversation");
+  await started.promise;
+  assert.equal(await receiver.processOne(undefined, "conversation"), false);
+  firstRun.abort();
+  await assert.rejects(running, { name: "AbortError" });
+  receiver = open();
+  install(receiver, false);
+  receiver.accept({ msgs: [input] });
+  assert.equal(await receiver.processOne(undefined, "conversation"), true);
+  await receiver.deliverOne();
+  assert.deepEqual(calls.map(call => call[0]), ["合成甲", "合成乙", "合成乙"]);
+  assert.equal(calls[1][1], calls[2][1]);
+  assert.match(sent[0], /已创建提醒：合成甲[\s\S]*已创建提醒：合成乙/u);
 });
 
 test("the conversation agent can select any registered read-only tool and relay its original result", async t => {
