@@ -31,6 +31,7 @@ async function finished(service, id) {
 test("search verifies URLs and dates, ranks events before selecting a domestic version", async () => {
   assert.equal(discoveryIntent(query), "note");
   assert.equal(discoveryIntent("帮我找演讲者最新的公开视频"), "search");
+  assert.equal(discoveryIntent("查一下美联储主席最新讲话的报道，给我文字摘要，不要视频。"), null);
   const alternate = "https://www.youtube.com/watch?v=synthetic02";
   const unknown = "https://www.youtube.com/watch?v=synthetic03";
   const fabricate = "https://www.youtube.com/watch?v=synthetic04";

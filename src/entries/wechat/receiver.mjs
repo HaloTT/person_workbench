@@ -16,7 +16,7 @@ import { describeDevelopmentPlan, planDevelopment } from "./development-plan.mjs
 import { createDevelopmentJobs } from "./development-jobs.mjs";
 import { createWechatActivity, receiptDeliveryLabel } from "./activity.mjs";
 import { loadWechatCapabilities } from "./capabilities.mjs";
-import { searchWechatWeb } from "./web-search.mjs";
+import { searchWechatWeb, WechatResearchError } from "./web-search.mjs";
 import { configureRemoteWorkspace } from "../remote-workspace.mjs";
 import { createSuolShortener } from "./suol.mjs";
 import { compactVideoResultTitle } from "./video-result-title.mjs";
@@ -422,11 +422,15 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
     let success = true;
     try {
       record(row.ticket, "tool", "正在搜索公开网页");
-      body = await searchWeb(query, { signal });
+      const receivedAt = db.prepare("SELECT time FROM conversation_activity WHERE ticket=? AND type='incoming'").get(row.ticket)?.time;
+      body = await searchWeb(query, { signal, receivedAt,
+        onActivity: (type, label, detail) => record(row.ticket, type, label, detail) });
       if (typeof body !== "string" || !body.trim()) throw new Error("Empty web search reply");
     } catch (error) {
       if (signal?.aborted) throw error;
-      body = "这次没有查到可核对的公开资料。可以稍后重试，或补充想查的日期、地点或名称。";
+      body = error instanceof WechatResearchError ? error.message
+        : error?.name === "TimeoutError" ? "公开查询在核实完成前超时。"
+          : "这次公开查询没有完成。";
       success = false;
     }
     finish(row, body, null, success, rememberText);

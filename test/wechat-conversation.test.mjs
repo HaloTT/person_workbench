@@ -93,7 +93,7 @@ test("search respects changes to the capability and avoids provider calls on quo
   await chat.setCapabilities({ webSearch: false });
   assert.match(await chat.ask("今天 CCTV-5 有什么节目？"), /联网搜索已关闭.*设置/);
   await chat.setCapabilities({ webSearch: true });
-  assert.match(await chat.ask("再查一次今天的节目单"), /没有查到可核对的公开资料/);
+  assert.match(await chat.ask("再查一次今天的节目单"), /公开查询没有完成/);
   assert.doesNotMatch(await chat.ask("引用的请求", true), /unexpected-private-provider-detail/);
   assert.match(await chat.ask("看看这个地址"), /公开名称/);
   assert.match(await chat.ask("看看这段凭据"), /公开名称/);

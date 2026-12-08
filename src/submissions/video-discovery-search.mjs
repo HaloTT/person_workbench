@@ -26,6 +26,7 @@ function pageUrl(value) {
 export function discoveryIntent(value) {
   const text = String(value ?? "").trim();
   if (/(?:怎么用|如何使用|什么意思|实现这个功能|这个功能怎么做)[？?。!！\s]*$/u.test(text)) return null;
+  if (/(?:不要|不用|无需|别(?:给我|发|找|搜)?)[ 　]*(?:视频|音频|录像)(?!切片|片段|转载)|(?:只要|只看|只给).{0,8}(?:文字摘要|文字报道|新闻报道|公告原文)/u.test(text)) return null;
   const asksForVideo = /视频|发言|访谈|采访|演讲|直播|讲座|video|interview|talk\b/iu.test(text);
   const asksForSearch = /查|搜|找|近期|最近|最新|近\d+|search|find|recent|latest/iu.test(text);
   if (!asksForVideo || !asksForSearch) return null;
