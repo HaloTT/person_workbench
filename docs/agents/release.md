@@ -4,6 +4,13 @@
 
 金融插件是独立 Git 仓库，`plugins/finance` 根目录也固定检出 `codex/run`。发布金融功能时，先测试并快进插件运行分支。共享数据目录的 `plugins.json` 指向金融插件根目录里的入口，再走主体发布流程。用户体验使用 8787 的正式入口。开发期间使用的临时预览进程应在完成验收后停止。
 
+仅更新插件时，在确认插件测试通过并快进后，在主体根目录执行以下命令。即使主体提交相同，网页和微信收件器也会在等待上传结束后重新加载插件，并执行健康检查。
+
+```powershell
+$run = git rev-parse --show-toplevel
+& (Join-Path $run 'scripts/workbench-release.ps1') -Resume -ReloadPlugins -RunWorktree $run -DataDirectory (Join-Path $run '.workbench') -NodePath (Get-Command node.exe).Source
+```
+
 ## 分支与目录
 
 测试通过的开发变更进入各自根目录的 `codex/run`。用户明确要求创建版本发布分支时，从已验收的运行提交按指定名称创建分支，根目录继续检出 `codex/run`。

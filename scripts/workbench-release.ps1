@@ -8,6 +8,7 @@ param(
     [int]$PreviousWebProcessId,
     [int]$PreviousWechatProcessId,
     [switch]$Resume,
+    [switch]$ReloadPlugins,
     [string]$MigrateFromWorktree,
     [string]$MigrationPluginsConfig
 )
@@ -323,7 +324,7 @@ try {
     foreach ($owner in Read-PortOwners) {
         if (!$old.web -or $owner -ne $old.web.ProcessId) { throw "端口 $webPort 被未登记的进程占用。" }
     }
-    if ($managed -and $oldTree -ieq $RunWorktree -and $candidate -eq $previous -and $old.web -and $old.wechat -and
+    if (!$ReloadPlugins -and $managed -and $oldTree -ieq $RunWorktree -and $candidate -eq $previous -and $old.web -and $old.wechat -and
         ((Read-PortOwners) -contains $old.web.ProcessId) -and (Test-Web -WithWechat) -and
         (Test-Path -LiteralPath $running.wechat.Stdout -PathType Leaf) -and
         (Select-String -LiteralPath $running.wechat.Stdout -Pattern '微信收件已连通' -SimpleMatch -Quiet)) {
