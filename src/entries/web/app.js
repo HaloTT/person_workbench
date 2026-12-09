@@ -153,7 +153,7 @@ async function submitVideoFile(file, options) {
   } catch (error) {
     const paused = error.status === 499;
     progress.onStatus(paused ? "已暂停" : "上传未完成");
-    const retry = [0, 401, 408, 409, 429, 499].includes(error.status) || error.status >= 500;
+    const retry = [0, 401, 403, 408, 409, 429, 499].includes(error.status) || error.status >= 500;
     message($("upload-message"), error.message + (retry ? " 已确认的进度会保留，可点击「继续上传」。" : ""), !paused);
     return false;
   } finally {

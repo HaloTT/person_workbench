@@ -62,7 +62,9 @@ test("web video uploads resume from confirmed bytes after disconnect and restart
   try {
     await start();
     assert.equal((await create(input, { Origin: origin })).status, 401);
-    assert.equal((await create(input, { ...owner, Origin: "https://other.example" })).status, 403);
+    const denied = await create(input, { ...owner, Origin: "https://other.example" });
+    assert.equal(denied.status, 403);
+    assert.equal(denied.headers.get("X-Workbench-Upload"), "1");
     assert.equal((await create({ ...input, id: "../outside" })).status, 400);
     assert.equal((await create({ ...input, size: source.length + 1 })).status, 413);
     assert.deepEqual(await (await create(input)).json(), { offset: 0, chunk_size: uploadChunkBytes, checksums: [] });

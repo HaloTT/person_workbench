@@ -59,13 +59,28 @@ async function request(path, { data, post, blob, onProgress, signal } = {}) {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open(data || post || blob ? "POST" : "GET", endpoint + path);
+    // zrok supports this opt-out for API clients. It does not grant a workbench session.
+    xhr.setRequestHeader("skip_zrok_interstitial", "1");
     xhr.responseType = "json";
     xhr.timeout = blob ? 300_000 : 120_000;
     if (data || blob) xhr.setRequestHeader("Content-Type", blob ? "application/octet-stream" : "application/json");
     if (onProgress) xhr.upload.addEventListener("progress", event => onProgress(event.loaded));
     xhr.onload = () => {
-      if (xhr.status >= 200 && xhr.status < 300 && xhr.response) resolve(xhr.response);
-      else if (xhr.status >= 200 && xhr.status < 300) reject(requestError(502, { message: "没有收到工作台的上传确认。" }));
+      const { status, response } = xhr;
+      const ok = status >= 200 && status < 300;
+      if (!xhr.getResponseHeader("X-Workbench-Upload")) {
+        const html = /^text\/html(?:\s*;|$)/iu.test(xhr.getResponseHeader("Content-Type") ?? "");
+        if (status === 403 && !response) {
+          return reject(requestError(status, { message: "公网转发可能拦截了上传（HTTP 403）。" }));
+        }
+        if (ok && html) {
+          const error = requestError(502, { message: "公网入口返回了网页。请在同一浏览器重新打开工作台地址，若看到 Visit Share，先确认访问。" });
+          error.requiresConfirmation = true;
+          return reject(error);
+        }
+      }
+      if (ok && response) resolve(response);
+      else if (ok) reject(requestError(502, { message: "没有收到工作台的上传确认。" }));
       else reject(requestError(xhr.status, xhr.response));
     };
     const abort = () => xhr.abort();
@@ -227,7 +242,7 @@ export function createResumableUploader() {
           throw requestError(410, { message: "续传记录已过期，请重新上传。" });
         }
         const retry = [0, 408, 409, 429].includes(error.status) || error.status >= 500;
-        if (!retry || attempt >= 2 || (navigator.onLine === false && error.status === 0)) throw error;
+        if (!retry || error.requiresConfirmation || attempt >= 2 || (navigator.onLine === false && error.status === 0)) throw error;
         onStatus("连接中断，正在重新核对上传进度…");
         await new Promise(resolve => setTimeout(resolve, 700 * (attempt + 1)));
       }

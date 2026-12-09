@@ -338,6 +338,10 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
           ownerAccess: remoteWorkspace ? remoteWorkspace.hasSession(req) : !readingOnly && canOpenWorkspace(req) });
       }
       const pathname = url.pathname;
+      const uploadSession = uploadSessionPath.exec(pathname);
+      if (resumable && (pathname === "/api/upload-sessions" || uploadSession)) {
+        res.setHeader("X-Workbench-Upload", "1");
+      }
       const uploadControl = uploadControlPath.exec(pathname);
       if (uploadControl) {
         const local = req.socket.localAddress?.replace(/^::ffff:/i, "");
@@ -605,8 +609,7 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
         }
         return await withUpload(res, uploads, async () => json(res, await resumable.create(await jsonBody(req))));
       }
-      const uploadSession = resumable && uploadSessionPath.exec(pathname);
-      if (uploadSession) {
+      if (resumable && uploadSession) {
         const [, id, complete] = uploadSession;
         if (req.method === "GET" && !complete) return json(res, await resumable.status(id));
         if (req.method === "POST") {
