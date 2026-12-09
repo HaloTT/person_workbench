@@ -25,10 +25,37 @@ const styles = `  <style>
     #transcript .transcript-line:focus { outline:2px solid var(--green); outline-offset:2px; background:var(--wash); }
   </style>`;
 
-export function renderReadingFeedbackPanel(html, taskId) {
+const personalStyles = `<style>
+    #reading-personal-text { display:grid; gap:.65rem; padding:.75rem 0 1rem; margin-bottom:1rem; border-bottom:1px solid var(--line); scroll-margin-top:5rem; }
+    #reading-personal-text textarea { width:100%; min-width:0; min-height:6rem; box-sizing:border-box; padding:.7rem; border:1px solid var(--line); border-radius:.45rem; background:var(--note-overlay); color:var(--ink); font:inherit; resize:vertical; }
+    #reading-personal-text textarea:focus-visible { outline:2px solid var(--green); outline-offset:2px; }
+    #reading-personal-text pre { white-space:pre-wrap; overflow-wrap:anywhere; max-height:14rem; overflow:auto; font:inherit; }
+    .personal-text-actions { display:flex; flex-wrap:wrap; align-items:center; gap:.4rem .75rem; }
+    .personal-text-actions [role="status"] { color:var(--muted); font-size:.91rem; }
+    .personal-text-actions [role="status"].feedback-error { color:var(--feedback-error); }
+  </style>`;
+
+export function renderReadingFeedbackPanel(html, taskId, personalText = false) {
   const endpoint = "/api/reading-feedback/" + encodeURIComponent(taskId);
+  const editor = personalText ? `
+    <form id="reading-personal-text" autocomplete="off" data-endpoint="${endpoint}/personal-text">
+      <h3><label for="reading-personal-input">我的笔记</label></h3>
+      <textarea id="reading-personal-input" data-personal-text rows="5" maxlength="65536" disabled></textarea>
+      <div data-personal-conflict hidden>
+        <p>另一处已保存的内容</p>
+        <pre></pre>
+        <button type="button" data-personal-use-latest>采用该版本</button>
+      </div>
+      <div class="personal-text-actions">
+        <button type="submit" class="feedback-primary" data-personal-text-save disabled>保存笔记</button>
+        <button type="button" data-personal-retry hidden>重试加载</button>
+        <span data-personal-text-status role="status" aria-live="polite">正在读取个人笔记…</span>
+      </div>
+    </form>
+    <script type="module" src="/reading-personal-text.js"></script>` : "";
   const panel = `  <section class="reading-feedback" id="reading-feedback" aria-labelledby="reading-feedback-title" data-endpoint="${endpoint}">
     <h2 id="reading-feedback-title">阅读反馈</h2>
+    ${editor}
     <noscript><p>在支持脚本的浏览器中打开这篇笔记，即可提交阅读反馈。</p></noscript>
     <p data-feedback-status role="status" hidden></p>
     <p data-feedback-error role="alert" hidden></p>
@@ -46,8 +73,9 @@ export function renderReadingFeedbackPanel(html, taskId) {
     </div>
   </section>
   <script defer src="/reading-feedback.js"></script>`;
-  const document = html.replace("</head>", () => styles + "\n</head>").replace("</header>",
-    '<a class="reading-feedback-link" href="#reading-feedback">阅读反馈</a></header>');
+  const document = html.replace("</head>", () => styles + (personalText ? personalStyles : "") + "\n</head>").replace("</header>",
+    '<a class="reading-feedback-link" href="#reading-feedback">阅读反馈</a>' +
+    (personalText ? '<a class="reading-feedback-link" href="#reading-personal-text">我的笔记</a>' : "") + '</header>');
   return document.includes(marker)
     ? document.replace(marker, () => panel)
     : document.replace("</main>", () => panel + "\n</main>");

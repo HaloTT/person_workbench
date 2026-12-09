@@ -38,6 +38,10 @@ export function createReadingFeedbackStore(db) {
       task_id TEXT PRIMARY KEY REFERENCES submissions(id),
       read_at INTEGER NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS reading_personal_text (
+      task_id TEXT PRIMARY KEY REFERENCES submissions(id),
+      text TEXT NOT NULL, revision INTEGER NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS reading_exercises (
       task_id TEXT PRIMARY KEY REFERENCES submissions(id),
       questions TEXT NOT NULL
@@ -63,6 +67,11 @@ export function createReadingFeedbackStore(db) {
   const markRead = db.prepare(`INSERT INTO reading_progress (task_id, read_at) VALUES (?, ?)
     ON CONFLICT (task_id) DO NOTHING`);
   const clearRead = db.prepare("DELETE FROM reading_progress WHERE task_id = ?");
+  const selectText = db.prepare("SELECT text, revision FROM reading_personal_text WHERE task_id = ?");
+  const insertText = db.prepare(`INSERT INTO reading_personal_text(task_id, text, revision) VALUES (?, ?, 1)
+    ON CONFLICT(task_id) DO NOTHING RETURNING text, revision`);
+  const updateText = db.prepare(`UPDATE reading_personal_text SET text = ?, revision = revision + 1
+    WHERE task_id = ? AND revision = ? AND text <> ? RETURNING text, revision`);
   const saveExercise = db.prepare(`INSERT INTO reading_exercises (task_id, questions) VALUES (?, ?)
     ON CONFLICT (task_id) DO NOTHING`);
   const selectQuestions = db.prepare("SELECT questions FROM reading_exercises WHERE task_id = ?");
@@ -118,6 +127,23 @@ export function createReadingFeedbackStore(db) {
     return get(taskId);
   }
 
+  function getPersonalText(taskId) {
+    requireArchived(taskId);
+    return selectText.get(taskId) ?? { text: "", revision: 0 };
+  }
+
+  function savePersonalText(taskId, input) {
+    requireArchived(taskId);
+    const { text, revision } = input ?? {};
+    if (typeof text !== "string" || text.length > 65_536) throw feedbackError(400, "请输入 65,536 字符以内的笔记。");
+    if (!Number.isSafeInteger(revision) || revision < 0) throw feedbackError(400, "请重新读取笔记版本。");
+    const saved = revision === 0 ? insertText.get(taskId, text) : updateText.get(text, taskId, revision, text);
+    if (saved) return saved;
+    const current = getPersonalText(taskId);
+    if (current.text === text) return current;
+    throw feedbackError(409, "笔记已在别处更新，请查看最新内容后再保存。");
+  }
+
   function saveQuestions(taskId, questions) {
     requireArchived(taskId);
     saveExercise.run(taskId, JSON.stringify(storedQuestions(questions)));
@@ -145,5 +171,5 @@ export function createReadingFeedbackStore(db) {
       .map(row => ({ ...row, correct: Boolean(row.correct), evidence: JSON.parse(row.evidence) }));
   }
 
-  return { get, setRead, saveQuestions, answer, listEvidence };
+  return { get, setRead, getPersonalText, savePersonalText, saveQuestions, answer, listEvidence };
 }

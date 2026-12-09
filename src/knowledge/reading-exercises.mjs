@@ -133,5 +133,7 @@ export function createReadingFeedbackService({ store, generate = generateReading
     throw error(400, "请选择要提交的阅读反馈。");
   }
 
-  return { get, submit };
+  return { get, submit,
+    getPersonalText: id => feedback.getPersonalText(archived(id).id),
+    savePersonalText: (id, input) => feedback.savePersonalText(archived(id).id, input) };
 }

@@ -211,7 +211,7 @@ async function loadFeedback() {
 
 feedbackReload.addEventListener("click", loadFeedback);
 window.addEventListener("pageshow", event => {
-  if (event.persisted && !feedbackSignIn.hidden) void loadFeedback();
+  if (event.persisted && !feedbackSignIn.hidden) window.location.reload();
 });
 readButton.addEventListener("click", async () => {
   readButton.disabled = true;

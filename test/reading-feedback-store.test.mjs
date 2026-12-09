@@ -103,3 +103,39 @@ test("feedback rejects unfinished tasks and persists an explicitly empty prepare
     store.close();
   }
 });
+
+test("private text persists across reopening, detects concurrent edits and stays separate from the archive", async t => {
+  const directory = await mkdtemp(join(tmpdir(), "workbench-personal-text-"));
+  const path = join(directory, "workbench.sqlite");
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const first = openStore(path);
+  const note = archive(first, "personal-text-first", "合成旧笔记");
+  const other = archive(first, "personal-text-second", "另一份笔记");
+  const value = "自己的体会 📝\n  保留空格和 <em>原文</em>\n";
+  try {
+    assert.deepEqual(first.readingFeedback.getPersonalText(note.id), { text: "", revision: 0 });
+    assert.equal(first.readingFeedback.savePersonalText(note.id, { text: value, revision: 0 }).text, value);
+  } finally { first.close(); }
+  const second = openStore(path);
+  try {
+    const feedback = second.readingFeedback;
+    const existing = feedback.getPersonalText(note.id);
+    assert.equal(existing.text, value);
+    assert.equal(existing.revision, 1);
+    assert.equal(feedback.getPersonalText(other.id).text, "");
+    assert.deepEqual(feedback.get(note.id), initialState);
+    assert.deepEqual(feedback.listEvidence(), []);
+    assert.deepEqual(second.findById(note.id).note, note.note);
+    assert.deepEqual(feedback.savePersonalText(note.id, { text: value, revision: 0 }), existing);
+    assert.throws(() => feedback.savePersonalText(note.id, { text: "旧窗口", revision: 0 }), { statusCode: 409 });
+    const edit = feedback.savePersonalText(note.id, { text: "修改后的想法", revision: existing.revision });
+    const clear = feedback.savePersonalText(note.id, { text: "", revision: edit.revision });
+    assert.equal(clear.text, "");
+    assert.equal(clear.revision, edit.revision + 1);
+    assert.throws(() => feedback.savePersonalText(note.id, { text: "旧草稿", revision: 0 }), { statusCode: 409 });
+    assert.throws(() => feedback.savePersonalText(note.id, { text: "过".repeat(65537), revision: clear.revision }), { statusCode: 400 });
+    assert.throws(() => feedback.savePersonalText(note.id, null), { statusCode: 400 });
+    assert.throws(() => feedback.savePersonalText(note.id, { text: "缺少版本" }), { statusCode: 400 });
+    assert.throws(() => feedback.getPersonalText("不存在"), { statusCode: 404 });
+  } finally { second.close(); }
+});

@@ -40,6 +40,7 @@ const assets = new Map([
   ["/task-history.js", [new URL("./web/task-history.js", import.meta.url), "text/javascript"]],
   ["/goal-evidence.js", [new URL("./web/goal-evidence.js", import.meta.url), "text/javascript"]],
   ["/reading-title.js", [new URL("./web/reading-title.js", import.meta.url), "text/javascript"]],
+  ["/reading-personal-text.js", [new URL("./web/reading-personal-text.js", import.meta.url), "text/javascript"]],
   ["/upload-preparation.js", [new URL("./web/upload-preparation.js", import.meta.url), "text/javascript"]],
   ["/upload-compression-worker.js", [new URL("./web/upload-compression-worker.js", import.meta.url), "text/javascript"]],
   ["/progress-time.js", [new URL("./web/progress-time.js", import.meta.url), "text/javascript"]],
@@ -66,7 +67,7 @@ async function readMediaLibrary(pathname, gzip) {
 const uuid = "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}";
 const taskPath = new RegExp(`^/api/tasks/(${uuid})(?:/(retry|summarize))?$`, "i");
 const goalPath = new RegExp(`^/api/goals/(${uuid})(?:/(interview|evidence))?$`, "i");
-const feedbackPath = new RegExp(`^/api/reading-feedback/(${uuid})$`, "i");
+const feedbackPath = new RegExp(`^/api/reading-feedback/(${uuid})(/personal-text)?$`, "i");
 const noteTitlePath = new RegExp(`^/api/notes/(${uuid})/title$`, "i");
 const readingPath = new RegExp(`^/(notes|transcripts)/(${uuid})/$`, "i");
 const mediaPath = /^\/uploads\/([0-9a-f]{64})$/;
@@ -138,8 +139,8 @@ async function pluginForm(req, multipartForm) {
   throw error(415, "请使用插件页面提交表单。");
 }
 
-async function jsonBody(req) {
-  const body = await textBody(req, 32_768);
+async function jsonBody(req, limit = 32_768) {
+  const body = await textBody(req, limit);
   try { return JSON.parse(body); }
   catch { throw error(400, "无法读取提交内容。"); }
 }
@@ -151,7 +152,7 @@ function webTask(task) {
     ...(has_transcript ? { transcript_url: `/transcripts/${task_id}/` } : {}) };
 }
 
-async function sendReadingPage(res, workbench, id, url, { feedback, canRename, refreshPlayback, signedUploadUrl }) {
+async function sendReadingPage(res, workbench, id, url, { feedback, ownerAccess, refreshPlayback, signedUploadUrl }) {
   const download = url.searchParams.get("download") === "html";
   const html = await workbench.renderReadingPage(id, { online: !download, refreshPlayback, signedUploadUrl });
   if (!html) throw error(404, "阅读页尚未生成。");
@@ -163,8 +164,8 @@ async function sendReadingPage(res, workbench, id, url, { feedback, canRename, r
   parameters.set("download", "html");
   const href = url.pathname + "?" + parameters.toString().replaceAll("&", "&amp;");
   let page = html.replace("</header>", () => `<a href="${href}" download>下载 HTML</a></header>`);
-  if (feedback) page = renderReadingFeedbackPanel(page, id);
-  if (canRename && workbench.renameVideoNote) page = renderReadingTitleEditor(page, id);
+  if (feedback) page = renderReadingFeedbackPanel(page, id, ownerAccess && Boolean(workbench.readingFeedback.savePersonalText));
+  if (ownerAccess && workbench.renameVideoNote) page = renderReadingTitleEditor(page, id);
   return response(res, 200, "text/html", page);
 }
 
@@ -334,7 +335,7 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
         }
         const signedUploadUrl = `/results/${id}/video?${url.searchParams}`;
         return await sendReadingPage(res, workbench, id, url, { feedback: canUseFeedback, refreshPlayback: true, signedUploadUrl,
-          canRename: remoteWorkspace ? remoteWorkspace.hasSession(req) : !readingOnly && canOpenWorkspace(req) });
+          ownerAccess: remoteWorkspace ? remoteWorkspace.hasSession(req) : !readingOnly && canOpenWorkspace(req) });
       }
       const pathname = url.pathname;
       const uploadControl = uploadControlPath.exec(pathname);
@@ -565,6 +566,15 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
       const feedbackMatch = feedbackPath.exec(pathname);
       if (feedbackMatch && workbench.readingFeedback) {
         const id = feedbackMatch[1].toLowerCase();
+        if (feedbackMatch[2]) {
+          if (req.method === "GET") return json(res, workbench.readingFeedback.getPersonalText(id));
+          if (req.method !== "PUT") throw error(405, "请读取或保存个人笔记。");
+          if (req.headers["content-type"]?.split(";", 1)[0] !== "application/json") {
+            throw error(415, "请在阅读页保存个人笔记。");
+          }
+          const input = (await jsonBody(req, 512 * 1024)) ?? {};
+          return json(res, workbench.readingFeedback.savePersonalText(id, input));
+        }
         if (req.method === "GET") return json(res, workbench.readingFeedback.get(id));
         if (req.method === "POST") {
           if (req.headers["content-type"]?.split(";", 1)[0] !== "application/json") {
@@ -678,7 +688,7 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
           return response(res, 200, "text/html", renderTimedTranscript(transcript, { hasUpload }));
         }
         return await sendReadingPage(res, workbench, id.toLowerCase(), url,
-          { feedback: workbench.readingFeedback, canRename: true, refreshPlayback: Boolean(remoteWorkspace) });
+          { feedback: workbench.readingFeedback, ownerAccess: true, refreshPlayback: Boolean(remoteWorkspace) });
       }
       const media = mediaPath.exec(pathname);
       if (media && (head || req.method === "GET")) return await streamVideo(req, res, await workbench.getUpload(media[1]));
