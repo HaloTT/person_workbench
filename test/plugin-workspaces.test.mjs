@@ -6,7 +6,43 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { loadPluginWorkspaces } from "../src/entries/plugin-workspaces.mjs";
+import { startConfiguredPlugins } from "../src/entries/local-plugins.mjs";
 import { createWebServer } from "../src/entries/web-server.mjs";
+
+test("a plugin worker and its rendered page receive the same encoded instance path", async t => {
+  const dataDirectory = await mkdtemp(join(tmpdir(), "workspace-path-"));
+  const file = join(dataDirectory, "plugins.json");
+  const module = join(dataDirectory, "example.mjs");
+  t.after(async () => {
+    await Promise.all([unlink(file), unlink(module)]);
+    await rmdir(dataDirectory);
+  });
+  await writeFile(module, `
+    export async function start({ workspacePath, notify }) {
+      await notify({ id: "example-page", text: workspacePath + "/history" });
+    }
+    export function createWebWorkspace() {
+      return { title: "示例", pages: [{ id: "history", title: "记录", render: ({ workspacePath }) => workspacePath }] };
+    }`, "utf8");
+  const ids = ["first-example", "示例 / 第二个"];
+  await writeFile(file, JSON.stringify({ plugins: ids.map(id => ({ id, module })) }));
+  const notices = new Map();
+  const stop = await startConfiguredPlugins({ file, notify: (id, notice) => notices.set(id, notice.text) });
+  t.after(stop);
+  const server = createWebServer({ workbench: {}, dataDirectory,
+    pluginWorkspaces: await loadPluginWorkspaces({ file, dataDirectory }) });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const base = "http://127.0.0.1:" + server.address().port;
+  for (const id of ids) {
+    const path = "/plugins/" + encodeURIComponent(id);
+    assert.equal(notices.get(id), path + "/history");
+    assert.equal((await fetch(base + notices.get(id))).status, 200);
+    const frame = await fetch(base + "/api" + path + "/pages/history");
+    assert.equal(await frame.text(), path);
+  }
+});
 
 test("configured plugin menus and child pages are local, with no configuration exposed", async t => {
   const dataDirectory = await mkdtemp(join(tmpdir(), "workspace-menu-"));

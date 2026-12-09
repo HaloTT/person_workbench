@@ -22,7 +22,9 @@
 
 ## 插件模块
 
-本机 ES 模块导出 `start({config, signal, notify, readArchivedNote, listArchivedNotes, generateStructured, publishReadingPage, registerWechatCommand, registerWechatAgentTool})`。可在其中安排定时任务，并返回可选的清理函数。退出或停用时，主体先触发 `signal`，再等待清理完成。请让启动尽快返回，并让后台请求和等待响应 `signal`。
+本机 ES 模块导出 `start({config, workspacePath, signal, notify, readArchivedNote, listArchivedNotes, generateStructured, publishReadingPage, registerWechatCommand, registerWechatAgentTool})`。可在其中安排定时任务，并返回可选的清理函数。退出或停用时，主体先触发 `signal`，再等待清理完成。请让启动尽快返回，并让后台请求和等待响应 `signal`。
+
+0.1.0 开发版开始向 `start` 提供 `workspacePath`，值与该实例页面的 `render` 收到的路径一致，形如 `/plugins/example-notice`。路径里的实例 ID 已进行 URL 编码。插件发布同站阅读页时，可在该路径后追加自己声明的页面 ID，例如 `${workspacePath}/history`，让读者打开对应的工作台页面。外网工作台的登录要求照常生效。兼容早期主体时，先检查 `workspacePath` 是否存在，再显示此入口。
 
 - `await notify({id, text, image?, imageFirst?, expiresAt?})` 接收非空的事件 ID 和正文。正文可包含完整的 HTTPS 链接。需要配图时传入 `image: {bytes, mimeType: "image/png"}`，其中 `bytes` 是最多 100 MiB 的 PNG 文件内容（`Uint8Array` 或 Node.js `Buffer`）。正文和图片一起入队，默认先发正文。传入 `imageFirst: true` 时，微信确认收到图片后再发正文。`expiresAt` 使用 Unix 毫秒时间戳，到期后丢弃待送达的正文或图片，事件 ID 继续用于去重。依赖图文顺序或到期行为的插件需要同时部署支持相应字段的主体版本。
 - 通知返回 `{id, status}`，其中 `queued` 表示已入队，`duplicate` 表示同一插件已使用过该 ID。重复提交保留首次的正文和配图。输入无效或入队失败会抛错，修正后可用原 ID 重试。未取得本人会话时，接收器保留待发内容。服务拒绝请求或同一步骤连续三次失败后，接收器暂停发送。

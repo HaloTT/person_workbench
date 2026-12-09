@@ -6,7 +6,7 @@ const pageId = /^[a-z0-9]+(?:-[a-z0-9]+)*$/u;
 export async function loadPluginWorkspaces({ file, dataDirectory }) {
   const plugins = await readConfiguredPlugins(file);
   return Promise.all(plugins.map(async entry => {
-    const path = "/plugins/" + encodeURIComponent(entry.id);
+    const path = entry.workspacePath;
     try {
       const { createWebWorkspace } = await import(entry.url);
       if (createWebWorkspace === undefined) return { id: entry.id, title: entry.id, path, pages: [] };

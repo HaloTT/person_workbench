@@ -29,7 +29,10 @@ export async function readConfiguredPlugins(file) {
     if (ids.has(entry.id)) throw new Error("插件配置中的 id 需要唯一。");
     ids.add(entry.id);
   }
-  return plugins.map(entry => ({ ...entry, url: pathToFileURL(resolve(dirname(file), entry.module)).href }));
+  return plugins.map(entry => ({ ...entry,
+    url: pathToFileURL(resolve(dirname(file), entry.module)).href,
+    workspacePath: "/plugins/" + encodeURIComponent(entry.id),
+  }));
 }
 
 export async function startConfiguredPlugins({ file, signal, notify, readArchivedNote, listArchivedNotes, publishReadingPage, registerWechatCommand, registerWechatAgentTool }) {
@@ -57,6 +60,7 @@ export async function startConfiguredPlugins({ file, signal, notify, readArchive
           lifecycle.throwIfAborted();
           const cleanup = await start({
             config: entry.config ?? {},
+            workspacePath: entry.workspacePath,
             signal: lifecycle,
             registerWechatCommand: registerWechatCommand && (command => {
               lifecycle.throwIfAborted();
