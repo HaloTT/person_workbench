@@ -18,6 +18,7 @@
     "cordis": "4.0.0-rc.14",
     "mediabunny": "1.66.5",
     "qrcode": "^1.5.4",
+    "saxes": "6.0.0",
     "zod": "^4.1.0"
   },
   "optionalDependencies": {
