@@ -38,6 +38,7 @@ const assets = new Map([
   ["/plugin-live.js", [new URL("./web/plugin-live.js", import.meta.url), "text/javascript"]],
   ["/wechat-compose.js", [new URL("./web/wechat-compose.js", import.meta.url), "text/javascript"]],
   ["/task-history.js", [new URL("./web/task-history.js", import.meta.url), "text/javascript"]],
+  ["/goal-evidence.js", [new URL("./web/goal-evidence.js", import.meta.url), "text/javascript"]],
   ["/reading-title.js", [new URL("./web/reading-title.js", import.meta.url), "text/javascript"]],
   ["/upload-preparation.js", [new URL("./web/upload-preparation.js", import.meta.url), "text/javascript"]],
   ["/upload-compression-worker.js", [new URL("./web/upload-compression-worker.js", import.meta.url), "text/javascript"]],
@@ -547,8 +548,8 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
       }
       const goalMatch = goalPath.exec(pathname);
       const goalAction = goalMatch?.[2]?.toLowerCase();
-      if (goalAction === "evidence" && req.method === "GET" && workbench.readingFeedback) {
-        return json(res, { evidence: workbench.readingFeedback.forGoal(goalMatch[1].toLowerCase()) });
+      if (goalAction === "evidence" && req.method === "GET" && workbench.getGoalEvidence) {
+        return json(res, workbench.getGoalEvidence(goalMatch[1].toLowerCase()));
       }
       if (goalAction === "interview" && ["GET", "POST"].includes(req.method)) {
         const result = req.method === "GET" ? await workbench.getGoalInterview(goalMatch[1])

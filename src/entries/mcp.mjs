@@ -29,6 +29,11 @@ export function createMcpServer(workbench) {
     ].join("\n")
   });
 
+  if (workbench.searchKnowledge) server.registerTool("search_knowledge", {
+    description: "按关键词查询本地知识库。返回原作时间码、主题页知识点、历史问答、首次自测依据及相关的自述、解释和实际应用记录。",
+    inputSchema: { query: text(300), limit: z.number().int().min(1).max(20).optional() },
+  }, tool(({ query, limit }) => workbench.searchKnowledge(query, { limit })));
+
   server.registerTool("submit_video", {
     description: "投递抖音分享文案或链接，返回任务 ID 和状态；同一原作共用已有结果。对失败的投递，用同一链接再次调用可重试。",
     inputSchema: { share_text: text(4096) }

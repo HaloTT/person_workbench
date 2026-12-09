@@ -2,8 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parsePage, renderPage } from "./markdown.mjs";
-
-const uuid = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
+import { readKnowledgeSource, verifyVideoReferences } from "./video-references.mjs";
 
 function plain(value, field) {
   if (typeof value !== "string" || !value.trim()) throw new Error(`请填写${field}。`);
@@ -31,35 +30,11 @@ function revision(content) { return createHash("sha256").update(content).digest(
 export function createKnowledgeWiki({ dataDirectory, store }) {
   const directory = join(dataDirectory, "wiki");
 
-  function source(id) {
-    if (!uuid.test(id)) throw new Error("来源需要完整的任务 UUID。");
-    const task = store.findById(id);
-    if (task?.status !== "complete" || !task.note) throw new Error(`找不到已归档视频笔记：${id}`);
-    const original = { ...task.note.source, title: task.source.title, duration_seconds: task.source.duration_seconds };
-    return { task_id: task.id, source: original, note: task.note, transcript: task.transcript ?? [] };
-  }
+  function source(id) { return readKnowledgeSource(store.findById, id); }
 
   function verifiedPage(input) {
     const sources = new Map();
-    function refs(entries) {
-      const result = new Map();
-      for (const reference of array(entries, "refs")) {
-        const { task_id, start, end } = reference ?? {};
-        if (!sources.has(task_id)) {
-          const entry = source(task_id);
-          const times = new Set([...entry.transcript, ...entry.note.highlights].map((r) => `${r.start}/${r.end}`));
-          const record = { id: entry.task_id, title: entry.note.title || entry.source.id, times };
-          sources.set(task_id, record);
-          sources.set(entry.task_id, record);
-        }
-        const record = sources.get(task_id);
-        if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end <= start || !record.times.has(`${start}/${end}`)) {
-          throw new Error(`原片没有可核对的区间 ${start}–${end} 秒（${record.id}）。请从 source 结果复制同一行的起止秒数。`);
-        }
-        result.set(`${record.id}/${start}/${end}`, { task_id: record.id, start, end });
-      }
-      return [...result.values()];
-    }
+    const refs = entries => verifyVideoReferences(entries, store.findById, sources);
     const name = pageName(input?.name);
     const kind = input.kind ?? "topic";
     if (!["topic", "qa"].includes(kind)) throw new Error("kind 需要是 topic 或 qa。");
@@ -133,6 +108,21 @@ export function createKnowledgeWiki({ dataDirectory, store }) {
     }
   }
 
+  function rememberAnswer({ messageId, question, answer, refs, related }) {
+    if (typeof messageId !== "string" || !messageId || !Array.isArray(refs) || !refs.length) {
+      throw new Error("留存问答需要消息标识和原片出处。");
+    }
+    const name = "微信问答-" + createHash("sha256").update(messageId).digest("hex").slice(0, 32);
+    const file = join(directory, name + ".md");
+    if (existsSync(file)) return read(name).questions[0];
+    try {
+      return save({ name, kind: "qa", questions: [{ question, answer, refs }], related }).questions[0];
+    } catch (error) {
+      if (existsSync(file)) return read(name).questions[0];
+      throw error;
+    }
+  }
+
   function check() {
     const all = new Set(names());
     const connected = new Set();
@@ -155,5 +145,5 @@ export function createKnowledgeWiki({ dataDirectory, store }) {
     for (const name of all) if (!connected.has(name)) warnings.push(`${name} 尚未与其他 Wiki 页面关联。`);
     return { ok: !errors.length, errors, warnings };
   }
-  return { source, list, names, read, save, check };
+  return { source, list, names, read, save, rememberAnswer, check };
 }

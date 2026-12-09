@@ -36,6 +36,20 @@ node scripts/workbench-web.mjs --lan
 
 抖音沿用现有解析。B 站和 YouTube 的字幕和音轨读取可使用 [yt-dlp](https://github.com/yt-dlp/yt-dlp)。把可执行文件加入 PATH，或在 `.workbench/local.env` 中设置 `WORKBENCH_YTDLP` 的绝对路径。能取得主办方的可靠带时间码字幕时，工作台也可直接用该字幕整理。国内切片可以单独回看，时间码对应实际用于生成笔记的版本。海外视频在点击来源后加载。
 
+## 从抖音收藏生成笔记
+
+按[抖音开放 CLI 安装指南](https://lf-aihub.douyinpic.com/obj/developer/douyin-open-cli/douyin-open-cli-installation-guide.md)安装工具，运行 `douyin-open-cli auth login`，使用本人抖音扫码授权。工作台调用同一份 CLI 的 `user favorites` 读取账号收藏。自定义安装位置可通过 `WORKBENCH_DOUYIN_CLI` 指定可执行文件。
+
+```powershell
+pnpm favorites --preview --count 10
+pnpm favorites
+pnpm favorites --folder "剪辑参考"
+```
+
+默认预览最近 20 条，每页可选 1 至 30 条。官方 CLI 返回下一页游标时，在提示下输入「更多」继续。官方 CLI 1.0.12 支持查询账号收藏。按名称读取某一夹时，`--folder` 会打开独立的抖音网页会话。在浏览器中登录本人账号，从「我的收藏」打开目标收藏夹并滚动到末尾，再回到终端按回车。工作台根据目录里的名称、收藏夹 ID 和连续分页核对范围，预览其中可投递的视频。同名冲突或分页缺失时会提示重试。
+
+先启动本机网页工作台，再输入编号（如 `1,3-5`）或「全部」来投递当前预览的作品。直接回车或使用 `--preview` 只查看。每条已受理作品都有独立任务号。终端关闭后，网页工作台继续转录和整理，已有笔记会复用。可在「最近任务」查看结果和重试失败项。
+
 ## 微信投递
 
 按下一节安装依赖并准备转录环境后，在准备常驻的电脑上绑定微信 ClawBot。用工作台所有者本人的微信扫描终端提示的本地二维码，在手机上确认。绑定后启动收件进程。
@@ -90,6 +104,8 @@ pnpm wechat run
 
 需要通过本机插件读取指定笔记或向绑定的本人会话发送提醒时，见[本机插件接入](docs/plugins.md)。
 
+启用主题晨报后，微信每天按设定时间收到与关键词匹配的 RSS 或 Atom 新内容，条目带有原文链接、时间和入选理由。本人可在同一会话发送「主题晨报 多看 降噪」或「主题晨报 屏蔽 广告」调整后续筛选。[主题晨报配置与反馈](plugins/topic-brief/README.md)
+
 ## Codex 本地投递
 
 在 Codex 里粘贴公开抖音分享文案，要求用 `person_workbench` 生成视频笔记。工作台识别原作、获取时间稿，Codex 根据时间稿整理内容，工作台将结果保存为 JSON 和可跳播的本地 HTML。同一原作的不同分享链接共用一个任务和笔记。
@@ -101,7 +117,7 @@ pnpm install
 codex mcp add person_workbench -- node (Resolve-Path scripts/mcp-server.mjs).Path
 ```
 
-重新连接 Codex 后，可以输入「用个人工作台处理这条抖音分享，生成摘要、带时间码的清理逐字稿和可回看的片段」。MCP 提供 `submit_video`、`get_video_task` 和 `save_video_note`。任务已完成时直接返回笔记，失败时再次提交可重试。
+重新连接 Codex 后，可以输入「用个人工作台处理这条抖音分享，生成摘要、带时间码的清理逐字稿和可回看的片段」。视频投递使用 `submit_video`、`get_video_task` 和 `save_video_note`。任务已完成时直接返回笔记，失败时再次提交可重试。换一个会话后可以说「在我的知识库里查采访降噪」，Codex 可调用 `search_knowledge` 查原作片段和过往记录。
 
 公开原作没有可用字幕时，从视频音轨本机转录。准备 FFmpeg、装有 `sherpa-onnx` 和 `numpy` 的 Python、SenseVoice 模型目录（含 `model.int8.onnx` 和 `tokens.txt`）以及 Silero VAD 模型。在本机的 `.workbench/local.env` 设置路径：
 
@@ -118,7 +134,7 @@ WORKBENCH_VAD_MODEL=C:/models/silero_vad.onnx
 
 在「我的目标」写下初步想法，本机 Codex 会逐轮提问。谈到足够具体时会给出草案，列出大目标、阶段性目标、各阶段的做法和完成条件。可以回来继续回答，也可以向 Agent 提出修改，确认后才将方案写进目标。目标可编辑或暂停。
 
-网页和微信为新视频生成笔记时，会请本机 Codex 参考活跃目标、已确认的方案、相关自测记录及少量相关的旧笔记和 Wiki 片段。有合适的内容时，阅读页会在「对你值得看」里标出理由和原片时间码。
+网页和微信为新视频生成笔记时，会请本机 Codex 参考活跃目标、已确认的方案、相关个人观察与首次自测、旧笔记，以及 Wiki 中有原片依据的知识点和问答。个人观察按类别、时间和原话提供背景。有合适的内容时，阅读页会在「对你值得看」里标出理由和原片时间码。
 
 「资料库已有相关内容」和「对已有资料有新补充」都带参照资料。缺少参照时显示「待和已有资料对照」。目标保存在本机 SQLite。重复投递已完成的原作会复用已有笔记。
 
@@ -129,12 +145,19 @@ WORKBENCH_VAD_MODEL=C:/models/silero_vad.onnx
 ```powershell
 pnpm knowledge --help
 pnpm knowledge sources
+pnpm knowledge search 镜头 去重
 pnpm knowledge list
 pnpm knowledge evidence
 pnpm knowledge check
 ```
 
 主题页和问答保存在 `.workbench/wiki/`。SQLite 提供已存档的视频笔记和原始时间稿，Wiki 引用任务 ID 和原片时间范围。运行 `pnpm knowledge evidence <关键词>` 可按知识点、目标名称、视频标题或引文查找作答记录。Codex 使用已有的会话来归纳和问答。
+
+用 `pnpm knowledge goals` 查到目标 ID 后，可以向 `pnpm knowledge observe` 的标准输入提供 JSON，记录对某个知识点的自述、用自己的话解释或实际应用。每次观察保留原话和时间，可附已核对的原片区间。`pnpm knowledge --help` 提供输入样例。到「我的目标 → 掌握证据 → 个人观察」展开知识点，或用 `pnpm knowledge observations --goal <目标 ID> --topic <知识点>` 按时间回看。超过一百条时用 `--offset 100` 继续读取。
+
+换一个会话后，仍可以用 `pnpm knowledge search <关键词>` 同时找回视频片段、知识点、之前保存的问答、首次作答和使用者的历史观察。用空格分隔的词需要全部命中。每类最多显示八条，每个片段保留自己的任务 ID 和时间范围。问答的空引用表示答案仍待核实。
+
+在本人微信私聊询问「我存的剪辑资料里，采访降噪怎么做？」时，助手可以从匹配的知识点或原片摘答，附上出处和时间码。开启「近期对话记忆」后，原问题和这段有依据的答复会存入本地 Wiki，之后可按主题找回。查询过往问答、自测或掌握记录时只展示检索结果。
 
 ## 生成的文件
 
@@ -182,13 +205,14 @@ person_workbench/
 ├── scripts/
 │   ├── build-note.mjs             JSON → HTML 命令
 │   ├── mcp-server.mjs             本机 MCP 启动入口
+│   ├── workbench-favorites.mjs    本人抖音收藏预览与批量投递
 │   ├── workbench-wechat.mjs       微信绑定与投递入口
 │   ├── workbench-knowledge.mjs    本地 Wiki 读取、写入和校验
 │   └── workbench-web.mjs          网页与局域网服务启动入口
 ├── src/
 │   ├── local-workbench.mjs        网页与 MCP 共用的本机配置
 │   ├── entries/                  MCP、网页、微信和上传入口
-│   ├── knowledge/                知识页存储、查询和引用校验
+│   ├── knowledge/                目标、知识页、掌握记录、引用校验与检索
 │   ├── submissions/
 │   │   ├── workbench.mjs          串联投递、转录、存档和导出
 │   │   ├── douyin.mjs             解析抖音原作和公开播放来源
@@ -197,7 +221,8 @@ person_workbench/
 │   ├── video-notes/               视频笔记校验、HTML 生成和 Codex 摘要
 │   ├── note.html                 阅读页模板
 │   └── player.js                 跳播和进度控制
-└── test/                          MCP、存档、重试和本地上传回归测试
+├── plugins/topic-brief/           通用主题晨报、筛选偏好和期次记录
+└── test/                          工作台入口、业务模块和插件回归测试
 ```
 
 模块职责和依赖约定见[工程设计与编码规范](docs/agents/engineering.md)。运行 `pnpm test` 可验证投递、查重、重试和阅读页生成。

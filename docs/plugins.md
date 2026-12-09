@@ -22,17 +22,25 @@
 
 ## 插件模块
 
-本机 ES 模块导出 `start({config, signal, notify, readArchivedNote, generateStructured, publishReadingPage, registerWechatCommand, registerWechatAgentTool})`。可在其中安排定时任务，并返回可选的清理函数。退出或停用时，主体先触发 `signal`，再等待清理完成。请让启动尽快返回，并让后台请求和等待响应 `signal`。
+本机 ES 模块导出 `start({config, signal, notify, readArchivedNote, listArchivedNotes, generateStructured, publishReadingPage, registerWechatCommand, registerWechatAgentTool})`。可在其中安排定时任务，并返回可选的清理函数。退出或停用时，主体先触发 `signal`，再等待清理完成。请让启动尽快返回，并让后台请求和等待响应 `signal`。
 
 - `await notify({id, text, image?, imageFirst?, expiresAt?})` 接收非空的事件 ID 和正文。正文可包含完整的 HTTPS 链接。需要配图时传入 `image: {bytes, mimeType: "image/png"}`，其中 `bytes` 是最多 100 MiB 的 PNG 文件内容（`Uint8Array` 或 Node.js `Buffer`）。正文和图片一起入队，默认先发正文。传入 `imageFirst: true` 时，微信确认收到图片后再发正文。`expiresAt` 使用 Unix 毫秒时间戳，到期后丢弃待送达的正文或图片，事件 ID 继续用于去重。依赖图文顺序或到期行为的插件需要同时部署支持相应字段的主体版本。
 - 通知返回 `{id, status}`，其中 `queued` 表示已入队，`duplicate` 表示同一插件已使用过该 ID。重复提交保留首次的正文和配图。输入无效或入队失败会抛错，修正后可用原 ID 重试。未取得本人会话时，接收器保留待发内容。服务拒绝请求或同一步骤连续三次失败后，接收器暂停发送。
 - 微信的会话回复、投递回执和本人手动消息优先发送。已开始发送的插件图片或正文会完成当前步骤，再处理下一条。
 - 带图通知从首次暂停起有一小时的恢复期。期间本人向绑定的微信私聊发一条新消息，接收器取得有效会话后，沿用原发送 ID 续发失败的步骤。正文已获确认时只补发图片。重启保留步骤和原截止时间，重复的入站消息不会触发恢复。超过一小时的暂停记录留存待查。升级前已经暂停且未记录失败步骤的通知也保留待查，避免把已确认的正文再发一次。
 - `await readArchivedNote(taskId)` 读取现有存档里的任务，返回 `{taskId, title, summary, sourceUrl, highlights}`。每个片段有 `title`、`startSeconds` 和 `endSeconds`，没有原作链接时 `sourceUrl` 为 `null`。找不到任务或任务尚未归档时返回 `null`。
+- 0.1.0 开发版新增 `await listArchivedNotes({ tag, after, through, limit, cursor })`。它按一个完整标签、首次归档时间从新到旧查询，`after` 排他、`through` 包含，均为含时区的 ISO 日期时间。返回 `{ notes, nextCursor }`，每条笔记在单笔读取字段上增加 `archivedAt`。同一毫秒按任务 ID 降序；下一页沿用原条件并传入游标，末页游标为 `null`。每页默认 50 条，支持 1–100 条。无匹配返回空列表，参数无效或插件已停止时抛错。旧版主体可用 `typeof listArchivedNotes === "function"` 判断支持情况。升级前的存档没有可靠的首次归档时间，继续通过任务 ID 读取；重新投递或改标题均保留原归档时间。
 - `await generateStructured({prompt, schema, signal})` 调用工作台配置的 Codex CLI，使用最长 32,000 字符的提示和 JSON Schema，返回解析后的 JSON。该调用限制工具、文件写入和网页搜索。插件负责筛选提示中的材料、校验结果、保存业务状态和决定重试时机。CLI 失败、超时或任一信号取消会抛出错误。
 - `await publishReadingPage({id, html})` 归档一份单文件 HTML，返回工作台 HTTPS 短链接字符串。填写最长 200 个字符的页面 ID 和最多 2 MiB 的 UTF-8 HTML。同一插件使用相同 ID 重试会保留第一次成功归档的正文。可将完整链接交给 `notify`，发送及其重试由通知队列处理。无效输入或归档失败会抛出错误。
 
 只有配置 `WORKBENCH_WECHAT_PUBLIC_BASE_URL` 和 `WORKBENCH_WECHAT_PUBLIC_PORT` 的主体才提供 `publishReadingPage`。在合成示例的 `config` 中启用 `"readingPage": true` 可验证发布和通知。持有完整链接即可查看对应页面。链接沿用工作台已有的有效期配置，默认三天。升级前生成的签名长链接在原有效期内仍可打开。插件应原样使用返回的 URL。页面允许内联样式和用户点击跳转，浏览器禁用脚本、表单和外部资源加载。已有仅调用 `notify` 的插件沿用原接口。
+
+例如，下面的查询返回指定日期范围内首次归档且带「示例主题」标签的笔记。
+
+```js
+const window = { tag: "示例主题", after: "2026-12-01T08:00:00+08:00", through: "2026-12-02T08:00:00+08:00" };
+const { notes, nextCursor } = await listArchivedNotes({ ...window, limit: 10 });
+```
 
 图片参数在包含图片通知扩展的 0.1.0 开发版中可用。原有 `notify({id, text})` 调用和升级前已入队的文字通知可继续使用。在合成示例同时设置 `"readingPage": true` 和 `"image": true`，即可用独立的示例 ID 验证带链接的正文与 PNG 图片。
 

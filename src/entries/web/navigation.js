@@ -29,6 +29,17 @@ export function element(tag, className, content) {
   return node;
 }
 
+export function localLink(url, title) {
+  if (!url) return null;
+  try {
+    const target = new URL(url, window.location.href);
+    if (target.origin !== window.location.origin || !["http:", "https:"].includes(target.protocol)) return null;
+    const link = element("a", "action-link", title);
+    link.href = target.href;
+    return link;
+  } catch { return null; }
+}
+
 export function activityTimestamp(timestamp) {
   if (!Number.isFinite(timestamp) || timestamp <= 0) return null;
   const time = new Date(timestamp < 1e12 ? timestamp * 1000 : timestamp);

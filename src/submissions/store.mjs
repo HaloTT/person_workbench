@@ -3,9 +3,11 @@ import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { createGoalStore } from "../knowledge/goals.mjs";
+import { createMasteryStore } from "../knowledge/mastery.mjs";
 import { createReadingFeedbackStore } from "../knowledge/reading-feedback.mjs";
 import { openVideoDiscoveryStore } from "./video-discoveries.mjs";
 import { createUploadMediaStore } from "./upload-media-store.mjs";
+import { createArchivedNoteQuery } from "./archived-notes.mjs";
 
 const leaseDuration = 60 * 1000;
 
@@ -79,7 +81,7 @@ export function openStore(path) {
       status TEXT NOT NULL CHECK (status IN ('queued','transcribing','ready','complete','failed')),
       platform TEXT, source_id TEXT, source TEXT, transcript TEXT, note TEXT, error TEXT,
       lease_token TEXT, lease_until INTEGER,
-      merged_into TEXT REFERENCES submissions(id), deleted_at INTEGER,
+      merged_into TEXT REFERENCES submissions(id), deleted_at INTEGER, archived_at INTEGER,
       UNIQUE(platform, source_id)
     );
     CREATE TABLE IF NOT EXISTS share_urls (
@@ -89,10 +91,13 @@ export function openStore(path) {
       submission_id TEXT PRIMARY KEY REFERENCES submissions(id), queued INTEGER NOT NULL DEFAULT 0
     );
   `);
-  const hasDeletion = () => db.prepare("PRAGMA table_info(submissions)").all().some(column => column.name === "deleted_at");
-  if (!hasDeletion()) transaction(() => {
-    if (!hasDeletion()) db.exec("ALTER TABLE submissions ADD COLUMN deleted_at INTEGER");
-  });
+  for (const name of ["deleted_at", "archived_at"]) {
+    const missing = () => !db.prepare("PRAGMA table_info(submissions)").all().some(column => column.name === name);
+    if (missing()) transaction(() => {
+      if (missing()) db.exec(`ALTER TABLE submissions ADD COLUMN ${name} INTEGER`);
+    });
+  }
+  db.exec("CREATE INDEX IF NOT EXISTS submissions_archive_time ON submissions(archived_at DESC, id DESC) WHERE archived_at IS NOT NULL");
 
   const byId = db.prepare(`
     SELECT task.* FROM submissions lookup
@@ -139,6 +144,43 @@ export function openStore(path) {
     ORDER BY rowid DESC LIMIT ? OFFSET ?`);
   function listArchivedSources(title = "", limit = 50, offset = 0) {
     return archivedSources.all(title.trim(), limit, offset);
+  }
+
+  const archivedClips = db.prepare(`
+    WITH clips AS (
+      SELECT s.rowid AS sequence, s.id AS task_id, json_extract(s.note, '$.title') AS title,
+        row.value AS clip, 0 AS priority,
+        trim(coalesce(row.value ->> '$.title', '') || ' ' || coalesce(row.value ->> '$.summary', '')) AS text
+      FROM submissions s, json_each(s.note, '$.highlights') row
+      WHERE s.status = 'complete' AND s.merged_into IS NULL
+      UNION ALL
+      SELECT s.rowid, s.id, json_extract(s.note, '$.title'), row.value, 1,
+        trim(coalesce(row.value ->> '$.text', '') || ' ' || coalesce(row.value ->> '$.translation', ''))
+      FROM submissions s, json_each(s.note, '$.cleaned_transcript') row
+      WHERE s.status = 'complete' AND s.merged_into IS NULL
+      UNION ALL
+      SELECT s.rowid, s.id, json_extract(s.note, '$.title'), row.value, 2, row.value ->> '$.text'
+      FROM submissions s, json_each(s.transcript) row
+      WHERE s.status = 'complete' AND s.merged_into IS NULL
+    ), matches AS (
+      SELECT sequence, task_id, title, clip ->> '$.start' AS start, clip ->> '$.end' AS end, text, priority,
+        (SELECT count(*) FROM json_each($terms) WHERE instr(lower(text), value) > 0) AS hits
+      FROM clips WHERE text <> '' AND NOT EXISTS (
+        SELECT 1 FROM json_each($terms) WHERE instr(lower(coalesce(title, '') || ' ' || text), value) = 0
+      )
+    ), ranges AS (
+      SELECT *, row_number() OVER (PARTITION BY task_id, start, end ORDER BY hits DESC, priority) AS copy
+      FROM matches WHERE typeof(start) IN ('integer','real') AND typeof(end) IN ('integer','real')
+        AND start >= 0 AND end > start
+    ), ranked AS (
+      SELECT *, row_number() OVER (PARTITION BY task_id ORDER BY hits DESC, priority, start, end) AS position
+      FROM ranges WHERE copy = 1
+    )
+    SELECT task_id, title, start, end, text FROM ranked
+    ORDER BY hits DESC, position, sequence DESC LIMIT $limit
+  `);
+  function searchArchivedClips(terms, limit) {
+    return archivedClips.all({ terms: JSON.stringify(terms), limit });
   }
 
   function transaction(action) {
@@ -326,9 +368,9 @@ export function openStore(path) {
         throw new Error("需要先取得时间稿，才能保存视频笔记。");
       }
       const saved = archiveNote(note, task.source);
-      db.prepare(`UPDATE submissions SET status = 'complete', note = ?, error = NULL,
+      db.prepare(`UPDATE submissions SET status = 'complete', note = ?, archived_at = ?, error = NULL,
         lease_token = NULL, lease_until = NULL WHERE id = ?`)
-        .run(JSON.stringify(saved), task.id);
+        .run(JSON.stringify(saved), Date.now(), task.id);
       return findById(task.id);
     });
   }
@@ -340,14 +382,16 @@ export function openStore(path) {
   function renameNote(id, title) { return Boolean(updateNoteTitle.run(title, id).changes); }
 
   return {
+    listArchivedNotes: createArchivedNoteQuery(db),
     uploadMedia: createUploadMediaStore(db, transaction),
     discovery: openVideoDiscoveryStore(db),
     goals: createGoalStore(db),
+    mastery: createMasteryStore(db, findById, transaction),
     readingFeedback: createReadingFeedbackStore(db),
     findByShareUrl, findById, findBySource, listRecent, findPendingUploadSummary,
     nextWechatUploadResult: () => pendingWechatUploadResult.get(),
     markWechatUploadResultQueued: id => queuedWechatUploadResult.run(id),
-    listArchivedSources, recordResolutionFailure, registerSource, deleteTask, restoreArchivedTask,
+    listArchivedSources, searchArchivedClips, recordResolutionFailure, registerSource, deleteTask, restoreArchivedTask,
     claimTranscription, renewTranscription, markTranscriptReady, markTranscriptionFailed,
     claimSummary, renewSummary, markSummaryFailed, saveNote, renameNote,
     close: () => db.close()

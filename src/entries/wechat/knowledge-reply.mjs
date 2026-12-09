@@ -1,0 +1,63 @@
+import { selectCitedAnswer } from "../../knowledge/cited-answer.mjs";
+
+function excerpt(text, limit = 120) {
+  return String(text ?? "").replace(/\s+/gu, " ").trim().slice(0, limit);
+}
+
+function time(seconds) {
+  const whole = Math.floor(seconds);
+  return Math.floor(whole / 60) + ":" + String(whole % 60).padStart(2, "0");
+}
+
+function observationLines(records, references) {
+  const labels = { self_report: "自述", explanation: "解释", application: "实际应用" };
+  return records.map(item => {
+    const refs = item.refs.length ? references(item.refs) : "";
+    const date = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Shanghai" }).format(new Date(item.observed_at));
+    return `${date} · ${labels[item.kind]} · ${excerpt(item.topic, 60)}\n${excerpt(item.text)}${refs ? "（" + refs + "）" : ""}`;
+  });
+}
+
+export async function knowledgeReply({ searchKnowledge, query, urlFor, answerRequested, rememberAnswer }) {
+  const result = await searchKnowledge(query, { limit: 2 });
+  const { clips, points, questions, feedback, observations = [] } = result;
+  const sources = new Map();
+  function cite({ task_id: id, start, end }) {
+    if (!sources.has(id)) sources.set(id, sources.size + 1);
+    return `[${sources.get(id)}] ${time(start)}–${time(end)}`;
+  }
+  function references(refs) {
+    if (!refs.length) return "出处待核实";
+    const links = refs.slice(0, 2).map(cite).join("、");
+    return refs.length > 2 ? `${links}（共 ${refs.length} 处，展示前两处）` : links;
+  }
+  const draft = answerRequested && selectCitedAnswer(result, query);
+  let sections;
+  if (draft) {
+    let answer = draft;
+    let warning;
+    if (rememberAnswer) {
+      try { answer = await rememberAnswer(draft) ?? draft; }
+      catch { warning = "这次问答未能存入知识库。"; }
+    }
+    sections = [answer.answer, references(answer.refs)];
+    if (warning) sections.push(warning);
+  } else {
+    sections = [
+      ["原作片段", clips.map(clip => `${cite(clip)} 《${excerpt(clip.title, 60)}》 ${excerpt(clip.text)}`)],
+      ["知识点", points.map(point => `${excerpt(point.text)}（${references(point.refs)}）`)],
+      ["之前的问答", questions.map(item => `${excerpt(item.question, 80)}\n${excerpt(item.answer)}（${references(item.refs)}）`)],
+      ["首次作答", feedback.map(item => `${excerpt(item.topic, 60)} · ${item.correct ? "答对" : "答错"}\n${cite({ task_id: item.task_id, ...item.evidence })} ${excerpt(item.evidence.quote)}`)],
+      ["掌握记录", observationLines(observations, references)],
+    ].filter(([, lines]) => lines.length).map(([heading, lines]) => [heading, ...lines].join("\n"));
+    if (answerRequested && sections.length) sections.unshift("目前找到以下相关记录，原片中尚未找到能直接回答的摘录。");
+  }
+  if (!sections.length) return `知识库中还没有找到与「${query}」匹配的资料。`;
+  const links = await Promise.all([...sources].map(async ([id, number]) => {
+    let link;
+    try { link = await urlFor?.(id); } catch { /* Keep the task reference if the reading link is unavailable. */ }
+    return `[${number}] ${link || "笔记 " + id}`;
+  }));
+  if (links.length) sections.push(links.join("\n"));
+  return sections.join("\n\n");
+}

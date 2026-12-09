@@ -283,7 +283,7 @@ progress::-webkit-progress-value { background: var(--green); }
 .goal-evidence-topic summary .goal-evidence-count { display: inline-block; margin-inline-start: .65rem; }
 .goal-evidence-attempt { border-inline-start: 2px solid var(--line); padding: .2rem .75rem; margin: .2rem 0 .75rem .3rem; }
 .goal-evidence-attempt .action-link { justify-content: flex-start; padding-inline: 0 .25rem; }
-.goal-evidence-attempt blockquote { margin: 0; font-size: .88rem; }
+.goal-evidence-attempt blockquote { margin: 0; font-size: .88rem; white-space: pre-wrap; }
 @media (max-width: 46rem) {
   .entry-grid { grid-template-columns: 1fr; }
   .bar { min-height: 3.6rem; }

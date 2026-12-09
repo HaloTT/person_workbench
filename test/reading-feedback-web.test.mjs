@@ -95,7 +95,11 @@ test("signed notes contain owner feedback controls without exposing or accepting
     assert.ok((await (await post({ action: "read", read: true })).json()).read_at);
     const evidencePath = "/api/goals/" + goal.id + "/evidence";
     const goalEvidence = async () => (await request(evidencePath, { headers: { Cookie: cookie } })).json();
-    assert.deepEqual(await goalEvidence(), { evidence: [] });
+    assert.deepEqual(await goalEvidence(), { evidence: [], observations: [] });
+    const observation = store.mastery.record({ goal_id: goal.id, topic: "剪辑项目导出", kind: "self_report",
+      text: "我还记得剪辑项目导出的步骤。" });
+    assert.equal((await request(evidencePath + signed.search)).status, 401);
+    assert.deepEqual((await goalEvidence()).observations, [observation]);
 
     assert.equal((await post({ action: "prepare" })).status, 202);
     assert.match((await waitFor(state => state.prepare_error)).prepare_error, /稍后重试/);
@@ -123,6 +127,9 @@ test("signed notes contain owner feedback controls without exposing or accepting
     assert.deepEqual(recompute({ taskId: "next", source, note }).mastery, [
       { goal_id: goal.id, topic: "剪辑项目导出", result: "review" },
     ]);
+    assert.deepEqual(recompute({ taskId: "next", source, note }).observations, [{
+      goal_id: goal.id, topic: observation.topic, kind: "self_report", text: observation.text, observed_at: observation.observed_at,
+    }]);
   } finally {
     start.resolve();
     if (server.listening) await new Promise(resolve => server.close(resolve));

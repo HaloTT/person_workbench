@@ -95,6 +95,10 @@ export function createPersonalizationContext({ goals, wiki, store }) {
       for (const point of page.points) {
         for (const ref of point.refs) consider("wiki", name, point.text, ref.task_id, ref);
       }
+      for (const entry of page.questions) {
+        const text = `问：${compact(entry.question, 90)} 答：${compact(entry.answer, 200)}`;
+        for (const ref of entry.refs) consider("wiki", name, text, ref.task_id, ref);
+      }
     }
 
     const evidence = [];
@@ -105,7 +109,8 @@ export function createPersonalizationContext({ goals, wiki, store }) {
         const origin = archive(item.task_id);
         if (!origin || origin.id === taskId) continue;
         const matches = row => row.start === item.start && row.end === item.end;
-        if (!origin.note.highlights.some(matches) && !origin.transcript?.some(matches)) continue;
+        if (!origin.note.highlights.some(matches) && !origin.transcript?.some(matches) &&
+            !origin.note.cleaned_transcript?.some(matches)) continue;
         item.task_id = origin.id;
       }
       const group = item.type === "wiki" ? `wiki:${item.title}` : `note:${item.task_id}`;
@@ -118,6 +123,7 @@ export function createPersonalizationContext({ goals, wiki, store }) {
       if (evidence.length === 8) break;
     }
     const mastery = [];
+    const observations = [];
     for (const goal of selected) {
       const latest = new Set();
       for (const row of store.readingFeedback?.listEvidence({ goalId: goal.id, limit: 20 }) ?? []) {
@@ -127,8 +133,17 @@ export function createPersonalizationContext({ goals, wiki, store }) {
         if (score) mastery.push({ score, goal_id: goal.id, topic: compact(row.topic, 64),
           result: row.correct ? "correct" : "review" });
       }
+      for (const row of store.mastery.list({ goalId: goal.id, limit: 20 })) {
+        const text = compact(row.text, 200);
+        const score = overlap(personalizationTerms(row.topic + " " + text), current);
+        if (score) observations.push({ score, goal_id: goal.id, topic: compact(row.topic, 64), text,
+          kind: row.kind, observed_at: row.observed_at });
+      }
     }
-    return { goals: selected, evidence, mastery: mastery.sort((a, b) => b.score - a.score).slice(0, 8)
+    return { goals: selected, evidence,
+      observations: observations.sort((a, b) => b.score - a.score || b.observed_at.localeCompare(a.observed_at))
+        .slice(0, 6).map(({ score, ...row }) => row),
+      mastery: mastery.sort((a, b) => b.score - a.score).slice(0, 8)
       .map(({ goal_id, topic, result }) => ({ goal_id, topic, result })) };
   };
 }

@@ -21,9 +21,10 @@ import { configureRemoteWorkspace } from "../remote-workspace.mjs";
 import { createSuolShortener } from "./suol.mjs";
 import { compactVideoResultTitle } from "./video-result-title.mjs";
 import { createWechatAgentSteps } from "./agent-steps.mjs";
+import { knowledgeReply } from "./knowledge-reply.mjs";
 
 const decisions = { reply: "直接回复这条消息", answer: "依据已核对的资料作答", result: "领取指定的视频笔记",
-  goals: "查询当前目标", assistant_status: "查询助手任务进度", development: "准备开发方案",
+  goals: "查询当前目标", knowledge: "查询知识库与自测依据", assistant_status: "查询助手任务进度", development: "准备开发方案",
   clarify: "需要补充任务参数", capability_gap: "所需能力当前不可用",
   web_search: "查询公开网页", agent_tool: "选择已安装的 Agent 工具", agent_command: "选择已安装的插件指令",
   disabled: "所请求的能力已关闭" };
@@ -766,6 +767,22 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
           finish(row, assistantStatus(reply.ticket, row.ticket) || "我还没找到你说的那个助手任务。", null, true, rememberText);
           return true;
         }
+        if (reply.action === "knowledge") {
+          try {
+            const body = await knowledgeReply({ searchKnowledge: workbench.searchKnowledge, query: reply.query, urlFor,
+              answerRequested: reply.answerRequested,
+              rememberAnswer: rememberText && workbench.rememberKnowledgeAnswer && (answer => {
+                if (!readCapabilities()?.conversationHistory || signal?.aborted) return;
+                return workbench.rememberKnowledgeAnswer({ ...answer, question: rememberText,
+                  messageId: JSON.stringify([account.bot, account.owner, row.message_key]) });
+              }),
+            });
+            finish(row, body, null, true, rememberText);
+          } catch {
+            finish(row, "这次没能读取本地知识库，请稍后再查。", null, false, rememberText);
+          }
+          return true;
+        }
         if (reply.action === "goals") {
           let body;
           try { body = await goalStatus(row.ticket); } catch {
@@ -1030,7 +1047,8 @@ export async function runReceiver({ account, directory, dataDirectory, signal })
     if (shortenVideoUrl) console.log("微信视频解析短链已启用缩连网。");
     stopPlugins = await startConfiguredPlugins({
       file: process.env.WORKBENCH_PLUGINS_FILE, signal: stop,
-      notify: receiver.notify, readArchivedNote: workbench.readArchivedNote, registerWechatCommand: receiver.registerWechatCommand,
+      notify: receiver.notify, readArchivedNote: workbench.readArchivedNote, listArchivedNotes: workbench.listArchivedNotes,
+      registerWechatCommand: receiver.registerWechatCommand,
       registerWechatAgentTool: receiver.registerWechatAgentTool,
       publishReadingPage: readingLinks && process.env.WORKBENCH_WECHAT_PUBLIC_PORT
         ? (pluginId, { id, html } = {}) => publishPluginReadingPage({ dataDirectory, readingLinks, pluginId, id, html })

@@ -51,6 +51,27 @@ function reply(action, text = null, ticket = 0, facts = []) { return { action, t
 const examplePlan = { goal: "支持日期筛选", approach: "复用笔记列表查询并加入日期参数",
   impact: "笔记列表和查询接口", verification: "按日期筛选并核对列表" };
 
+test("owner knowledge lookup finds cited clips, earlier questions and first answers across conversations", async t => {
+  const ref = { task_id: "synthetic-note", start: 4, end: 10 };
+  const chat = conversation(t, {
+    respond(_input, actions) {
+      return actions.includes("knowledge") ? reply("knowledge", "合成方法") : reply("reply", "请先开启笔记查询。");
+    },
+    workbench: { searchKnowledge(query) {
+      assert.equal(query, "合成方法");
+      return { clips: [{ ...ref, title: "例子", text: "片段" }], points: [],
+        questions: [{ question: "为什么？", answer: "合成回答", refs: [ref] }],
+        feedback: [{ task_id: ref.task_id, topic: "方法", correct: false, evidence: { ...ref, quote: "原句" } }] };
+    } },
+  });
+  chat.reopen();
+  const body = await chat.ask("之前哪些笔记和自测讲过合成方法？");
+  for (const term of ["0:04–0:10", "为什么？", "答错", "原句", "synthetic-note"]) assert.ok(body.includes(term));
+  assert.equal((body.match(/synthetic-note/gu) || []).length, 1);
+  await chat.setCapabilities({ videoLookup: false });
+  assert.match(await chat.ask("再查一下合成方法"), /开启笔记查询/);
+});
+
 test("a natural public query and follow-up search only with the rewritten question and deliver sourced replies", async t => {
   const today = "今天 CCTV-5 的节目单";
   const tomorrow = "明天 CCTV-5 的节目单";

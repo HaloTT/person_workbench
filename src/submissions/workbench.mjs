@@ -3,8 +3,10 @@ import { access, mkdir, readFile, readdir, rename, rm, stat, writeFile } from "n
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
+import { readGoalEvidence } from "../knowledge/goals.mjs";
 import { renderVideoNote, validatePersonalPoints, validateVideoNote } from "../video-notes/render.mjs";
 import { createVideoDiscovery } from "./video-discoveries.mjs";
+import { archivedNoteView } from "./archived-notes.mjs";
 import { createUploadArchive } from "./upload-archive.mjs";
 import { dayMs, defaultRetentionDays } from "./upload-media-store.mjs";
 
@@ -39,7 +41,7 @@ async function writeArtifact(path, content) {
 }
 
 export function createWorkbench({ store, dataDirectory, extractShareUrl, resolveSource, transcribe, summarize,
-  autoSummarizeUploads = false, personalizationContext, recommend, goalInterviews, readingFeedback, discoverySearch,
+  autoSummarizeUploads = false, personalizationContext, recommend, goalInterviews, readingFeedback, searchKnowledge, rememberKnowledgeAnswer, discoverySearch,
   enableDiscovery = false, makeUploadRendition, now = Date.now }) {
   const activeJobs = new Map();
   const playbackSources = new Map();
@@ -243,13 +245,7 @@ export function createWorkbench({ store, dataDirectory, extractShareUrl, resolve
     if (typeof taskId !== "string" || !taskId.trim()) throw new Error("读取视频笔记需要任务 ID。");
     const task = store.findById(taskId);
     if (task?.status !== "complete" || !task.note) return null;
-    const { title, summary, source, highlights = [] } = task.note;
-    return {
-      taskId: task.id, title, summary, sourceUrl: source?.url ?? null,
-      highlights: highlights.map(({ title, start, end }) => ({
-        title, startSeconds: start, endSeconds: end,
-      })),
-    };
+    return archivedNoteView(task.id, task.note);
   }
 
   async function listTasks({ exportNote = true } = {}) {
@@ -423,8 +419,9 @@ export function createWorkbench({ store, dataDirectory, extractShareUrl, resolve
 
   return { submitVideo, submitUpload, getVideoTask, saveVideoNote, renameVideoNote, renderReadingPage, exportReadingPage,
     nextWechatUploadResult: store.nextWechatUploadResult, markWechatUploadResultQueued: store.markWechatUploadResultQueued,
-    readArchivedNote, listTasks, listReadingNotes, retryTask, summarizeTask, deleteTask,
+    readArchivedNote, listArchivedNotes: store.listArchivedNotes, searchKnowledge, rememberKnowledgeAnswer, listTasks, listReadingNotes, retryTask, summarizeTask, deleteTask,
     getTranscript, getUpload, pruneExpiredUploads, videoStorage: store.uploadMedia.settings,
     saveVideoStorage: store.uploadMedia.saveSettings, listGoals: store.goals.list, saveGoal: store.goals.save,
+    getGoalEvidence: goalId => readGoalEvidence(store, goalId),
     getGoalInterview: goalInterviews?.get, advanceGoalInterview: goalInterviews?.advance, readingFeedback, videoDiscovery, close };
 }

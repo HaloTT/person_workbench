@@ -32,17 +32,20 @@ test("local goal edits inform two video notes across instances without conflatin
   let modelCalls = 0;
   async function generate(prompt) {
     modelCalls++;
-    const { goals, candidates, evidence } = JSON.parse(prompt.split("\n").at(-1));
+    const { goals, candidates, evidence, observations } = JSON.parse(prompt.split("\n").at(-1));
     const [goal] = goals;
     assert.equal(goal.title, topic);
     const repeated = candidates.find(candidate => candidate.id === "r1");
     assert.ok(repeated);
     if (modelCalls === 1) {
       assert.deepEqual(evidence, []);
+      assert.deepEqual(observations, []);
       return { items: [{ goal_id: goal.id, candidate_id: repeated.id, evidence_id: null,
         coverage: "unknown", reason: "去重方法可用于减少重复镜头。" }] };
     }
     assert.match(goal.interests, /字幕/);
+    assert.deepEqual(observations, [{ goal_id: goal.id, topic: "镜头语义去重", kind: "self_report",
+      text: "我觉得自己熟悉镜头语义去重。", observed_at: "2026-12-01T00:00:00.000Z" }]);
     const [reference] = evidence;
     assert.match(reference.text, /镜头语义去重/);
     return { items: [
@@ -113,6 +116,8 @@ test("local goal edits inform two video notes across instances without conflatin
   web.wiki.save({ name: "自动混剪去重", points: [{ text: common.text,
     refs: [{ task_id: first.task_id, start: common.start, end: common.end }] }] });
   assert.equal((await request(goalPath, "PUT", { interests: "字幕口型对齐和语义去重" })).status, 200);
+  web.store.mastery.record({ goal_id: goal.id, topic: "镜头语义去重", kind: "self_report",
+    text: "我觉得自己熟悉镜头语义去重。", observed_at: "2026-12-01T08:00:00+08:00" });
   const second = await receiver.workbench.submitVideo(original("two"));
   await waitFor(receiver.workbench, second.task_id, "ready");
   await receiver.workbench.summarizeTask(second.task_id);

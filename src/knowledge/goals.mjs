@@ -1,6 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 
+export function readGoalEvidence(store, goalId) {
+  if (!store.goals.get(goalId)) throw Object.assign(new Error("找不到这个目标。"), { statusCode: 404 });
+  return { evidence: store.readingFeedback.listEvidence({ goalId }), observations: store.mastery.list({ goalId }) };
+}
+
 function invalid(message) {
   return Object.assign(new Error(message), { statusCode: 400 });
 }

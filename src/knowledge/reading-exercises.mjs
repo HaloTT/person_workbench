@@ -133,10 +133,5 @@ export function createReadingFeedbackService({ store, generate = generateReading
     throw error(400, "请选择要提交的阅读反馈。");
   }
 
-  function forGoal(id) {
-    if (!store.goals.get(id)) throw error(404, "找不到这个目标。");
-    return feedback.listEvidence({ goalId: id, limit: 100 });
-  }
-
-  return { get, submit, forGoal };
+  return { get, submit };
 }

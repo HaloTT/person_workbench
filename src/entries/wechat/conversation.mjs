@@ -8,6 +8,7 @@ const usage = {
   result: ["videoLookup", "可以问我视频内容、时间码和进度。要再领一份笔记，可以发「查结果」，也可以指定任务号。"],
   chat: ["conversation", "你可以直接跟我聊，或把想写的内容、要理清的问题、正在做的计划告诉我。"],
   goals: ["goalLookup", "可以问我工作台里的目标和已确认的阶段计划。"],
+  knowledge: ["videoLookup", "可以按知识点查过去存的问答、原作片段和自测记录。"],
   tasks: ["assistantStatus", "可以发「查助手任务」查询任务进度或结果。"],
   development: ["development", "现有功能办不到时，可以接着说「那就把这个功能补上」。我会先发技术方案和影响范围，确认后再生成草案。"],
   web: ["webSearch", "可以问我今天的节目单等实时公开信息，我会联网查询并附上来源。"],
@@ -19,6 +20,8 @@ const dialogueActions = {
   capability_gap: { capability: "conversation" },
   result: { capability: "videoLookup", description: "result 或视频资料 answer" },
   goals: { capability: "goalLookup" },
+  knowledge: { capability: "videoLookup", directOnly: true },
+  knowledge_answer: { capability: "videoLookup", directOnly: true },
   assistant_status: { capability: "assistantStatus" },
   development: { capability: "development", directOnly: true },
   web_search: { capability: "webSearch", directOnly: true },
@@ -101,7 +104,8 @@ function explicitTicket(text) {
 export async function interpretWechatMessage({ text, recent = [], history = [], assistantTickets = [], workbench, signal,
   generate, capabilities = defaultWechatCapabilities, direct = false,
   agentTools = [], agentCommands = [], steps = [], onActivity }) {
-  const routes = Object.entries(dialogueActions).filter(([, route]) => direct || !route.directOnly);
+  const routes = Object.entries(dialogueActions).filter(([action, route]) =>
+    (direct || !route.directOnly) && (!["knowledge", "knowledge_answer"].includes(action) || workbench?.searchKnowledge));
   const available = routes.filter(([action, route]) => capabilities[route.capability] &&
     (!steps.length || ["reply", "clarify", "capability_gap", "web_search"].includes(action)));
   const tools = direct && capabilities.conversation ? agentTools : [];
@@ -140,6 +144,7 @@ export async function interpretWechatMessage({ text, recent = [], history = [], 
     continue: { type: "boolean" }
   } };
   const prompt = [
+    ...(actions.includes("knowledge") ? ["想找回原作、过往问答、自测或掌握记录时选 knowledge。用户询问自己归档的材料对某个具体问题怎么说、如何做时选 knowledge_answer。两者的 text 都填材料中可能出现的简短主题关键词。"] : []),
     "你是用户在微信里一起做事的个人助手。理解眼前这句话，在必要时接着最近的真实对话回答。没有固定口令。",
     "闲聊、问候、吐槽选 reply，自然作答。让你写、改、翻译、比较或拟计划，也选 reply，在 text 中直接给对方能用的内容。不要例行介绍功能。",
     "以用户要达成的结果为目标，先判断现有能力能否办。可调用已有动作时优先执行。只缺必要的标的、数字、日期等参数时选 clarify，text 只问当前缺少的关键内容。缺少整项能力时选 capability_gap，text 说清缺失的能力，有行为不同的替代做法时说明差异，不声称已办理。对未接入的能力，不要说整个工作台不能执行同类事项。",
@@ -201,6 +206,11 @@ export async function interpretWechatMessage({ text, recent = [], history = [], 
     ? { action: "reply", text: "我可以查询已归档的笔记，这次没有找到能核对的对应内容。" }
     : { action: "disabled", capability: "videoLookup" };
   if (reply?.action === "goals") return { action: "goals" };
+  if (["knowledge", "knowledge_answer"].includes(reply?.action) && actions.includes(reply.action)) {
+    const query = typeof reply.text === "string" && reply.text.trim();
+    return query && query.length <= 300 ? { action: "knowledge", query, answerRequested: reply.action === "knowledge_answer" }
+      : { action: "clarify", text: "你想在知识库里查哪个知识点？" };
+  }
   if (reply?.action === "assistant_status") {
     const ticket = reply.ticket === 0 ? requested ?? 0 : reply.ticket;
     if ((ticket === 0 || jobs.includes(ticket)) && (requested === null || requested === ticket)) return { action: "assistant_status", ticket };
