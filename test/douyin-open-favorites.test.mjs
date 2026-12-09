@@ -6,28 +6,37 @@ import { parseFavoritePage, readOfficialFavorites } from "../src/submissions/dou
 import { queueFavorite, reviewFavorites } from "../scripts/workbench-favorites.mjs";
 
 const rows = [
-  { ItemID: "7900000000000000001", Title: "第一条" },
-  { ItemID: "7900000000000000002", Title: "第二条" },
-  { share_url: "https://www.douyin.com/video/7900000000000000003?tracking=unused", title: "第三条" }
+  { ItemInfo: { BaseInfo: { Id: "7900000000000000001", Desc: "第一条" } } },
+  { ItemInfo: { BaseInfo: { Id: "7900000000000000002", ItemTitle: "第二条" } } },
+  { ItemInfo: { BaseInfo: { Caption: "第三条" }, ShareInfo: { Url: "https://www.douyin.com/video/7900000000000000003?tracking=unused" } } }
 ];
-const output = data => JSON.stringify({ ok: true, data: { data } });
-const page = entries => parseFavoritePage(output({ item_list: entries, has_more: false }));
+const output = data => JSON.stringify({ ok: true, data: { err_no: 0, data } });
+const page = entries => parseFavoritePage(output({ Items: entries, HasMore: false }));
+
+test("official 1.0.12 uses only visible ItemInfo, including titles and canonical share links", () => {
+  const stdout = output({ Cursor: 1764000000000000, HasMore: true, ItemIds: ["7900000000000000009"], Items: [rows[0], rows[2]] });
+  const { items, next, skipped } = parseFavoritePage(stdout);
+  assert.deepEqual(items.map(({ id, title }) => [id, title]), [["7900000000000000001", "第一条"], ["7900000000000000003", "第三条"]]);
+  assert.equal(skipped, 0);
+  assert.equal(next, "1764000000000000");
+  assert.throws(() => parseFavoritePage('{"ok":true,"data":{"err_no":401,"data":{"Items":[]}}}'), /未能返回/);
+});
 
 test("the official CLI adapter uses microsecond cursors and preserves numeric IDs exactly", async () => {
   const result = await readOfficialFavorites({ executable: "douyin-open-cli", count: 7, maxTime: "1765000000000000" },
     async (exe, args) => {
       assert.equal(exe, "douyin-open-cli");
       assert.deepEqual(args, ["user", "favorites", "--count", "7", "--output", "json", "--max-time", "1765000000000000"]);
-      return { stdout: output({ CollectList: rows, Cursor: "1764000000000000", HasMore: true })
+      return { stdout: output({ Items: rows, Cursor: "1764000000000000", HasMore: true })
         .replace('"7900000000000000001"', "7900000000000000001") };
     });
   assert.equal(result.next, "1764000000000000");
-  assert.equal(result.items[0].id, rows[0].ItemID);
+  assert.equal(result.items[0].id, rows[0].ItemInfo.BaseInfo.Id);
   assert.equal(result.items[2].url, "https://www.douyin.com/video/7900000000000000003");
   assert.equal(result.skipped, 0);
   assert.equal(page([{ user_id: "999" }]).skipped, 1);
   assert.throws(() => parseFavoritePage(output({ recommendations: rows })), /无法识别/);
-  assert.throws(() => parseFavoritePage(output({ status_code: 22, items: [] })), /未能返回/);
+  assert.deepEqual(parseFavoritePage(output({ HasMore: false, ItemIds: [], Items: null })).items, []);
   assert.throws(() => parseFavoritePage('{"ok":false,"error":{"code":"AUTH_REQUIRED"}}'), /AUTH_REQUIRED/);
   await assert.rejects(readOfficialFavorites({ count: 31 }), /1 至 30/);
 });

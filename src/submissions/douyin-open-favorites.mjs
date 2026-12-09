@@ -7,23 +7,17 @@ import { extractShareUrl } from "./douyin.mjs";
 const execute = promisify(execFile);
 const canonicalUrl = /^https:\/\/www\.douyin\.com\/video\/(\d{1,20})$/u;
 
-function objectFields(object) {
-  return Object.fromEntries(Object.entries(object ?? {}).map(([key, value]) =>
-    [key.replaceAll("_", "").toLowerCase(), value]));
-}
-
 function favoriteItem(row) {
-  const item = objectFields(row);
-  const video = objectFields(item.iteminfo ?? item.videoinfo ?? item.awemeinfo ?? item.item ?? item.video ?? {});
-  const id = item.itemidstr ?? item.itemid ?? item.awemeid ?? item.videoid ?? video.itemid ?? video.awemeid ?? video.videoid;
-  const link = item.shareurl ?? item.itemurl ?? video.shareurl ?? video.itemurl;
+  const video = row?.ItemInfo;
+  const base = video?.BaseInfo;
+  const id = base?.Id;
   let url;
   try {
-    url = extractShareUrl(/^\d{1,20}$/u.test(id ?? "") ? "https://www.douyin.com/video/" + id : link);
+    url = extractShareUrl(/^\d{1,20}$/u.test(id ?? "") ? "https://www.douyin.com/video/" + id : video?.ShareInfo?.Url);
   } catch { return; }
   const match = canonicalUrl.exec(url);
   if (!match) return;
-  const title = [item.title, item.desc, item.itemtitle, video.title, video.desc].find(value => typeof value === "string" && value.trim());
+  const title = [base?.ItemTitle, base?.Caption, base?.Desc].find(value => typeof value === "string" && value.trim());
   return { id: match[1], url, title: title || "抖音作品 " + match[1] };
 }
 
@@ -39,24 +33,19 @@ export function parseFavoritePage(stdout) {
     const label = typeof code === "string" && /^[A-Z_0-9-]{1,60}$/u.test(code) ? "（" + code + "）" : "";
     throw new Error("抖音 CLI 无法读取收藏" + label + "。用同一 CLI 运行 auth status 检查授权。");
   }
-  let data = objectFields(payload.data);
-  for (let level = 0; level < 3; level++) {
-    const status = data.statuscode ?? data.errorcode ?? objectFields(data.baseresp).statuscode;
-    if (status != null && Number(status) !== 0) throw new Error("抖音服务端未能返回收藏，请在官方 CLI 中查看本次错误。");
-    const rows = [data.collectlist, data.collectrecordlist, data.collectvideolist, data.favoritevideos, data.favorites,
-      data.videolist, data.itemlist, data.awemelist, data.list, data.items, data.data].find(Array.isArray);
-    if (rows) {
-      const items = rows.map(favoriteItem).filter(Boolean);
-      const next = data.nextcursor ?? data.cursor ?? data.nextmaxtime;
-      const cursor = /^\d{1,19}$/u.test(String(next)) && BigInt(next) > 0n ? String(next) : null;
-      return { items, skipped: rows.length - items.length,
-        next: [false, 0, "0"].includes(data.hasmore) ? null : cursor,
-        unknownMore: !cursor && ![false, 0, "0"].includes(data.hasmore) };
+  const envelope = payload.data;
+  if (envelope?.err_no != null && envelope.err_no !== 0) throw new Error("抖音服务端未能返回收藏，请在官方 CLI 中查看本次错误。");
+  const data = envelope?.data;
+  if (!Array.isArray(data?.Items)) {
+    if (data?.Items == null && data?.HasMore === false && !data.ItemIds?.length) {
+      return { items: [], skipped: 0, next: null, unknownMore: false };
     }
-    if (!data.data || typeof data.data !== "object") break;
-    data = objectFields(data.data);
+    throw new Error("当前官方 CLI 返回了无法识别的收藏列表格式，请核对 user favorites 的版本和输出。");
   }
-  throw new Error("当前官方 CLI 返回了无法识别的收藏列表格式，请核对 user favorites 的版本和输出。");
+  const items = data.Items.map(favoriteItem).filter(Boolean);
+  const cursor = /^\d{1,19}$/u.test(String(data.Cursor)) && BigInt(data.Cursor) > 0n ? String(data.Cursor) : null;
+  return { items, skipped: data.Items.length - items.length, next: data.HasMore === false ? null : cursor,
+    unknownMore: data.HasMore !== false && !cursor };
 }
 
 export function douyinCliPath() {
