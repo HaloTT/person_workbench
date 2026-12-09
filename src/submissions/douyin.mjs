@@ -1,8 +1,4 @@
-import { existsSync } from "node:fs";
-import { createRequire } from "node:module";
-import { join } from "node:path";
-
-const require = createRequire(import.meta.url);
+import { launchLocalChromium } from "./local-chromium.mjs";
 const shortHost = "v.douyin.com";
 const workHosts = new Set(["douyin.com", "www.douyin.com", "iesdouyin.com", "www.iesdouyin.com"]);
 const canonical = (id) => "https://www.douyin.com/video/" + id;
@@ -72,22 +68,6 @@ async function embedTitle(id) {
   }
 }
 
-function localBrowser(chromium) {
-  if (process.env.WORKBENCH_BROWSER_PATH) return process.env.WORKBENCH_BROWSER_PATH;
-  let candidates = [];
-  if (process.platform === "win32") {
-    for (const base of [process.env.ProgramFiles, process.env["ProgramFiles(x86)"], process.env.LOCALAPPDATA].filter(Boolean)) {
-      candidates.push(join(base, "Google/Chrome/Application/chrome.exe"), join(base, "Microsoft/Edge/Application/msedge.exe"));
-    }
-  } else if (process.platform === "darwin") {
-    candidates = ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-      "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"];
-  } else {
-    candidates = ["/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser", "/usr/bin/microsoft-edge"];
-  }
-  return candidates.find(existsSync) ?? chromium.executablePath();
-}
-
 function mediaHost(host) {
   return ["douyinvod.com", "zjcdn.com", "douyincdn.com"].some((domain) => host === domain || host.endsWith("." + domain));
 }
@@ -152,8 +132,7 @@ async function nativeCaptions(page) {
 }
 
 async function playerMetadata(id, playbackOnly) {
-  const { chromium } = require(process.env.WORKBENCH_PLAYWRIGHT_PATH || "playwright-core");
-  const browser = await chromium.launch({ executablePath: localBrowser(chromium), headless: true, timeout: 10000 });
+  const browser = await launchLocalChromium();
   try {
     const page = await browser.newPage({ serviceWorkers: "block", acceptDownloads: false });
     const player = "https://open.douyin.com/player/video?vid=" + id + "&autoplay=0";

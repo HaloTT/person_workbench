@@ -8,6 +8,7 @@
     "mcp": "node scripts/mcp-server.mjs",
     "wechat": "node scripts/workbench-wechat.mjs",
     "knowledge": "node scripts/workbench-knowledge.mjs",
+    "favorites": "node scripts/workbench-favorites.mjs",
     "web": "node scripts/workbench-web.mjs",
     "test": "node --test \"test/**/*.test.mjs\""
   },
