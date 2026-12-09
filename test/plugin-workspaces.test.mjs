@@ -93,14 +93,17 @@ test("configured plugin menus and child pages are local, with no configuration e
   const rendered = await fetch(edit);
   const token = (await rendered.text()).slice(1);
   assert.match(token, /^\d{13}\.[a-f0-9]{64}$/u);
-  const submit = (formToken, origin = "null") => fetch(edit, { method: "POST", redirect: "manual",
+  const submit = (formToken, origin = "null", fields = {}) => fetch(edit, { method: "POST", redirect: "manual",
     headers: { Origin: origin, "Sec-Fetch-Site": "cross-site" },
-    body: new URLSearchParams({ _workbench_form: formToken, body: "合成表单" }) });
+    body: new URLSearchParams({ _workbench_form: formToken, body: "合成表单", ...fields }) });
   assert.equal((await submit("invalid")).status, 403);
   assert.equal((await submit(token, "https://outside.example")).status, 403);
   const result = await submit(token);
   assert.equal(result.status, 303);
   assert.match(await (await fetch(new URL(result.headers.get("location"), base))).text(), /^合成表单:/u);
+  const longFields = { review: "记".repeat(5000), plan: "想".repeat(5000) };
+  assert.equal((await submit(token, "null", longFields)).status, 303);
+  assert.equal((await submit(token, "null", { review: "x".repeat(128 * 1024) })).status, 413);
 });
 
 test("multipart is opt-in and applies the same token and origin checks", async t => {

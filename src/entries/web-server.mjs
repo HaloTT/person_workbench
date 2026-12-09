@@ -128,7 +128,7 @@ async function pluginForm(req, multipartForm) {
   const contentType = req.headers["content-type"];
   switch (contentType?.split(";", 1)[0].toLowerCase()) {
     case "application/x-www-form-urlencoded":
-      return new URLSearchParams(await textBody(req, 64_000));
+      return new URLSearchParams(await textBody(req, 128 * 1024));
     case "multipart/form-data":
       if (multipartForm) {
         const body = await boundedBody(req, 8 * 1024 * 1024 + 64_000);

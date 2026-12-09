@@ -72,7 +72,7 @@ const { notes, nextCursor } = await listArchivedNotes({ ...window, limit: 10 });
 
 每个页面声明 `{ id, title, render }`。页面 ID 只用小写英文字母、数字和连接号。调用 `render({ searchParams, workspacePath })` 返回单文件 HTML，可异步。日期等筛选参数通过 `URLSearchParams` 读取。插件可使用 GET 表单以及指向 `workspacePath` 下其他页面的链接。页面在受限框架里显示，可使用内联 CSS，站点结构、导航与访问限制由主体管理。历史数据和业务查询由插件负责。没有提供子页面的已安装插件仍出现在菜单中。
 
-有表单的页面可声明 `submit({ form })`。主体在通过本机或局域网工作台打开页面时，为 `render` 提供 `formAction: { path, token }`。使用 `method="post"`、`action=path` 及名为 `_workbench_form` 的隐藏字段提交该 token。校验通过后，`submit` 收到移除 token 的 `URLSearchParams`，并返回用于重定向到同一页面的 `URLSearchParams`。主体验证来源、页面凭据和请求体大小，插件验证输入并执行保存。
+有表单的页面可声明 `submit({ form })`。主体在通过本机或局域网工作台打开页面时，为 `render` 提供 `formAction: { path, token }`。使用 `method="post"`、`action=path` 及名为 `_workbench_form` 的隐藏字段提交该 token。校验通过后，`submit` 收到移除 token 的 `URLSearchParams`，并返回用于重定向到同一页面的 `URLSearchParams`。普通表单以 URL 编码后的字节数计算大小，上限为 128 KiB，超限返回 413。主体验证来源和页面凭据，插件验证输入并执行保存。
 
 需要接收文件的页面可在支持文件表单的 0.1.0 开发版中声明 `multipartForm: true`。使用 `enctype="multipart/form-data"` 提交时，`submit` 收到移除 token 的 `FormData`，可从中读取 `File`。请求体上限为 8 MiB 加 64,000 字节表单开销，超限返回 413。插件应校验文件个数、类型、大小与内容。该页面仍可接收普通表单，普通提交继续使用 `URLSearchParams`。在插件配置中把单独的文件表单示例添加为一个条目，即可运行网页测试。 [local-file-form-plugin.mjs](../examples/local-file-form-plugin.mjs)
 
