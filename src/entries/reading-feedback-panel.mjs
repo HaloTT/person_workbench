@@ -49,6 +49,7 @@ export function renderReadingFeedbackPanel(html, taskId, personalText = false) {
       <div class="personal-text-actions">
         <button type="submit" class="feedback-primary" data-personal-text-save disabled>保存笔记</button>
         <button type="button" data-personal-retry hidden>重试加载</button>
+        <a href="/" target="_blank" rel="noopener noreferrer" data-personal-sign-in hidden>在新标签页登录</a>
         <span data-personal-text-status role="status" aria-live="polite">正在读取个人笔记…</span>
       </div>
     </form>

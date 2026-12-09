@@ -2,6 +2,7 @@ const form = document.getElementById("reading-personal-text");
 const input = form.querySelector("[data-personal-text]");
 const save = form.querySelector("[data-personal-text-save]");
 const retry = form.querySelector("[data-personal-retry]");
+const signIn = form.querySelector("[data-personal-sign-in]");
 const status = form.querySelector("[data-personal-text-status]");
 const conflict = form.querySelector("[data-personal-conflict]");
 let saved;
@@ -26,17 +27,21 @@ function restore() {
   save.disabled = true;
   conflict.hidden = true;
   conflict.querySelector("pre").textContent = "";
+  signIn.hidden = true;
 }
 
 function reportError(error) {
   message(error instanceof TypeError ? "连接中断，请重试。" : error.message, true);
   if (error.status === 401) {
-    input.value = "";
-    saved = undefined;
-    input.disabled = save.disabled = true;
     conflict.hidden = true;
     conflict.querySelector("pre").textContent = "";
-    retry.hidden = false;
+    signIn.hidden = false;
+    if (saved) {
+      message("登录已过期，草稿仍在当前页，可复制。请在新标签页登录后，返回这里保存笔记。", true);
+    } else {
+      retry.hidden = false;
+      message("请在新标签页登录后，返回这里重试加载。", true);
+    }
   }
 }
 
@@ -55,7 +60,7 @@ async function load() {
 
 input.addEventListener("input", () => {
   save.disabled = input.value === saved.text;
-  message(save.disabled ? "" : "尚未保存");
+  if (signIn.hidden) message(save.disabled ? "" : "尚未保存");
 });
 retry.addEventListener("click", load);
 conflict.querySelector("button").addEventListener("click", () => {
@@ -78,6 +83,7 @@ form.addEventListener("submit", async event => {
     if (error.status === 409) {
       try {
         saved = await request();
+        signIn.hidden = true;
         conflict.querySelector("pre").textContent = saved.text || "（空笔记）";
         conflict.hidden = false;
         message("笔记已在别处更新。请对照最新版本修改草稿后保存。", true);
