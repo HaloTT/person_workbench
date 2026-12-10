@@ -513,6 +513,36 @@ test("owner QR, PIN and binding use only confirmed identity, with no bearer toke
   assert.ok(requests.every(r => !r.headers.Authorization));
 });
 
+test("a failed WeChat attachment records safe download diagnostics for its ticket", async t => {
+  const db = new DatabaseSync(":memory:");
+  t.after(() => db.close());
+  const dataDirectory = await workspace(t);
+  const transport = logger();
+  const signedValue = "synthetic-private-download-value";
+  const key = Buffer.alloc(16, 9).toString("base64");
+  transport.download = createIlink(account, { fetcher: async url => {
+    if (url.searchParams.get("encrypted_query_param") === signedValue) {
+      return new Response("private response " + signedValue, { status: 403 });
+    }
+    throw new TypeError("fetch failed for " + url, { cause: { code: "UND_ERR_SOCKET" } });
+  } }).download;
+  const receiver = createReceiver({ db, account, workbench: {}, transport, dataDirectory });
+  const video = param => ({ type: 5, video_item: { media: { aes_key: key, encrypt_query_param: param } } });
+  receiver.accept({ msgs: [inbound("cdn-refusal", [video(signedValue)]), inbound("cdn-network", [video("network-" + signedValue)])] });
+  await drain(receiver.processOne);
+  await drain(receiver.deliverOne);
+
+  const diagnostics = db.prepare("SELECT ticket,detail FROM conversation_activity WHERE label='微信附件下载失败' ORDER BY ticket").all();
+  assert.equal(diagnostics.length, 2);
+  assert.equal(diagnostics[0].ticket, 1);
+  assert.match(diagnostics[0].detail, /HTTP 403/);
+  assert.equal(diagnostics[1].ticket, 2);
+  assert.match(diagnostics[1].detail, /UND_ERR_SOCKET/);
+  assert.ok(diagnostics.every(({ detail }) => !detail.includes(signedValue) && !detail.includes(key)));
+  assert.ok(transport.messages.some(({ text }) => text.includes("投递 #1 处理失败") && !text.includes("HTTP 403")));
+  assert.equal(db.prepare("SELECT count(*) AS count FROM inbox WHERE state='failed' AND task IS NULL").get().count, 2);
+});
+
 test("real encrypted iLink file streams into video uploads; rejects spoofed CDN/large or incomplete content", async t => {
   const directory = await workspace(t);
   const key = Buffer.alloc(16, 9);
@@ -532,7 +562,7 @@ test("real encrypted iLink file streams into video uploads; rejects spoofed CDN/
   assert.equal((await downloadMedia(video, directory, { fetcher })).id, source.id);
   await assert.rejects(downloadMedia(item, directory, { fetcher, maxBytes: 30 }), /大小/);
   await assert.rejects(downloadMedia(video, directory, { fetcher, maxBytes: 35 }), /上限/);
-  await assert.rejects(downloadMedia({ ...item, file_item: { ...item.file_item, len: "80" } }, directory, { fetcher }), /不完整/);
+  await assert.rejects(downloadMedia({ ...item, file_item: { ...item.file_item, len: "80" } }, directory, { fetcher }), /完整性/);
   await assert.rejects(downloadMedia({ type: 5, video_item: { media: { ...media, full_url: "https://127.0.0.1/file" } } }, directory, { fetcher }), /不受信任/);
   assert.deepEqual(await readdir(directory), [source.id]);
 });

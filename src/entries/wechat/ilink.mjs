@@ -194,47 +194,89 @@ export function createIlink(account, { fetcher = fetch } = {}) {
   };
 }
 
+export class WechatMediaDownloadError extends Error {}
+
+function downloadFailureDetail(error, deadline) {
+  if (deadline.aborted) return "（下载超时）";
+  const code = error?.cause?.code ?? error?.code;
+  return typeof code === "string" && /^(?:E[A-Z0-9_]{2,35}|UND_ERR_[A-Z_]{2,32})$/u.test(code)
+    ? `（${code}）` : "";
+}
+
 export async function downloadMedia(item, directory, { signal, fetcher = fetch, maxBytes = maxIncomingVideoMiB * 1024 ** 2 } = {}) {
   const file = item.type === 4 ? item.file_item : item.type === 5 ? item.video_item : null;
-  if (!file?.media) throw new Error("微信附件缺少媒体信息。");
-  if (file.len !== undefined && (!/^\d+$/.test(String(file.len)) || Number(file.len) > maxBytes)) {
-    throw new Error("附件大小超过限制或无效。");
+  if (!file?.media) throw new WechatMediaDownloadError("微信附件缺少媒体信息。");
+  if (file.len !== undefined) {
+    const size = Number(file.len);
+    if (!/^\d+$/u.test(String(file.len)) || !Number.isSafeInteger(size)) {
+      throw new WechatMediaDownloadError("微信附件大小字段无效。");
+    }
+    if (size > maxBytes) throw new WechatMediaDownloadError(`微信附件大小超过限制（${size} 字节，上限 ${maxBytes} 字节）。`);
   }
   const data = file.media;
   const keyBytes = Buffer.from(String(data.aes_key ?? ""), "base64");
   const key = keyBytes.length === 32 && /^[\da-f]{32}$/i.test(keyBytes.toString("latin1"))
     ? Buffer.from(keyBytes.toString("latin1"), "hex") : keyBytes;
-  if (key.length !== 16) throw new Error("微信附件缺少可用的解密密钥。");
+  if (key.length !== 16) throw new WechatMediaDownloadError("微信附件缺少可用的解密密钥。");
   let url;
-  if (data.full_url) url = trustedUrl(data.full_url, cdnHost);
-  else {
-    if (typeof data.encrypt_query_param !== "string" || !data.encrypt_query_param.length) throw new Error("微信附件缺少下载地址。");
+  if (data.full_url) {
+    try { url = trustedUrl(data.full_url, cdnHost); }
+    catch { throw new WechatMediaDownloadError("微信附件下载地址无效或不受信任。"); }
+  } else {
+    if (typeof data.encrypt_query_param !== "string" || !data.encrypt_query_param.length) {
+      throw new WechatMediaDownloadError("微信附件缺少下载地址。");
+    }
     url = new URL(cdn);
     url.searchParams.set("encrypted_query_param", data.encrypt_query_param);
   }
   const deadline = AbortSignal.timeout(10 * 60_000);
   const stop = signal ? AbortSignal.any([signal, deadline]) : deadline;
-  const response = await fetcher(url, { signal: stop, redirect: "error" });
-  if (!response.ok || !response.body) throw new Error("微信附件已失效或不可下载。");
-  if (Number(response.headers.get("content-length")) > maxBytes + 16) {
-    await response.body.cancel();
-    throw new Error("微信附件超过大小上限。");
+  let response;
+  try { response = await fetcher(url, { signal: stop, redirect: "error" }); }
+  catch (error) {
+    throw new WechatMediaDownloadError(`连接微信附件服务失败${downloadFailureDetail(error, deadline)}。`);
+  }
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => {});
+    throw new WechatMediaDownloadError(`微信附件服务返回 HTTP ${response.status}。`);
+  }
+  if (!response.body) throw new WechatMediaDownloadError(`微信附件服务返回 HTTP ${response.status}，响应没有文件内容。`);
+  const encryptedLimit = maxBytes + 16;
+  const contentLength = Number(response.headers.get("content-length"));
+  if (contentLength > encryptedLimit) {
+    await response.body.cancel().catch(() => {});
+    throw new WechatMediaDownloadError(`微信附件超过大小上限（密文声明 ${contentLength} 字节，上限 ${encryptedLimit} 字节）。`);
   }
   async function* plaintext() {
-    const decipher = createDecipheriv("aes-128-ecb", key, null);
-    let bytes = 0;
-    for await (const chunk of response.body) {
-      bytes += chunk.length;
-      if (bytes > maxBytes + 16) throw new Error("微信附件超过大小上限。");
-      yield decipher.update(chunk);
+    try {
+      const decipher = createDecipheriv("aes-128-ecb", key, null);
+      let bytes = 0;
+      for await (const chunk of response.body) {
+        bytes += chunk.length;
+        if (bytes > encryptedLimit) {
+          throw new WechatMediaDownloadError(`微信附件超过大小上限（已接收密文 ${bytes} 字节，上限 ${encryptedLimit} 字节）。`);
+        }
+        yield decipher.update(chunk);
+      }
+      yield decipher.final();
+    } catch (error) {
+      if (error instanceof WechatMediaDownloadError) throw error;
+      throw new WechatMediaDownloadError(`读取或解密微信附件失败${downloadFailureDetail(error, deadline)}。`);
     }
-    yield decipher.final();
   }
   const stream = Readable.from(plaintext());
   stream.headers = { "content-type": "application/octet-stream" };
   if (file.len !== undefined) stream.headers["content-length"] = String(file.len);
   try {
     return await receiveVideo(stream, { directory, name: item.type === 4 ? file.file_name : "微信视频.mp4", maxBytes });
+  } catch (error) {
+    if (error instanceof WechatMediaDownloadError) throw error;
+    const reason = {
+      400: "微信视频文件名、大小或完整性校验失败",
+      413: "解密后的微信视频超过大小上限",
+      415: "微信视频文件格式校验失败",
+    }[error?.statusCode] ?? "保存微信视频附件到本机失败";
+    throw new WechatMediaDownloadError(`${reason}${downloadFailureDetail(error, deadline)}。`);
   } finally {
     stream.destroy();
     if (!response.body.locked) await response.body.cancel().catch(() => {});

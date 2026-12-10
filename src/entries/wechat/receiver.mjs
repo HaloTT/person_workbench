@@ -9,7 +9,7 @@ import { discoveryIntent } from "../../submissions/video-discovery-search.mjs";
 import { DoubaoFallbackError } from "../../video-notes/codex-summary.mjs";
 import { startConfiguredPlugins } from "../local-plugins.mjs";
 import { asksForInstructions, disabledCapabilityMessage, instructions, interpretWechatMessage } from "./conversation.mjs";
-import { createIlink, maxIncomingVideoMiB } from "./ilink.mjs";
+import { createIlink, maxIncomingVideoMiB, WechatMediaDownloadError } from "./ilink.mjs";
 import { createWechatOutbox, wechatReceiverDatabasePath } from "./outbox.mjs";
 import { createWechatImageCardDelivery, renderWechatImageCards } from "./image-cards.mjs";
 import { buildResultAttachment } from "./result-attachment.mjs";
@@ -859,7 +859,13 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
         let task;
         if (action.kind === "media") {
           record(row.ticket, "tool", "从微信接收视频附件");
-          const media = await transport.download(action.item, join(dataDirectory, "uploads"), signal);
+          const media = await transport.download(action.item, join(dataDirectory, "uploads"), signal).catch(error => {
+            if (!signal?.aborted) {
+              const detail = error instanceof WechatMediaDownloadError ? error.message : "微信附件下载未返回可记录的错误原因。";
+              record(row.ticket, "error", "微信附件下载失败", detail);
+            }
+            throw error;
+          });
           record(row.ticket, "tool", "提交本机视频到工作台");
           task = await workbench.submitUpload(media);
         } else {
