@@ -11,15 +11,102 @@ const inbound = (id, token, extra = {}) => ({
   item_list: [{ type: 1, text_item: { text: "合成问候" } }], ...extra,
 });
 
-function setup(t, transport, db = new DatabaseSync(":memory:")) {
+function setup(t, transport, db = new DatabaseSync(":memory:"), renderImageCards) {
   t.after(() => db.close());
-  const open = () => createReceiver({ db, account, workbench: {}, transport, dataDirectory: "." });
+  const open = () => createReceiver({ db, account, workbench: {}, transport, dataDirectory: ".", renderImageCards });
   const receiver = open();
   receiver.accept({ msgs: [inbound("first", "original-context")] });
   const key = pluginNoticeKey("example", "chart");
   const view = () => db.prepare("SELECT state,attempts,image_resume_until FROM outbox WHERE id=?").get(key);
   return { db, receiver, open, key, view };
 }
+
+function queueCard(receiver, id, triggeredAt = Date.now() - 1000, expiresAt = Date.now() + 60_000) {
+  return receiver.notify("finance", { id, text: id, image, expiresAt,
+    imageCard: { group: "intraday", title: id, detail: "合成触发条件", triggeredAt } });
+}
+
+test("image cards send immediately alone and combine ready alerts into one chronological image", async t => {
+  const rendered = [], sent = [];
+  const { receiver, db } = setup(t, {
+    async sendImage({ bytes }) { sent.push(bytes); },
+    async send(text) { sent.push(text); },
+  }, undefined, async cards => {
+    rendered.push(cards.map(({ title, triggeredAt }) => [title, triggeredAt]));
+    return image.bytes;
+  });
+  const now = Date.now();
+  queueCard(receiver, "单条", now - 3000);
+  assert.equal(await receiver.deliverOne(), true);
+  assert.equal(await receiver.deliverOne(), false);
+  queueCard(receiver, "晚到行情", now - 1000);
+  queueCard(receiver, "更早触发", now - 2000);
+  receiver.notify("finance", { id: "brief", text: "早报" });
+  assert.equal(await receiver.deliverOne(), true);
+  assert.deepEqual(rendered, [[["单条", now - 3000]], [["更早触发", now - 2000], ["晚到行情", now - 1000]]]);
+  assert.deepEqual(sent, [image.bytes, image.bytes]);
+  assert.equal(db.prepare("SELECT count(*) AS n FROM outbox WHERE state='sent' AND image_card_group IS NOT NULL").get().n, 3);
+  assert.equal(queueCard(receiver, "更早触发").status, "duplicate");
+  assert.equal(await receiver.deliverOne(), true);
+  assert.deepEqual(sent, [image.bytes, image.bytes, "早报"]);
+});
+
+test("after a rejection and restart a fresh message combines the surviving alerts with new ones", async t => {
+  const rendered = [], contexts = [];
+  const { receiver, open, db } = setup(t, {
+    async sendImage({ context }) {
+      contexts.push(context);
+      if (contexts.length === 1) throw Object.assign(new Error("synthetic rejection"), { apiCode: -2 });
+    },
+  }, undefined, async cards => {
+    rendered.push(cards.map(card => [card.title, card.triggeredAt]));
+    return image.bytes;
+  });
+  const now = Date.now();
+  queueCard(receiver, "仍有效", now - 4000);
+  queueCard(receiver, "会过期", now - 3000);
+  await receiver.deliverOne();
+  db.prepare("UPDATE outbox SET expires_at=? WHERE id=?").run(now - 1, pluginNoticeKey("finance", "会过期"));
+  const restarted = open();
+  queueCard(restarted, "暂停期间触发", now - 2000);
+  assert.equal(await restarted.deliverOne(), false);
+  restarted.accept({ msgs: [inbound("first", "replayed-context")] });
+  assert.equal(await restarted.deliverOne(), false);
+  restarted.accept({ msgs: [inbound("fresh", "fresh-context")] });
+  assert.equal(await restarted.deliverOne(), true);
+  assert.equal(await restarted.deliverOne(), false);
+  assert.deepEqual(contexts, ["original-context", "fresh-context"]);
+  assert.deepEqual(rendered, [
+    [["仍有效", now - 4000], ["会过期", now - 3000]],
+    [["仍有效", now - 4000], ["暂停期间触发", now - 2000]],
+  ]);
+  assert.equal(db.prepare("SELECT state FROM outbox WHERE id=?").get(pluginNoticeKey("finance", "会过期")).state, "expired");
+});
+
+test("an unconfirmed image uses the same client ID if a retry drops an expired card", async t => {
+  const ids = [], rendered = [];
+  const { receiver, open, db } = setup(t, {
+    async sendImage({ clientId }) {
+      ids.push(clientId);
+      if (ids.length === 1) throw new Error("synthetic lost acknowledgement");
+    },
+  }, undefined, async cards => {
+    rendered.push(cards.map(card => card.title));
+    return image.bytes;
+  });
+  queueCard(receiver, "有效");
+  queueCard(receiver, "会过期");
+  await receiver.deliverOne();
+  db.prepare("UPDATE outbox SET expires_at=1 WHERE id=?").run(pluginNoticeKey("finance", "会过期"));
+  db.prepare("UPDATE outbox SET next_try=0 WHERE state='pending_image'").run();
+  const restarted = open();
+  queueCard(restarted, "新提醒");
+  await restarted.deliverOne();
+  await restarted.deliverOne();
+  assert.deepEqual(rendered, [["有效", "会过期"], ["有效"], ["新提醒"]]);
+  assert.equal(ids[0], ids[1]);
+  assert.notEqual(ids[1], ids[2]);
+});
 
 test("a conversation reply goes ahead of queued finance alerts and their image stages", async t => {
   const sent = [];

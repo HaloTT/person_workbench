@@ -10,6 +10,7 @@ import { startConfiguredPlugins } from "../local-plugins.mjs";
 import { asksForInstructions, disabledCapabilityMessage, instructions, interpretWechatMessage } from "./conversation.mjs";
 import { createIlink } from "./ilink.mjs";
 import { createWechatOutbox, wechatReceiverDatabasePath } from "./outbox.mjs";
+import { createWechatImageCardDelivery, renderWechatImageCards } from "./image-cards.mjs";
 import { buildResultAttachment } from "./result-attachment.mjs";
 import { assistantRequest, runAssistantTask } from "./assistant.mjs";
 import { describeDevelopmentPlan, planDevelopment } from "./development-plan.mjs";
@@ -82,7 +83,8 @@ function actions(message, commands, conversationEnabled) {
 
 export function createReceiver({ db, account, workbench, transport, dataDirectory, urlFor, shortenVideoUrl, remoteWorkspace,
   readResult = task => buildResultAttachment(task, workbench.renderReadingPage), generate, runAssistant = runAssistantTask,
-  proposeDevelopment = planDevelopment, searchWeb = searchWechatWeb, developmentClock }) {
+  proposeDevelopment = planDevelopment, searchWeb = searchWechatWeb, developmentClock,
+  renderImageCards = renderWechatImageCards }) {
   const { enqueue: queue, enqueueAgentAttachments, notify, rememberResultText } = createWechatOutbox(db);
   db.exec(`PRAGMA busy_timeout=3000; PRAGMA secure_delete=ON;
     CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -143,6 +145,10 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
   const resumePluginImages = db.prepare(`UPDATE outbox SET
     state=CASE WHEN state='waiting_plugin_image' THEN 'pending_image' ELSE 'pending' END, attempts=0, next_try=0
     WHERE state IN ('waiting_plugin_text','waiting_plugin_image') AND image_resume_until>=?`);
+  const resumeImageCards = db.prepare(`UPDATE outbox SET attempts=0,next_try=0
+    WHERE state='pending_image' AND image_card_group IN (
+      SELECT substr(key,length('image-cards:')+1) FROM meta WHERE key GLOB 'image-cards:*' AND value=?
+    )`);
   function transaction(fn) {
     db.exec("BEGIN IMMEDIATE");
     try { const result = fn(); db.exec("COMMIT"); return result; }
@@ -175,6 +181,7 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
           record(ticket, "incoming", "收到本人微信消息", display ?? action.text, { createdAt: message.create_time_ms });
           if (typeof message.context_token === "string" && message.context_token.length <= 8192 && message.context_token.trim() &&
               !/[\u0000-\u001f\u007f]/u.test(message.context_token)) {
+            resumeImageCards.run(getMeta("context_ticket"));
             setMeta("context", message.context_token);
             setMeta("context_ticket", String(ticket));
             resumePluginImages.run(Date.now());
@@ -885,12 +892,20 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
     return true;
   }
 
-  const expireNotices = db.prepare(`UPDATE outbox SET state='expired',body='',image=NULL
+  const expireNotices = db.prepare(`UPDATE outbox SET state='expired',body='',image=NULL,image_card=NULL,image_card_batch=NULL
     WHERE expires_at<=? AND state IN ('pending','pending_image','waiting_plugin_text','waiting_plugin_image','undelivered')`);
   const nextDelivery = db.prepare(`SELECT id, body, note_id, result_ticket, result_text, state, attempts, image_resume_until, expires_at, image_first,
-      image IS NOT NULL AS has_image, CASE WHEN state='pending_image' THEN image END AS image, attachment, attachment_kind
+      image IS NOT NULL AS has_image, CASE WHEN state='pending_image' AND image_card_group IS NULL THEN image END AS image,
+      attachment, attachment_kind, image_card_group, image_card_batch
     FROM outbox WHERE state IN ('pending','pending_image') AND next_try<=?
+      AND NOT EXISTS (
+        SELECT 1 FROM meta WHERE key='image-cards:' || outbox.image_card_group
+          AND value=coalesce((SELECT value FROM meta WHERE key='context_ticket'),'')
+      )
     ORDER BY id GLOB 'plugin:*', rowid LIMIT 1`);
+  const deliverImageCards = createWechatImageCardDelivery({
+    db, account, transport, transaction, getMeta, setMeta, render: renderImageCards,
+  });
 
   async function resultText(row, task, ownUrl, ticket, signal) {
     if (row.result_text) return row.result_text;
@@ -922,6 +937,7 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
     const contextTicket = getMeta("context_ticket");
     const row = nextDelivery.get(now);
     if (!row) return false;
+    if (row.image_card_group) return deliverImageCards(row, signal);
     const imagePhase = row.state === "pending_image";
     const waitingPhase = imagePhase ? "waiting_plugin_image" : "waiting_plugin_text";
     if (row.image_resume_until !== null && row.image_resume_until < Date.now()) {
