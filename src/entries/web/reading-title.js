@@ -1,3 +1,5 @@
+import { workspaceFetch } from "./workspace-request.js";
+
 const editor = document.querySelector("[data-reading-title-endpoint]");
 const heading = document.getElementById("title");
 const open = editor.querySelector("[data-reading-title-open]");
@@ -46,7 +48,7 @@ form.addEventListener("submit", async event => {
   showError();
   status.textContent = "正在保存…";
   try {
-    const response = await fetch(editor.dataset.readingTitleEndpoint, {
+    const response = await workspaceFetch(editor.dataset.readingTitleEndpoint, {
       method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ title }),
     }).catch(() => { throw new Error("连接中断，请重试保存标题。"); });
     const result = await response.json().catch(() => ({}));

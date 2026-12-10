@@ -1,3 +1,5 @@
+import { workspaceFetch } from "./workspace-request.js";
+
 const regionSelector = "[data-workbench-live]";
 const scheduleSelector = "[data-workbench-refresh-after]";
 const retryAfter = 10_000;
@@ -54,7 +56,7 @@ export function followLiveRegions(frame, target) {
     due = undefined;
     const stillCurrent = () => request === controller && framePage() === doc;
     try {
-      const res = await fetch(url, { cache: "no-store", redirect: "error", signal: controller.signal });
+      const res = await workspaceFetch(url, { cache: "no-store", redirect: "error", signal: controller.signal });
       if (!res.ok) throw Object.assign(new Error("更新失败。"), { status: res.status });
       const html = await res.text();
       if (!stillCurrent()) return;

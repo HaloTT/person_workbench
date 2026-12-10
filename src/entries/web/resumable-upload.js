@@ -1,4 +1,5 @@
 import { requestError } from "./navigation.js";
+import { zrokInterstitialHeader } from "./workspace-request.js";
 
 const endpoint = "/api/upload-sessions";
 const recordPrefix = "workbench-video-upload:";
@@ -59,8 +60,7 @@ async function request(path, { data, post, blob, onProgress, signal } = {}) {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open(data || post || blob ? "POST" : "GET", endpoint + path);
-    // zrok supports this opt-out for API clients. It does not grant a workbench session.
-    xhr.setRequestHeader("skip_zrok_interstitial", "1");
+    xhr.setRequestHeader(zrokInterstitialHeader, "1");
     xhr.responseType = "json";
     xhr.timeout = blob ? 300_000 : 120_000;
     if (data || blob) xhr.setRequestHeader("Content-Type", blob ? "application/octet-stream" : "application/json");

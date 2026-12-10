@@ -1,3 +1,5 @@
+import { workspaceFetch } from "./workspace-request.js";
+
 const form = document.getElementById("reading-personal-text");
 const input = form.querySelector("[data-personal-text]");
 const save = form.querySelector("[data-personal-text-save]");
@@ -13,7 +15,7 @@ function message(text, error = false) {
 }
 
 async function request(options = {}) {
-  const response = await fetch(form.dataset.endpoint, { cache: "no-store", ...options });
+  const response = await workspaceFetch(form.dataset.endpoint, { cache: "no-store", ...options });
   const data = await response.json().catch(() => ({}));
   if (!response.ok || typeof data.text !== "string" || !Number.isSafeInteger(data.revision)) {
     throw Object.assign(new Error(data.error?.message || "暂时无法读取或保存个人笔记。"), { status: response.status });

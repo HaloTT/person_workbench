@@ -73,7 +73,7 @@ export function renderReadingFeedbackPanel(html, taskId, personalText = false) {
       <div data-feedback-questions></div>
     </div>
   </section>
-  <script defer src="/reading-feedback.js"></script>`;
+  <script type="module" src="/reading-feedback.js"></script>`;
   const document = html.replace("</head>", () => styles + (personalText ? personalStyles : "") + "\n</head>").replace("</header>",
     '<a class="reading-feedback-link" href="#reading-feedback">阅读反馈</a>' +
     (personalText ? '<a class="reading-feedback-link" href="#reading-personal-text">我的笔记</a>' : "") + '</header>');

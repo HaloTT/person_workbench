@@ -1,5 +1,6 @@
 import { setupWechatComposer, wechatComposerMarkup } from "./wechat-compose.js";
 import { followLiveRegions } from "./plugin-live.js";
+import { workspaceFetch } from "./workspace-request.js";
 
 export const $ = (id) => document.getElementById(id);
 
@@ -16,7 +17,7 @@ export function requestError(code, data) {
 }
 
 export async function api(path, options = {}) {
-  const response = await fetch(path, { ...options, cache: "no-store" });
+  const response = await workspaceFetch(path, { ...options, cache: "no-store" });
   const result = await response.json().catch(() => null);
   if (!response.ok) throw requestError(response.status, result);
   return result;
@@ -765,10 +766,26 @@ document.addEventListener("click", event => {
 window.addEventListener("popstate", renderRoute);
 window.addEventListener("hashchange", renderRoute);
 
+const logout = $("remote-logout");
+logout.addEventListener("submit", async event => {
+  event.preventDefault();
+  const button = logout.querySelector("button");
+  if (button.disabled) return;
+  button.disabled = true;
+  try {
+    const response = await workspaceFetch(logout.action, { method: "POST" });
+    if (!response.ok || !response.redirected) throw new Error("退出未完成。");
+    location.replace("/");
+  } catch {
+    button.disabled = false;
+    window.alert("暂时无法退出工作台，请重试。");
+  }
+});
+
 async function loadPluginNavigation() {
   try {
     pluginNavigation = await api("/api/workbench/plugins");
-    $("remote-logout").hidden = !pluginNavigation.remoteSession;
+    logout.hidden = !pluginNavigation.remoteSession;
     menus.replaceChildren(...pluginNavigation.plugins.map(pluginMenu));
     renderRoute();
     document.dispatchEvent(new Event("workbench:plugins-loaded"));

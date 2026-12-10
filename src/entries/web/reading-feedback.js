@@ -1,4 +1,4 @@
-"use strict";
+import { workspaceFetch } from "./workspace-request.js";
 
 const feedbackPanel = document.getElementById("reading-feedback");
 const findFeedback = name => feedbackPanel.querySelector("[data-feedback-" + name + "]");
@@ -30,7 +30,7 @@ async function feedbackRequest(input) {
   const options = input ? {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input),
   } : {};
-  const response = await fetch(feedbackPanel.dataset.endpoint, { ...options, cache: "no-store" });
+  const response = await workspaceFetch(feedbackPanel.dataset.endpoint, { ...options, cache: "no-store" });
   const data = await response.json().catch(() => null);
   if (!response.ok || !Array.isArray(data?.questions)) {
     throw Object.assign(new Error(data?.error?.message || "暂时无法读取或保存反馈，请重试。"), { status: response.status });

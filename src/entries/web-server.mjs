@@ -78,6 +78,7 @@ const remoteFrameRoute = /^\/plugin-frame\/([a-f0-9]{64})\/plugins\/([^/]+)\/pag
 const signInPage = new URL("./web/sign-in.html", import.meta.url);
 const signInScript = new URL("./web/sign-in.js", import.meta.url);
 const feedbackScript = new URL("./web/reading-feedback.js", import.meta.url);
+const workspaceRequestScript = new URL("./web/workspace-request.js", import.meta.url);
 const uploadControlPath = /^\/internal\/runtime\/uploads\/(drain|resume)$/u;
 const uploadSessionPath = /^\/api\/upload-sessions\/([a-f0-9]{32})(\/complete)?$/u;
 
@@ -300,6 +301,9 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
     try {
       const url = readingRequestUrl(req, readingLinks);
       const head = req.method === "HEAD";
+      if (req.method === "GET" && url.pathname === "/workspace-request.js") {
+        return response(res, 200, "text/javascript", await readFile(workspaceRequestScript, "utf8"));
+      }
       const canUseFeedback = workbench.readingFeedback && (!readingOnly || remoteWorkspace);
       if (canUseFeedback && req.method === "GET" && url.pathname === "/reading-feedback.js") {
         return response(res, 200, "text/javascript", await readFile(feedbackScript, "utf8"));

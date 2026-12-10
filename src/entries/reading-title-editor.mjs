@@ -29,7 +29,7 @@ export function renderReadingTitleEditor(html, taskId) {
     </form>
     <p data-reading-title-status role="status"></p>
   </div>
-  <script defer src="/reading-title.js"></script>`;
+  <script type="module" src="/reading-title.js"></script>`;
   return html.replace("</head>", () => styles + "\n</head>")
     .replace("<!-- READING_TITLE_EDITOR -->", () => editor);
 }

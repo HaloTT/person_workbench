@@ -43,10 +43,15 @@ test("complete external workspace requires a browser session and validates mutat
     });
     const login = (code, headers) => exchange({ code }, headers);
 
-    assert.match(await (await request("/")).text(), /工作台登录/);
+    const signInPage = await (await request("/")).text();
+    assert.match(signInPage, /工作台登录/);
+    assert.match(signInPage, /<script type="module" src="\/session\/sign-in\.js">/);
+    const requestModule = await request("/workspace-request.js");
+    assert.equal(requestModule.status, 200);
+    assert.match(await requestModule.text(), /skip_zrok_interstitial/);
     const library = new URL(readingLinks.libraryUrl());
     assert.match(await (await request(library.pathname + library.search)).text(), /打开完整工作台/);
-    assert.equal((await request("/api/tasks" + library.search)).status, 401);
+    assert.equal((await request("/api/tasks" + library.search, { headers: { skip_zrok_interstitial: "1" } })).status, 401);
     assert.equal((await request("/styles.css")).status, 401);
     assert.equal((await request("/plugins/anything")).status, 401);
 
