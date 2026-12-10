@@ -4,6 +4,9 @@
   function init() {
     let video = document.getElementById("video");
     const gestures = document.getElementById("videoGestures");
+    const gestureProgress = document.getElementById("gestureProgress");
+    const gestureBar = document.getElementById("gestureProgressBar");
+    const gestureTime = document.getElementById("gestureProgressTime");
     const player = document.getElementById("player");
     const options = document.getElementById("playerOptions");
     const optionToggle = document.getElementById("playerOptionsToggle");
@@ -78,6 +81,11 @@
       return Math.floor(value / 60) + ":" + String(value % 60).padStart(2, "0");
     }
 
+    function positionLabel(position, length) {
+      const roundedLength = Math.round(length);
+      return clock(position >= length ? roundedLength : position) + " / " + clock(roundedLength);
+    }
+
     function scrollToActiveLine() {
       if (!activeLine || !transcript.open || followedLine === activeLine) return;
       const row = activeLine.element.getBoundingClientRect();
@@ -144,7 +152,7 @@
       if (status.textContent !== message) status.textContent = message;
       if (Number.isFinite(length) && length > 0) {
         const position = Math.min(length, scrubTime ?? elapsed);
-        const readout = clock(position) + " / " + clock(Math.round(length));
+        const readout = positionLabel(position, length);
         progressBar.disabled = false;
         progressBar.max = length;
         progressBar.value = position;
@@ -325,6 +333,7 @@
 
     function showRecovery(message) {
       stopWatch();
+      cancelGesture();
       recovery = "failed";
       notice = message + (hasOriginal
         ? " 可重新加载、点页首查看原作，或在微信发“查结果”重新领取笔记。"
@@ -422,29 +431,82 @@
       seekInMode(position);
     });
 
+    const holdDelay = 350;
     let pointer;
     let lastTap;
-    gestures.addEventListener("pointerdown", (event) => {
-      if (!event.isPrimary || event.button !== 0) return;
-      event.preventDefault();
-      pointer = { id: event.pointerId, x: event.clientX, y: event.clientY, time: event.timeStamp };
-      gestures.setPointerCapture(event.pointerId);
-    });
-    gestures.addEventListener("lostpointercapture", (event) => {
-      if (pointer?.id !== event.pointerId) return;
+
+    function showGestureProgress(delta) {
+      if (!pointer.preview) {
+        const { elapsed, length } = modePosition();
+        const width = gestures.clientWidth;
+        if (!Number.isFinite(length) || length <= 0 || !width) return;
+        pointer.preview = { elapsed, length, width };
+        gestureBar.max = length;
+      }
+      const preview = pointer.preview;
+      const { elapsed, length, width } = preview;
+      // Keep the preview on the same timeline even while the video continues to play.
+      preview.position = Math.min(length, Math.max(0, elapsed + delta / width * length));
+      gestureBar.value = preview.position;
+      gestureTime.textContent = positionLabel(preview.position, length);
+      gestureProgress.hidden = false;
+    }
+
+    function endGesture() {
+      if (!pointer) return;
+      clearTimeout(pointer.timer);
       pointer = undefined;
+      gestureProgress.hidden = true;
+    }
+
+    function cancelGesture() {
+      endGesture();
       lastTap = undefined;
-    });
-    gestures.addEventListener("pointerup", (event) => {
+    }
+
+    function moveGesture(event) {
       if (pointer?.id !== event.pointerId) return;
       const dx = event.clientX - pointer.x;
-      const dy = event.clientY - pointer.y;
-      const duration = event.timeStamp - pointer.time;
-      pointer = undefined;
-      if (Math.abs(dx) >= 24 && Math.abs(dx) > Math.abs(dy)) {
-        const { elapsed, length } = modePosition();
-        seekInMode(elapsed + dx / gestures.clientWidth * length);
-      } else if (Math.hypot(dx, dy) < 12 && duration < 350) {
+      const vertical = Math.abs(event.clientY - pointer.y);
+      const horizontal = Math.abs(dx);
+      if (!pointer.dragging && vertical >= 12 && vertical >= horizontal) {
+        cancelGesture();
+        return;
+      }
+      if (pointer.dragging || (horizontal > vertical && horizontal >= (pointer.preview ? 8 : 24))) {
+        pointer.dragging = true;
+        clearTimeout(pointer.timer);
+        showGestureProgress(dx);
+      }
+    }
+
+    gestures.addEventListener("pointerdown", (event) => {
+      if (!event.isPrimary) {
+        cancelGesture();
+        return;
+      }
+      if (event.button !== 0) return;
+      event.preventDefault();
+      endGesture();
+      pointer = { id: event.pointerId, x: event.clientX, y: event.clientY, time: event.timeStamp };
+      pointer.timer = setTimeout(() => showGestureProgress(0), holdDelay);
+      gestures.setPointerCapture(event.pointerId);
+    });
+    gestures.addEventListener("pointermove", moveGesture);
+    for (const eventName of ["pointercancel", "lostpointercapture"]) {
+      gestures.addEventListener(eventName, (event) => {
+        if (pointer?.id === event.pointerId) cancelGesture();
+      });
+    }
+    gestures.addEventListener("pointerup", (event) => {
+      if (pointer?.id !== event.pointerId) return;
+      moveGesture(event);
+      if (!pointer) return;
+      const { dragging, preview, x, y, time } = pointer;
+      endGesture();
+      if (dragging && preview) {
+        seekInMode(preview.position);
+      } else if (!dragging && !preview && Math.hypot(event.clientX - x, event.clientY - y) < 12 && event.timeStamp - time < holdDelay) {
         if (lastTap && event.pointerType === lastTap.type && event.timeStamp - lastTap.time <= 350 &&
             Math.hypot(event.clientX - lastTap.x, event.clientY - lastTap.y) < 24) {
           lastTap = undefined;
@@ -458,6 +520,7 @@
     });
     for (const [index, segment] of segments.entries()) {
       segment.button.addEventListener("click", () => {
+        cancelGesture();
         highlights = true;
         selected = index;
         if (video.error || recovery === "failed") reloadAt(segment.start);
@@ -473,6 +536,7 @@
       action.addEventListener("click", (event) => {
         if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
         event.preventDefault();
+        cancelGesture();
         const time = Number(action.dataset.personalStart);
         highlights = false;
         finished = false;
@@ -485,6 +549,7 @@
     }
     fullMode.addEventListener("click", () => {
       if (!highlights) return;
+      cancelGesture();
       highlights = false;
       releaseStandby();
       finished = video.ended;
@@ -493,6 +558,7 @@
     });
     highlightsMode.addEventListener("click", () => {
       if (highlights) return;
+      cancelGesture();
       highlights = true;
       if (!recovery) notice = "";
       finished = false;
@@ -580,6 +646,7 @@
     }
     function mediaError() {
       if (restorePrevious?.()) return;
+      cancelGesture();
       releaseStandby();
       if (uploadPlayback) {
         stopWatch();

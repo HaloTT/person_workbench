@@ -12,11 +12,14 @@ function player(transcriptRanges = []) {
       setAttribute(k, v) { this[k] = v; }, getAttribute(k) { return this[k]; }, removeAttribute(k) { delete this[k]; },
       fire(name) { this.dispatchEvent(new Event(name)); } });
   }
-  const nodes = Object.fromEntries(["video", "videoGestures", "player", "playerOptions", "playerOptionsToggle", "playToggle", "highlightsMode", "fullMode",
+  const nodes = Object.fromEntries(["video", "videoGestures", "gestureProgress", "gestureProgressBar", "gestureProgressTime",
+    "player", "playerOptions", "playerOptionsToggle", "playToggle", "highlightsMode", "fullMode",
     "modeProgress", "modeProgressBar", "status", "retry", "interactiveControls", "interactiveSegments",
     "nativeHint", "nativeSegments", "followControl", "followTranscript"]
     .map(name => [name, element()]));
   nodes.retry.hidden = true;
+  nodes.gestureProgress.hidden = true;
+  Object.assign(nodes.videoGestures, { clientWidth: 300, setPointerCapture() {} });
   nodes.playerOptions.open = true;
   nodes.interactiveControls.contains = () => false;
   nodes.followTranscript.checked = true;
@@ -68,7 +71,20 @@ function player(transcriptRanges = []) {
       fn();
     }
   }
-  return { ...nodes, video, videos, segments, rows, scrolls, passWatchdog };
+  function passHold() {
+    for (const [id, { fn, delay }] of timers) {
+      if (delay >= 1000) continue;
+      timers.delete(id);
+      fn();
+    }
+  }
+  function pointer(type, clientX, clientY = 100) {
+    const event = Object.assign(new Event(type, { cancelable: true }), {
+      pointerId: 1, isPrimary: true, pointerType: "touch", button: 0, clientX, clientY
+    });
+    nodes.videoGestures.dispatchEvent(event);
+  }
+  return { ...nodes, video, videos, segments, rows, scrolls, passWatchdog, passHold, pointer };
 }
 
 test("a seek that never receives media shows retry, and another highlight reloads inside the user's click", () => {
@@ -179,6 +195,54 @@ test("precision seeking uses highlight elapsed time and full mode uses original 
   assert.equal(video.paused, true);
   highlightsMode.fire("click");
   assert.equal(modeProgressBar.value, 13);
+});
+
+test("holding previews the mode timeline and release uses the final drag position", () => {
+  const { video, gestureProgress, gestureProgressBar, gestureProgressTime, passHold, pointer } = player();
+  video.currentTime = 3;
+  video.fire("seeked");
+  pointer("pointerdown", 100);
+  passHold();
+  assert.equal(gestureProgress.hidden, false);
+  assert.equal(gestureProgressTime.textContent, "0:02 / 0:15");
+  pointer("pointerup", 100);
+  assert.equal(gestureProgress.hidden, true);
+  assert.equal(video.currentTime, 3);
+
+  pointer("pointerdown", 100);
+  passHold();
+  pointer("pointermove", 200);
+  assert.equal(gestureProgressBar.value, 7);
+  assert.equal(gestureProgressTime.textContent, "0:07 / 0:15");
+  assert.equal(video.currentTime, 3);
+  pointer("pointerup", 220);
+  assert.equal(gestureProgress.hidden, true);
+  assert.equal(video.currentTime, 63);
+  assert.equal(video.paused, true);
+});
+
+test("cancelled gestures and mode changes discard the preview", () => {
+  const { video, gestureProgress, fullMode, passHold, pointer } = player();
+  pointer("pointerdown", 100);
+  pointer("pointermove", 101, 140);
+  passHold();
+  assert.equal(gestureProgress.hidden, true);
+
+  pointer("pointerdown", 100);
+  passHold();
+  pointer("pointermove", 200);
+  pointer("pointercancel", 200);
+  pointer("pointerup", 200);
+  assert.equal(gestureProgress.hidden, true);
+  assert.equal(video.currentTime, 1);
+
+  pointer("pointerdown", 100);
+  passHold();
+  pointer("pointermove", 200);
+  fullMode.fire("click");
+  pointer("pointerup", 200);
+  assert.equal(gestureProgress.hidden, true);
+  assert.equal(video.currentTime, 1);
 });
 
 test("the next distant highlight can continue in the preloaded player and reuse the first player for the following one", async () => {

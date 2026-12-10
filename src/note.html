@@ -30,7 +30,12 @@
     .player { grid-area:player; min-width:0; background:#fff; border:1px solid var(--line); border-radius:1rem; overflow:hidden; }
     .player.is-playable { position:sticky; top:var(--player-top); z-index:1; }
     .screen { position:relative; background:#101614; }
-    .video-gestures { position:absolute; inset:0 0 3rem; touch-action:pan-y pinch-zoom; user-select:none; cursor:pointer; }
+    .video-gestures { position:absolute; inset:0 0 3rem; touch-action:pan-y pinch-zoom; user-select:none; -webkit-touch-callout:none; cursor:pointer; }
+    .gesture-progress { position:absolute; inset-inline:.75rem; bottom:3.25rem; pointer-events:none; padding:.4rem .65rem .55rem; border-radius:.5rem; color:#fff; background:#100d13ed; text-align:center; font-size:.875rem; }
+    .gesture-progress progress { appearance:none; display:block; width:100%; height:.3rem; margin-top:.25rem; border:0; border-radius:1rem; overflow:hidden; background:#ffffff47; color:#fff; }
+    .gesture-progress progress::-webkit-progress-bar { background:transparent; }
+    .gesture-progress progress::-webkit-progress-value { background:#fff; border-radius:1rem; }
+    .gesture-progress progress::-moz-progress-bar { background:#fff; border-radius:1rem; }
     video { display:block; width:100%; object-fit:contain; }
     .screen video { height:min(43vh,29rem); }
     .player-options { border:0; padding:0; max-height:calc(54vh - var(--player-top)); overflow:auto; }
@@ -44,7 +49,7 @@
     .modes button[aria-pressed=true] { color:var(--green); background:#fff; box-shadow:0 1px 3px #092b1617; }
     .play { display:block; width:100%; margin:.65rem 0 .5rem; min-height:2.7rem; border:0; border-radius:.52rem; color:#fff; background:var(--green); font-weight:700; }
     .readout { display:flex; flex-wrap:wrap; align-items:baseline; justify-content:space-between; gap:.2rem .5rem; font-size:.82rem; color:var(--muted); }
-    #modeProgress, .time { font-family:"IBM Plex Mono",Consolas,monospace; font-variant-numeric:tabular-nums; }
+    #modeProgress, #gestureProgressTime, .time { font-family:"IBM Plex Mono",Consolas,monospace; font-variant-numeric:tabular-nums; }
     #modeProgressBar { display:block; width:100%; height:1.65rem; margin:.15rem 0 0; accent-color:var(--green); cursor:pointer; }
     #modeProgressBar:disabled { cursor:default; }
     #retry { margin-top:.5rem; padding:.35rem .75rem; border:1px solid var(--line); border-radius:.35rem; color:var(--green); background:white; }
@@ -132,6 +137,10 @@
       <div class="screen" {{SCREEN_ATTRIBUTES}}>
         <video id="video" {{VIDEO_ATTRIBUTES}} preload="metadata" playsinline webkit-playsinline aria-label="完整原片"></video>
         <div class="video-gestures" id="videoGestures" hidden aria-hidden="true"></div>
+        <div class="gesture-progress" id="gestureProgress" hidden aria-hidden="true">
+          <span id="gestureProgressTime"></span>
+          <progress id="gestureProgressBar" max="1" value="0"></progress>
+        </div>
       </div>
       <p class="native-hint" id="nativeHint">{{NATIVE_HINT}}</p>
       <details class="player-options" id="playerOptions" open hidden>
