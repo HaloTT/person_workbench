@@ -111,12 +111,7 @@ video.native-clip {
   color: var(--note-accent-text);
 }
 
-progress { background: var(--wash); }
-progress::-webkit-progress-bar {
-  background: var(--wash);
-}
-
-button:focus-visible, summary:focus-visible, a:focus-visible {
+button:focus-visible, summary:focus-visible, a:focus-visible, input[type=range]:focus-visible {
   outline-color: var(--green);
 }
 

@@ -12,7 +12,7 @@ function player(transcriptRanges = []) {
       setAttribute(k, v) { this[k] = v; }, getAttribute(k) { return this[k]; }, removeAttribute(k) { delete this[k]; },
       fire(name) { this.dispatchEvent(new Event(name)); } });
   }
-  const nodes = Object.fromEntries(["video", "player", "playerOptions", "playerOptionsToggle", "playToggle", "highlightsMode", "fullMode",
+  const nodes = Object.fromEntries(["video", "videoGestures", "player", "playerOptions", "playerOptionsToggle", "playToggle", "highlightsMode", "fullMode",
     "modeProgress", "modeProgressBar", "status", "retry", "interactiveControls", "interactiveSegments",
     "nativeHint", "nativeSegments", "followControl", "followTranscript"]
     .map(name => [name, element()]));
@@ -22,24 +22,41 @@ function player(transcriptRanges = []) {
   nodes.followTranscript.checked = true;
   nodes.player.getBoundingClientRect = () => ({ left: 0, right: 350, height: 225 });
   const rows = transcriptRanges.map(([start, end], index) => Object.assign(element(), {
-    dataset: { start, end }, getBoundingClientRect: () => ({ left: 0, right: 350, top: 360 + index * 30 })
+    dataset: { start, end }, getBoundingClientRect: () => ({ left: 0, right: 350, top: 360 + index * 30, height: 30 })
   }));
   if (rows.length) nodes.transcript = { open: false, querySelectorAll: () => rows };
   const scrolls = [];
-  const video = Object.assign(nodes.video, {
-    src: "https://example.invalid/video.mp4", readyState: 4, currentTime: 0, paused: true, duration: 150,
-    loads: 0, plays: 0,
-    play() { this.plays++; this.paused = false; this.fire("play"); return Promise.resolve(); },
-    pause() { this.paused = true; this.fire("pause"); },
-    load() { this.loads++; this.readyState = 0; this.currentTime = 0; this.error = null; this.seeking = false; }
+  const videos = [];
+  function media(node, properties) {
+    return Object.assign(node, {
+      readyState: 0, currentTime: 0, paused: true, duration: 150, loads: 0, plays: 0,
+      play() {
+        this.plays++;
+        if (this.playError) return Promise.reject(this.playError);
+        this.paused = false;
+        this.fire("play");
+        return Promise.resolve();
+      },
+      pause() { this.paused = true; this.fire("pause"); },
+      load() { this.loads++; this.readyState = 0; this.currentTime = 0; this.error = null; this.seeking = false; },
+      setBuffered(start, end) { this.buffered = { length: 1, start: () => start, end: () => end }; },
+      buffered: { length: 0 }
+    }, properties);
+  }
+  const video = media(nodes.video, {
+    id: "video", src: "https://example.invalid/video.mp4", readyState: 4, playbackRate: 1.25, muted: false,
+    parentElement: { append: (standby) => videos.push(standby) }
   });
+  video.setBuffered(0, 150);
+  videos.push(video);
   const segments = [1, 60, 120].map(start => Object.assign(element(), { dataset: { start, end: start + 5, title: "段" + start } }));
   const timers = new Map();
   let nextId = 0;
   runInNewContext(source, { document: { readyState: "complete", getElementById: key => nodes[key],
+    createElement: () => media(element()),
     querySelectorAll: () => segments, querySelector: () => ({ querySelector: () => element() }) },
     HTMLMediaElement: { HAVE_METADATA: 1, HAVE_CURRENT_DATA: 2, HAVE_FUTURE_DATA: 3 },
-    getComputedStyle: () => ({ top: "0px" }), window: { scrollBy: (_, amount) => scrolls.push(amount) },
+    getComputedStyle: () => ({ top: "0px" }), window: { innerHeight: 700, scrollBy: (_, amount) => scrolls.push(amount) },
     requestAnimationFrame: () => 1, cancelAnimationFrame() {},
     setTimeout: (fn, delay) => { timers.set(++nextId, { fn, delay }); return nextId; },
     clearTimeout: id => timers.delete(id) });
@@ -51,7 +68,7 @@ function player(transcriptRanges = []) {
       fn();
     }
   }
-  return { ...nodes, video, segments, rows, scrolls, passWatchdog };
+  return { ...nodes, video, videos, segments, rows, scrolls, passWatchdog };
 }
 
 test("a seek that never receives media shows retry, and another highlight reloads inside the user's click", () => {
@@ -82,7 +99,7 @@ test("transcript follows original timestamps across highlight jumps and leaves g
   assert.equal(transcript.open, true);
   assert.equal(playerOptions.open, false);
   assert.equal(rows[0]["aria-current"], "true");
-  assert.equal(scrolls.length, 1);
+  assert.deepEqual(scrolls, [-87.5], "center the first line between the sticky player and viewport bottom");
 
   video.currentTime = 2.5;
   video.fire("timeupdate");
@@ -142,4 +159,69 @@ test("healthy progress keeps the retry hidden, and a temporary stall can clear t
   assert.equal(retry.hidden, true);
   assert.match(status.textContent, /精华 2/);
   assert.equal(video.loads, 0);
+});
+
+test("precision seeking uses highlight elapsed time and full mode uses original time", () => {
+  const { video, modeProgressBar, fullMode, highlightsMode, segments } = player();
+  modeProgressBar.value = 5;
+  modeProgressBar.fire("input");
+  assert.equal(video.currentTime, 1, "preview does not initiate a media seek");
+  modeProgressBar.fire("change");
+  assert.equal(video.currentTime, 60);
+  assert.equal(segments[1]["aria-current"], "true");
+  modeProgressBar.value = 2.5;
+  modeProgressBar.fire("change");
+  assert.equal(video.currentTime, 3.5);
+  fullMode.fire("click");
+  modeProgressBar.value = 123;
+  modeProgressBar.fire("change");
+  assert.equal(video.currentTime, 123);
+  assert.equal(video.paused, true);
+  highlightsMode.fire("click");
+  assert.equal(modeProgressBar.value, 13);
+});
+
+test("the next distant highlight can continue in the preloaded player and reuse the first player for the following one", async () => {
+  const { video, videos, segments, fullMode } = player();
+  video.setBuffered(0, 20);
+  segments[0].fire("click");
+  video.fire("playing");
+  const standby = videos[1];
+  assert.equal(standby.hidden, true);
+  assert.equal(standby.currentTime, 60);
+  assert.equal(standby.src, video.src);
+  standby.readyState = 4;
+  standby.setBuffered(58, 78);
+  video.currentTime = 6;
+  video.fire("timeupdate");
+  await new Promise(setImmediate);
+  assert.equal(standby.id, "video");
+  assert.equal(standby.playbackRate, 1.25);
+  assert.equal(standby.paused, false);
+  assert.equal(video.hidden, true);
+  assert.equal(video.paused, true);
+  assert.equal(videos.length, 2);
+  assert.equal(video.currentTime, 120);
+  fullMode.fire("click");
+  assert.equal(video.src, undefined);
+  assert.equal(standby.currentTime, 60);
+});
+
+test("when browser policy blocks a preloaded player, playback continues with a seek on the original one", async () => {
+  const { video, videos, segments, retry } = player();
+  video.setBuffered(0, 20);
+  segments[0].fire("click");
+  video.fire("playing");
+  const standby = videos[1];
+  standby.readyState = 4;
+  standby.playError = { name: "NotAllowedError" };
+  video.currentTime = 6;
+  video.fire("timeupdate");
+  await new Promise(setImmediate);
+  assert.equal(video.id, "video");
+  assert.equal(video.currentTime, 60);
+  assert.equal(video.paused, false);
+  assert.equal(standby.hidden, true);
+  assert.equal(standby.src, undefined);
+  assert.equal(retry.hidden, true);
 });

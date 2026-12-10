@@ -17,7 +17,7 @@
     button, summary, a { -webkit-tap-highlight-color:transparent; }
     button { font:inherit; cursor:pointer; }
     button:disabled { cursor:default; }
-    button:focus-visible, summary:focus-visible, a:focus-visible { outline:3px solid #148266; outline-offset:3px; }
+    button:focus-visible, summary:focus-visible, a:focus-visible, input[type=range]:focus-visible { outline:3px solid #148266; outline-offset:3px; }
     header { position:sticky; top:0; z-index:2; min-height:4rem; display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid var(--line); background:var(--paper); }
     .brand { font-weight:750; letter-spacing:.08em; }
     .brand::before { content:""; display:inline-block; width:.9em; height:.82em; border-top:3px solid var(--green); border-bottom:3px solid var(--green); margin-right:.6em; }
@@ -29,7 +29,8 @@
     .lede { font-size:1.035rem; line-height:1.85; margin:0 0 1.5rem; }
     .player { grid-area:player; min-width:0; background:#fff; border:1px solid var(--line); border-radius:1rem; overflow:hidden; }
     .player.is-playable { position:sticky; top:var(--player-top); z-index:1; }
-    .screen { background:#101614; }
+    .screen { position:relative; background:#101614; }
+    .video-gestures { position:absolute; inset:0 0 3rem; touch-action:pan-y pinch-zoom; user-select:none; cursor:pointer; }
     video { display:block; width:100%; object-fit:contain; }
     .screen video { height:min(43vh,29rem); }
     .player-options { border:0; padding:0; max-height:calc(54vh - var(--player-top)); overflow:auto; }
@@ -44,9 +45,8 @@
     .play { display:block; width:100%; margin:.65rem 0 .5rem; min-height:2.7rem; border:0; border-radius:.52rem; color:#fff; background:var(--green); font-weight:700; }
     .readout { display:flex; flex-wrap:wrap; align-items:baseline; justify-content:space-between; gap:.2rem .5rem; font-size:.82rem; color:var(--muted); }
     #modeProgress, .time { font-family:"IBM Plex Mono",Consolas,monospace; font-variant-numeric:tabular-nums; }
-    progress { display:block; width:100%; height:4px; border:0; border-radius:4px; margin:.4rem 0 0; accent-color:var(--green); background:#e0e6e1; }
-    progress::-webkit-progress-bar { background:#e0e6e1; border-radius:4px; }
-    progress::-webkit-progress-value { background:var(--green); border-radius:4px; }
+    #modeProgressBar { display:block; width:100%; height:1.65rem; margin:.15rem 0 0; accent-color:var(--green); cursor:pointer; }
+    #modeProgressBar:disabled { cursor:default; }
     #retry { margin-top:.5rem; padding:.35rem .75rem; border:1px solid var(--line); border-radius:.35rem; color:var(--green); background:white; }
     .notes { grid-area:notes; align-self:start; min-width:0; }
     .section-title { display:flex; align-items:baseline; justify-content:space-between; gap:1rem; border-top:2px solid var(--ink); padding-top:.85rem; }
@@ -78,6 +78,9 @@
     details { border-top:1px solid var(--line); border-bottom:1px solid var(--line); padding:.65rem 0; }
     summary { cursor:pointer; font-weight:700; min-height:2.35rem; line-height:2.35rem; }
     details p { margin:.65rem 0 1rem; }
+    @media screen {
+      #transcript[open] { padding-block-end:calc(.65rem + var(--transcript-follow-space, 0px)); }
+    }
     .transcript-line { margin:.1rem 0; border-radius:.4rem; border-inline-start:3px solid transparent; padding:.65rem .75rem; }
     .transcript-line[aria-current=true] { background:var(--wash); border-inline-start-color:var(--green); }
     mark.transcript-emphasis { background:#ffe589; color:#302710; border-radius:.13em; box-decoration-break:clone; -webkit-box-decoration-break:clone; }
@@ -126,7 +129,10 @@
     </section>
     {{#PLAYBACK}}
     <section class="player{{PLAYER_CLASS}}" id="player" aria-label="视频播放器">
-      <div class="screen" {{SCREEN_ATTRIBUTES}}><video id="video" {{VIDEO_ATTRIBUTES}} preload="metadata" playsinline webkit-playsinline aria-label="完整原片"></video></div>
+      <div class="screen" {{SCREEN_ATTRIBUTES}}>
+        <video id="video" {{VIDEO_ATTRIBUTES}} preload="metadata" playsinline webkit-playsinline aria-label="完整原片"></video>
+        <div class="video-gestures" id="videoGestures" hidden aria-hidden="true"></div>
+      </div>
       <p class="native-hint" id="nativeHint">{{NATIVE_HINT}}</p>
       <details class="player-options" id="playerOptions" open hidden>
         <summary id="playerOptionsToggle">播放选项</summary>
@@ -137,7 +143,7 @@
           </div>
           <button class="play" id="playToggle" type="button">播放精华</button>
           <div class="readout"><span id="status" role="status">准备播放第一段</span><span id="modeProgress">0:00 / {{HIGHLIGHT_DURATION}}</span></div>
-          <progress id="modeProgressBar" max="{{HIGHLIGHT_SECONDS}}" value="0" aria-label="当前模式播放进度"></progress>
+          <input id="modeProgressBar" type="range" min="0" max="{{HIGHLIGHT_SECONDS}}" step="any" value="0" aria-label="当前模式播放进度">
           <label class="follow-control" id="followControl" hidden><input id="followTranscript" type="checkbox" checked>逐字稿跟随播放</label>
           <button id="retry" type="button" hidden>重新加载并继续</button>
         </div>

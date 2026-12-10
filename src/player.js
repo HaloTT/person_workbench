@@ -2,7 +2,8 @@
   "use strict";
 
   function init() {
-    const video = document.getElementById("video");
+    let video = document.getElementById("video");
+    const gestures = document.getElementById("videoGestures");
     const player = document.getElementById("player");
     const options = document.getElementById("playerOptions");
     const optionToggle = document.getElementById("playerOptionsToggle");
@@ -28,7 +29,8 @@
       return segment;
     });
     if (!video) return;
-    if (!video.getAttribute("src")?.trim()) {
+    const source = video.getAttribute("src");
+    if (!source?.trim()) {
       status.textContent = "阅读模式 · 尚未提供可播放的视频。";
       video.controls = false;
       if (!video.getAttribute("poster")) video.closest(".screen").hidden = true;
@@ -40,6 +42,8 @@
       progress.textContent = "";
       return;
     }
+    const screen = video.parentElement;
+    const uploadPlayback = video.getAttribute("data-upload-playback") === "";
     const defaultPlaybackRate = video.getAttribute("data-default-playback-rate");
     if (defaultPlaybackRate) {
       video.defaultPlaybackRate = Number(defaultPlaybackRate);
@@ -58,8 +62,14 @@
     let lastPosition = segments[0].start;
     let watchdog = 0;
     let recovery = "";
+    let scrubTime = null;
+    let standby;
+    let preloading = -1;
+    let canHandoff = !source.startsWith("data:");
+    let restorePrevious;
     let activeLine;
     let followedLine;
+    let transcriptScrollSpace = 0;
     const header = document.querySelector("header");
     const hasOriginal = Boolean(header.querySelector("a[data-original]"));
 
@@ -75,7 +85,17 @@
       const belowPlayer = box.right > row.left && box.left < row.right;
       const top = belowPlayer ? box.height + (parseFloat(getComputedStyle(player).top) || 0)
         : header.getBoundingClientRect().bottom;
-      window.scrollBy(0, row.top - top - 12);
+      const viewportHeight = window.innerHeight;
+      const offset = row.top + row.height / 2 - (top + viewportHeight) / 2;
+      const scroller = document.scrollingElement;
+      if (scroller && offset > 0) {
+        const available = Math.max(0, scroller.scrollHeight - scroller.scrollTop - viewportHeight);
+        if (offset > available) {
+          transcriptScrollSpace += Math.ceil(offset - available);
+          transcript.style.setProperty("--transcript-follow-space", `${transcriptScrollSpace}px`);
+        }
+      }
+      window.scrollBy(0, offset);
       followedLine = activeLine;
     }
 
@@ -96,13 +116,19 @@
       options.open = false;
     }
 
-    function render() {
+    function modePosition() {
       const segment = segments[selected];
       const time = queuedTime ?? video.currentTime;
       const length = highlights ? total : video.duration;
       const elapsed = highlights
         ? segment.offset + Math.min(segment.end - segment.start, Math.max(0, time - segment.start))
         : time;
+      return { time, length, elapsed };
+    }
+
+    function render() {
+      const segment = segments[selected];
+      const { time, length, elapsed } = modePosition();
       const playing = playRequested || !video.paused;
       playToggle.textContent = playing ? "暂停" : (finished ? "重新播放" : "播放") + (highlights ? "精华" : "原片");
       highlightsMode.setAttribute("aria-pressed", String(highlights));
@@ -117,11 +143,17 @@
         : (finished ? "原片播放完毕" : "正在浏览原片"));
       if (status.textContent !== message) status.textContent = message;
       if (Number.isFinite(length) && length > 0) {
+        const position = Math.min(length, scrubTime ?? elapsed);
+        const readout = clock(position) + " / " + clock(Math.round(length));
+        progressBar.disabled = false;
         progressBar.max = length;
-        progressBar.value = Math.min(length, elapsed);
-        progress.textContent = clock(elapsed) + " / " + clock(Math.round(length));
+        progressBar.value = position;
+        progressBar.setAttribute("aria-valuetext", readout);
+        progress.textContent = readout;
       } else {
-        progressBar.removeAttribute("value");
+        progressBar.disabled = true;
+        progressBar.value = 0;
+        progressBar.removeAttribute("aria-valuetext");
         progress.textContent = clock(elapsed) + " / --:--";
       }
       if (lines.length) syncTranscript(time);
@@ -133,6 +165,21 @@
       if (video.readyState < HTMLMediaElement.HAVE_METADATA) return;
       video.currentTime = time;
       queuedTime = null;
+    }
+
+    function seekInMode(position) {
+      const { length } = modePosition();
+      if (!Number.isFinite(position) || !Number.isFinite(length) || length <= 0) return;
+      const elapsed = Math.min(length, Math.max(0, position));
+      finished = false;
+      if (highlights) {
+        selected = segments.findLastIndex(({ offset }) => offset <= elapsed);
+        const { start, end, offset } = segments[selected];
+        seek(Math.min(end, start + (elapsed - offset)));
+      } else {
+        seek(elapsed);
+      }
+      render();
     }
 
     function pick(index) {
@@ -149,7 +196,7 @@
       render();
     }
 
-    function play() {
+    function play(onRejected) {
       if (!recovery) notice = "";
       if (finished) {
         if (highlights) pick(0);
@@ -159,9 +206,10 @@
       const attempt = ++playAttempt;
       playRequested = true;
       // Keep play() in the click handler even if metadata is still loading.
-      video.play().catch((error) => {
+      const playback = video.play().catch((error) => {
         if (attempt !== playAttempt || video.error) return;
         playRequested = false;
+        if (onRejected?.(error)) return;
         if (error.name !== "AbortError") {
           notice = "播放未能开始，请再次点击播放。";
           options.open = true;
@@ -170,6 +218,104 @@
       });
       watchForProgress();
       render();
+      return playback;
+    }
+
+    function bufferedUntil(media, time) {
+      for (let i = 0; i < media.buffered.length; i++) {
+        if (media.buffered.start(i) <= time && media.buffered.end(i) > time) return media.buffered.end(i);
+      }
+      return time;
+    }
+
+    function releaseStandby() {
+      if (restorePrevious || !standby?.getAttribute("src")) return;
+      preloading = -1;
+      standby.removeAttribute("src");
+      standby.load();
+    }
+
+    function preloadNext() {
+      if (restorePrevious) return;
+      const index = selected + 1;
+      const next = segments[index];
+      if (!canHandoff || !highlights || finished || recovery || !next ||
+          bufferedUntil(video, next.start) >= Math.min(next.end, next.start + 0.5)) {
+        releaseStandby();
+        return;
+      }
+      if (index === preloading || video.paused || video.seeking || video.readyState < HTMLMediaElement.HAVE_FUTURE_DATA) return;
+      // Give the active fragment the connection until it has enough data to keep playing.
+      const time = video.currentTime;
+      if (bufferedUntil(video, time) < Math.min(segments[selected].end, time + 2)) return;
+      if (!standby) {
+        standby = document.createElement("video");
+        standby.hidden = true;
+        standby.playsInline = true;
+        standby.setAttribute("webkit-playsinline", "");
+        standby.setAttribute("aria-label", video.getAttribute("aria-label"));
+        bindVideo(standby);
+        screen.append(standby);
+      }
+      preloading = index;
+      standby.preload = "auto";
+      if (standby.getAttribute("src") !== source || standby.error) standby.src = source;
+      standby.currentTime = next.start;
+    }
+
+    function activateStandby() {
+      const previous = video;
+      const focused = document.activeElement === previous;
+      video = standby;
+      standby = previous;
+      standby.removeAttribute("id");
+      standby.hidden = true;
+      video.id = "video";
+      video.controls = standby.controls;
+      video.hidden = false;
+      if (focused) video.focus({ preventScroll: true });
+      preloading = -1;
+      stopWatch();
+      cancelAnimationFrame(frame);
+      frame = 0;
+    }
+
+    function usePreloaded(index) {
+      const next = segments[index];
+      if (restorePrevious || preloading !== index || video.paused || standby.error || standby.seeking ||
+          standby.readyState < HTMLMediaElement.HAVE_FUTURE_DATA || Math.abs(standby.currentTime - next.start) > 0.05 ||
+          bufferedUntil(video, next.start) >= Math.min(next.end, next.start + 0.5) ||
+          document.fullscreenElement || document.pictureInPictureElement === video ||
+          video.webkitDisplayingFullscreen || (video.webkitPresentationMode && video.webkitPresentationMode !== "inline") ||
+          video.remote?.state === "connected") return false;
+      const previous = video;
+      standby.defaultPlaybackRate = previous.defaultPlaybackRate;
+      standby.playbackRate = previous.playbackRate;
+      standby.volume = previous.volume;
+      standby.muted = previous.muted;
+      activateStandby();
+      previous.pause();
+      lastPosition = next.start;
+      const restore = (error) => {
+        if (restorePrevious !== restore || error?.name === "AbortError") return false;
+        if (error?.name === "NotAllowedError") canHandoff = false;
+        const time = queuedTime ?? lastPosition;
+        const failed = video;
+        restorePrevious = undefined;
+        activateStandby();
+        failed.pause();
+        releaseStandby();
+        seek(time);
+        play();
+        return true;
+      };
+      restorePrevious = restore;
+      play(restore).finally(() => {
+        if (restorePrevious !== restore) return;
+        restorePrevious = undefined;
+        preloadNext();
+      });
+      return true;
     }
 
     function stopWatch() {
@@ -197,13 +343,15 @@
         if (finished || video.ended || (video.paused && !playRequested && !video.seeking)) return;
         if (!video.seeking && video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA &&
             Math.abs(video.currentTime - position) > 0.04) watchForProgress();
-        else showRecovery("视频暂时没有继续播放，可能正在等待视频数据。");
+        else if (!restorePrevious?.()) showRecovery("视频暂时没有继续播放，可能正在等待视频数据。");
       }, 7000);
     }
 
     function reloadAt(time) {
       stopWatch();
       ++playAttempt;
+      restorePrevious = undefined;
+      releaseStandby();
       queuedTime = lastPosition = time;
       finished = false;
       recovery = "reloading";
@@ -239,26 +387,74 @@
             if (time !== segments[last].end) seek(segments[last].end);
           }
         } else {
+          const advancing = index === selected + 1;
           selected = index;
           finished = false;
-          if (time < segments[index].start) seek(segments[index].start);
+          if (time < segments[index].start && !(advancing && usePreloaded(index))) seek(segments[index].start);
         }
       } else if (!highlights && !video.ended && !video.seeking) {
         finished = false;
       }
       render();
+      preloadNext();
     }
 
     function updateFrame() {
       frame = 0;
       if (video.paused || video.ended) return;
       if (highlights && !video.seeking && video.currentTime >= segments[selected].end) syncPosition();
-      if (!video.paused) frame = requestAnimationFrame(updateFrame);
+      if (!frame && !video.paused) frame = requestAnimationFrame(updateFrame);
     }
 
-    playToggle.addEventListener("click", () => {
+    function togglePlayback() {
       if (playRequested || !video.paused) pause();
       else play();
+    }
+
+    playToggle.addEventListener("click", togglePlayback);
+    progressBar.addEventListener("input", () => {
+      scrubTime = Number(progressBar.value);
+      render();
+    });
+    progressBar.addEventListener("change", () => {
+      const position = Number(progressBar.value);
+      scrubTime = null;
+      seekInMode(position);
+    });
+
+    let pointer;
+    let lastTap;
+    gestures.addEventListener("pointerdown", (event) => {
+      if (!event.isPrimary || event.button !== 0) return;
+      event.preventDefault();
+      pointer = { id: event.pointerId, x: event.clientX, y: event.clientY, time: event.timeStamp };
+      gestures.setPointerCapture(event.pointerId);
+    });
+    gestures.addEventListener("lostpointercapture", (event) => {
+      if (pointer?.id !== event.pointerId) return;
+      pointer = undefined;
+      lastTap = undefined;
+    });
+    gestures.addEventListener("pointerup", (event) => {
+      if (pointer?.id !== event.pointerId) return;
+      const dx = event.clientX - pointer.x;
+      const dy = event.clientY - pointer.y;
+      const duration = event.timeStamp - pointer.time;
+      pointer = undefined;
+      if (Math.abs(dx) >= 24 && Math.abs(dx) > Math.abs(dy)) {
+        const { elapsed, length } = modePosition();
+        seekInMode(elapsed + dx / gestures.clientWidth * length);
+      } else if (Math.hypot(dx, dy) < 12 && duration < 350) {
+        if (lastTap && event.pointerType === lastTap.type && event.timeStamp - lastTap.time <= 350 &&
+            Math.hypot(event.clientX - lastTap.x, event.clientY - lastTap.y) < 24) {
+          lastTap = undefined;
+          togglePlayback();
+          return;
+        }
+        lastTap = { x: event.clientX, y: event.clientY, time: event.timeStamp, type: event.pointerType };
+        return;
+      }
+      lastTap = undefined;
     });
     for (const [index, segment] of segments.entries()) {
       segment.button.addEventListener("click", () => {
@@ -290,6 +486,7 @@
     fullMode.addEventListener("click", () => {
       if (!highlights) return;
       highlights = false;
+      releaseStandby();
       finished = video.ended;
       if (!recovery) notice = "";
       render();
@@ -309,7 +506,13 @@
     if (lines.length) {
       document.getElementById("followControl").hidden = false;
       follow.addEventListener("change", () => {
-        if (!follow.checked) return;
+        if (!follow.checked) {
+          if (transcriptScrollSpace) {
+            transcriptScrollSpace = 0;
+            transcript.style.removeProperty("--transcript-follow-space");
+          }
+          return;
+        }
         transcript.open = true;
         followedLine = undefined;
         scrollToActiveLine();
@@ -320,25 +523,38 @@
       if (queuedTime !== null) seek(queuedTime);
       render();
     }
-    video.addEventListener("loadedmetadata", metadataReady);
-    video.addEventListener("durationchange", render);
-    video.addEventListener("seeked", syncPosition);
-    video.addEventListener("timeupdate", syncPosition);
-    video.addEventListener("seeking", () => {
+    function bindVideo(media) {
+      function on(name, handler) {
+        media.addEventListener(name, (event) => {
+          if (media === video) handler(event);
+        });
+      }
+      on("loadedmetadata", metadataReady);
+      on("durationchange", render);
+      on("seeked", syncPosition);
+      on("timeupdate", syncPosition);
+      on("seeking", seeking);
+      on("waiting", watchForProgress);
+      on("stalled", watchForProgress);
+      on("play", started);
+      on("playing", preloadNext);
+      on("pause", paused);
+      on("ended", ended);
+      on("error", mediaError);
+    }
+    function seeking() {
       if (queuedTime === null && !video.error) lastPosition = video.currentTime;
       watchForProgress();
-    });
-    video.addEventListener("waiting", watchForProgress);
-    video.addEventListener("stalled", watchForProgress);
-    video.addEventListener("play", () => {
+    }
+    function started() {
       if (video.paused) return;
       if (finished && highlights) pick(0);
       finished = false;
       if (!recovery) {
         notice = "";
-        compactOptions();
+        if (!restorePrevious) compactOptions();
       }
-      if (lines.length && follow.checked) {
+      if (!restorePrevious && lines.length && follow.checked) {
         transcript.open = true;
         followedLine = undefined;
       }
@@ -346,23 +562,26 @@
       watchForProgress();
       render();
       if (!frame) frame = requestAnimationFrame(updateFrame);
-    });
-    video.addEventListener("pause", () => {
+    }
+    function paused() {
       if (!video.paused) return;
       playRequested = false;
       stopWatch();
       cancelAnimationFrame(frame);
       frame = 0;
       render();
-    });
-    video.addEventListener("ended", () => {
+    }
+    function ended() {
       finished = true;
       playRequested = false;
       stopWatch();
       render();
-    });
+      releaseStandby();
+    }
     function mediaError() {
-      if (video.getAttribute("data-upload-playback") === "") {
+      if (restorePrevious?.()) return;
+      releaseStandby();
+      if (uploadPlayback) {
         stopWatch();
         cancelAnimationFrame(frame);
         player.hidden = true;
@@ -381,13 +600,14 @@
       playRequested = false;
       showRecovery("原片读取失败，播放地址可能已失效。");
     }
-    video.addEventListener("error", mediaError);
+    bindVideo(video);
     retry.addEventListener("click", () => reloadAt(queuedTime ?? lastPosition));
     if (!video.error) metadataReady();
     // Some attachment previews render HTML while blocking inline scripts.
     // Only replace the working native controls after our handlers are installed.
     options.hidden = false;
     controls.hidden = false;
+    gestures.hidden = false;
     document.getElementById("interactiveSegments").hidden = false;
     document.getElementById("nativeHint").hidden = true;
     document.getElementById("nativeSegments").hidden = true;
