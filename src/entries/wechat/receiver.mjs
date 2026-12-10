@@ -9,7 +9,7 @@ import { discoveryIntent } from "../../submissions/video-discovery-search.mjs";
 import { DoubaoFallbackError } from "../../video-notes/codex-summary.mjs";
 import { startConfiguredPlugins } from "../local-plugins.mjs";
 import { asksForInstructions, disabledCapabilityMessage, instructions, interpretWechatMessage } from "./conversation.mjs";
-import { createIlink } from "./ilink.mjs";
+import { createIlink, maxIncomingVideoMiB } from "./ilink.mjs";
 import { createWechatOutbox, wechatReceiverDatabasePath } from "./outbox.mjs";
 import { createWechatImageCardDelivery, renderWechatImageCards } from "./image-cards.mjs";
 import { buildResultAttachment } from "./result-attachment.mjs";
@@ -901,7 +901,7 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
     } catch (error) {
       if (signal?.aborted) throw error; // Leave the source replayable on shutdown.
       const detail = row.kind === "media" && !row.task
-        ? "附件可能已失效、格式不支持或超过 100 MiB。请重新发送，长视频可从工作台网页上传。"
+        ? `附件可能已失效、格式不支持或超过 ${maxIncomingVideoMiB} MiB。请重新发送，长视频可从工作台网页上传。`
         : "请检查工作台任务记录后重试。";
       finish(row, `投递 #${row.ticket} 处理失败。${detail}`, null, false);
     }

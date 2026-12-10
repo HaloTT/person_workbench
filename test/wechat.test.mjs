@@ -469,7 +469,7 @@ test("natural requests select real owner receipts, summaries and timestamped fac
   }
   assert.match(await ask("上一条做好了吗"), /#1.*已完成/);
   assert.match(await ask("上一条主要说啥"), /声音先出现。\n#1 0:32–0:47/);
-  assert.match(await ask("用微信怎么传"), /100 MiB/);
+  assert.match(await ask("用微信怎么传"), /500 MiB/);
   assert.equal(transport.files.length, 1);
   await ask("把刚才的 HTML 再给我一份");
   assert.equal(transport.files.length, 2);
@@ -497,7 +497,7 @@ test("a waiting or failed language model leaves the direct query lane usable", a
   fail(new Error("offline"));
   await processing;
   await drain(receiver.deliverOne);
-  assert.match(transport.messages.at(-1).text, /本机 Codex.*\n.*100 MiB/s);
+  assert.match(transport.messages.at(-1).text, /本机 Codex.*\n.*500 MiB/s);
 });
 
 test("owner QR, PIN and binding use only confirmed identity, with no bearer token during login", async () => {

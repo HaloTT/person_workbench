@@ -10,6 +10,7 @@ const cdnHost = /^(?:[a-z0-9-]+\.)*cdn\.weixin\.qq\.com$/;
 const protocolVersion = "3.0.0";
 const appHeaders = { "iLink-App-Id": "bot", "iLink-App-ClientVersion": String(3 << 16) };
 export const maxMediaBytes = 100 * 1024 ** 2;
+export const maxIncomingVideoMiB = 500;
 
 function trustedUrl(value, hostPattern) {
   const url = new URL(value);
@@ -193,7 +194,7 @@ export function createIlink(account, { fetcher = fetch } = {}) {
   };
 }
 
-export async function downloadMedia(item, directory, { signal, fetcher = fetch, maxBytes = maxMediaBytes } = {}) {
+export async function downloadMedia(item, directory, { signal, fetcher = fetch, maxBytes = maxIncomingVideoMiB * 1024 ** 2 } = {}) {
   const file = item.type === 4 ? item.file_item : item.type === 5 ? item.video_item : null;
   if (!file?.media) throw new Error("微信附件缺少媒体信息。");
   if (file.len !== undefined && (!/^\d+$/.test(String(file.len)) || Number(file.len) > maxBytes)) {

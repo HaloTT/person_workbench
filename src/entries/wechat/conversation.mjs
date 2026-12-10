@@ -1,9 +1,10 @@
 import { readFile } from "node:fs/promises";
 import { generateTextWithFallback, runCodex } from "../../video-notes/codex-summary.mjs";
 import { defaultWechatCapabilities, wechatCapabilityLabels } from "./capabilities.mjs";
+import { maxIncomingVideoMiB } from "./ilink.mjs";
 
 const usage = {
-  upload: ["videoSubmission", "在微信点「＋」选择相册视频，或用「文件」发送视频文件。单个文件最多 100 MiB，较大的录屏可以从工作台网页上传。"],
+  upload: ["videoSubmission", `在微信点「＋」选择相册视频，或用「文件」发送视频文件。单个视频最多 ${maxIncomingVideoMiB} MiB，较大的录屏可以从工作台网页上传。`],
   link: ["videoSubmission", "可以粘贴抖音、B 站或 YouTube 视频链接。笔记做好后会在这里发回。"],
   result: ["videoLookup", "可以问我视频内容、时间码和进度。要再领一份笔记，可以发「查结果」，也可以指定任务号。"],
   chat: ["conversation", "你可以直接跟我聊，或把想写的内容、要理清的问题、正在做的计划告诉我。"],

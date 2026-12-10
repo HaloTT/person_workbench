@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
-import { createDecipheriv, createHash } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { createCipheriv, createDecipheriv, createHash } from "node:crypto";
+import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Readable } from "node:stream";
 import test from "node:test";
 import { createIlink, maxMediaBytes } from "../src/entries/wechat/ilink.mjs";
 
@@ -9,6 +12,40 @@ const attachment = {
   bytes: Buffer.from("<!doctype html><meta charset=utf-8><title>视频笔记</title>"),
   filename: "视频笔记.html", context: "test-context", clientId: "file-outbox-1",
 };
+
+test("downloads a 164 MiB WeChat video and rejects an attachment larger than 500 MiB", async t => {
+  const directory = await mkdtemp(join(tmpdir(), "workbench-wechat-video-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const key = Buffer.alloc(16, 9);
+  const size = 164 * 1024 ** 2;
+  const media = { encrypt_query_param: "synthetic", aes_key: key.toString("base64") };
+  let downloads = 0;
+  const transport = createIlink(account, { fetcher: async () => {
+    downloads++;
+    async function* ciphertext() {
+      const cipher = createCipheriv("aes-128-ecb", key, null);
+      const chunk = Buffer.alloc(1024 ** 2);
+      chunk.write("ftyp", 4);
+      yield cipher.update(chunk);
+      chunk.fill(0);
+      for (let offset = chunk.length; offset < size; offset += chunk.length) {
+        yield cipher.update(chunk);
+      }
+      yield cipher.final();
+    }
+    return new Response(Readable.toWeb(Readable.from(ciphertext())), {
+      headers: { "content-length": String(size + 16) },
+    });
+  } });
+  const video = { type: 5, video_item: { media, video_size: size + 16 } };
+  const source = await transport.download(video, directory);
+  assert.equal(source.size_bytes, size);
+  assert.equal((await stat(source.localPath)).size, size);
+
+  const file = { type: 4, file_item: { media, file_name: "录播.mp4", len: String(500 * 1024 ** 2 + 1) } };
+  await assert.rejects(transport.download(file, directory), /附件大小超过限制/);
+  assert.equal(downloads, 1);
+});
 
 for (const fullUrl of [true, false]) {
   test("a real FILE message round-trips the original HTML bytes using " + (fullUrl ? "the granted CDN URL" : "a CDN upload parameter"), async () => {
