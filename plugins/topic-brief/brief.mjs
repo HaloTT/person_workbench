@@ -76,28 +76,31 @@ export function openTopicBrief(rawConfig, { notify, fetchFeed = readFeed }) {
     }
   }
   const preferences = () => db.prepare("SELECT term,action FROM preferences ORDER BY term").all();
+  function readPreferences() {
+    const terms = preferences().map(pref => pref.action + " " + pref.term);
+    return [`当前主题：${config.topic}。关键词：${config.keywords.join("、")}。`, ...terms,
+      "发送「主题晨报 多看 关键词」「主题晨报 屏蔽 关键词」或「主题晨报 恢复 关键词」调整后续筛选。"].join("\n");
+  }
+  function updatePreference({ id, args, signal }) {
+    signal?.throwIfAborted();
+    const { action, keyword } = args;
+    const term = normalize(keyword.trim());
+    if (!shortText(term, 40)) return { ok: false, text: "请提供 1 至 40 个字符的关键词。" };
+    return transaction(() => {
+      const previous = db.prepare("SELECT receipt FROM feedback WHERE id=?").get(id);
+      if (previous) return { ok: true, text: previous.receipt };
+      if (action === "恢复") db.prepare("DELETE FROM preferences WHERE term=?").run(term);
+      else db.prepare("INSERT OR REPLACE INTO preferences(term,action) VALUES(?,?)").run(term, action);
+      const receipt = `已${action}「${term}」，从下一期筛选起生效。`;
+      db.prepare("INSERT INTO feedback(id,receipt) VALUES(?,?)").run(id, receipt);
+      return { ok: true, text: receipt };
+    });
+  }
   function feedback({ id, text, signal }) {
     signal?.throwIfAborted();
     if (!feedbackPattern.test(text)) return "发送「主题晨报 偏好」查看用法。";
-    return transaction(() => {
-      const previous = db.prepare("SELECT receipt FROM feedback WHERE id=?").get(id);
-      if (previous) return previous.receipt;
-      const [, action, value] = /^主题晨报\s+(\S+)(?:\s+(.+))?$/u.exec(text);
-      let receipt;
-      if (action === "偏好") {
-        const terms = preferences().map(pref => pref.action + " " + pref.term);
-        receipt = [`当前主题：${config.topic}。关键词：${config.keywords.join("、")}。`, ...terms,
-          "发送「主题晨报 多看 关键词」「主题晨报 屏蔽 关键词」或「主题晨报 恢复 关键词」调整后续筛选。"].join("\n");
-      } else {
-        const term = normalize(value.trim());
-        if (!shortText(term, 40)) return "请提供 1 至 40 个字符的关键词。";
-        if (action === "恢复") db.prepare("DELETE FROM preferences WHERE term=?").run(term);
-        else db.prepare("INSERT OR REPLACE INTO preferences(term,action) VALUES(?,?)").run(term, action);
-        receipt = `已${action}「${term}」，从下一期筛选起生效。`;
-      }
-      db.prepare("INSERT INTO feedback(id,receipt) VALUES(?,?)").run(id, receipt);
-      return receipt;
-    });
+    const [, action, keyword] = /^主题晨报\s+(\S+)(?:\s+(.+))?$/u.exec(text);
+    return action === "偏好" ? readPreferences() : updatePreference({ id, args: { action, keyword }, signal }).text;
   }
   async function deliverPending(signal) {
     for (const edition of db.prepare("SELECT day,body FROM editions WHERE queued=0 ORDER BY day").all()) {
@@ -129,5 +132,5 @@ export function openTopicBrief(rawConfig, { notify, fetchFeed = readFeed }) {
     });
     await deliverPending(signal);
   }
-  return { command: { match: feedbackPattern, handle: feedback }, run, close: () => db.close() };
+  return { command: { match: feedbackPattern, handle: feedback }, readPreferences, updatePreference, run, close: () => db.close() };
 }

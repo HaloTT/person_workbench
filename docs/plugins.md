@@ -56,15 +56,20 @@ const { notes, nextCursor } = await listArchivedNotes({ ...window, limit: 10 });
 
 处理函数可返回非空字符串，或返回 `{ images?, files?, text? }`。正文取去除首尾空白后的前 3,000 个 UTF-16 代码单元。图片项是 `{ filename, mimeType: "image/png", bytes }`，文件项是 `{ filename, bytes }`。附件合计 1 到 5 项，每项最多 100 MiB。先发图片，再发文件和可选正文，分别按数组顺序发送。使用附件回复的插件需要部署支持相应返回值的主体版本。同一条微信重复到达会复用收件记录。接收器中断后可能用同一个 `id` 再次调用处理函数，涉及写入时应将该 ID、操作结果和回执一同持久化，重放时返回原回执。抛出错误时，主体记录失败并发送未取得结果的回执。插件停用时撤销注册。
 
-需要让微信会话 Agent 理解自然表达和追问时，可用 `registerWechatAgentTool?.({ name, description, effect, handle })` 注册工具。名称在插件内唯一，使用小写字母、数字、下划线或连接号，以字母开头，最多 40 个字符。描述最多 600 个字符，说明适用请求、输入格式和返回结果。仅绑定人直接发送的纯文本在开启「微信助手对话」后可由 Agent 选择工具。
+### 微信会话工具
 
-- 默认 `effect: "read"`。工具收到 `{ id, text, signal }`，其中 `text` 是 Agent 根据请求整理出的输入。可返回直接发给用户的文字和附件，也可以返回 `{ ok, text }` 供 Agent 继续决定下一步。需要与其他工具组合时提供文本结果。
-- `effect: "write"` 用于清楚定义的业务操作。工具另收到 `originalText`（当前绑定人消息原文），使用原文验证操作、对象及参数已经得到授权。工具对每次调用返回 `{ ok, text }`，描述实际执行结果。可含同一意图下稳定的 `operationKey`（最多 200 字符），让成功回执取代同工具的早期失败。不同步骤的 `id` 独立。中断重放沿用原步骤 ID，插件应将变更和该 ID 的回执一起保存，收到同一 ID 时返回原回执。备用模型不执行写入工具。
-- Agent 可多次调用工具，结合已取得的回执继续处理。主体保留已完成写入回执，在本条消息完结时发送。插件应提供可单独提交的业务操作。需要整体提交时，由插件提供具有整体提交语义的业务工具。
+使用 `registerWechatAgentTool({ name, description, inputSchema, effect, handle })` 提供可由 Agent 组合调用的业务函数。工具名在插件内唯一，以小写字母开头，其余可用小写字母、数字、下划线或连接号，最多 40 个字符。描述最多 600 个字符，说明用途、参数语义、能自动查询的值和业务限制。绑定人直接发送的纯文本在开启微信对话时可使用这些工具。
 
-`registerWechatCommand` 可另传 `description`（1 至 600 个字符），说明支持的业务动作、必填参数和已知限制。开启微信对话后，带描述的指令由 Agent 根据请求和前文选择。正则命中只给 Agent 提供提示。只匹配未声明描述的指令，或微信对话关闭时，仍按正则分发。指令处理函数收到同一个 `{ id, text, signal }`，其中 `text` 是本条消息原文。插件应独立校验当前请求是否明确授权写入、参数是否齐全，以及条件是否受支持。只读工具和指令都随插件生命周期注销。
+- `inputSchema` 是 JSON Schema 对象。使用 `type: "object"`、`properties`、`required` 和 `additionalProperties: false`。把声明的字段都列入 `required`，可省略值用可空类型并传 `null`。无参数工具使用空对象。主体按所选工具的 schema 校验参数，然后调用 `handle({ id, args, signal })`。例如行情查询可接受 `{ target: "合成科技", code: null }`。
+- 默认 `effect: "read"`。查询可返回字符串，或返回 `{ ok, text, data? }`。可查询的参数由 Agent 先调用读取工具，再用 `data` 或可核对的文字结果组合下一次调用。用户需要图片或附件时，把生成附件的工具作为最终调用，返回 `{ images?, files?, text? }`。
+- `effect: "write"` 用于用户已明确委托的操作。插件核验字段和业务约束，并返回 `{ ok, text, operationKey? }`。同一意图下的 `operationKey` 最多 200 个字符，成功回执可以取代同工具的早期失败。需要整体提交时，请提供一个具备整体提交语义的工具。
+- 每个调用步骤有独立且可重放的 ID。把变更、步骤 ID 和回执一同保存，同一 ID 重放时返回原回执。主体在当轮结束后发送已完成的写入回执。写入仅由主模型发起。
 
-缺参数时可用 `followUp` 注册一条无 `g`、`y` 标记的正则来匹配简短答案。支持此接口的收件器会给该指令的处理函数传 `canClarify: true`，处理函数可以返回 `{ clarification: "需要补充哪个参数？" }`。在对话和记忆开启、问题已发出后，紧接发送的本人纯文本若匹配该正则，会以 `{ id, text, previousText, signal, canClarify }` 交给同一插件。其中 `previousText` 为上一条请求的原文，`text` 为本条回答的原文，插件负责核对两者并决定能否继续。旧收件器不传 `canClarify`，插件应沿用文字答复。
+在有此接口的 0.1.0 开发版中，原来通过 `text` 传自然语言或 JSON 字符串的工具应迁为 `inputSchema` 和 `args`，主体和插件需一起部署。供关闭对话时使用的固定指令可设 `conversationFallback: true`，由收件器在对话关闭时直接匹配。已有独立固定指令可继续使用 `registerWechatCommand`。旧版指令的 `description` 由新工具的描述和参数 schema 取代。
+
+保留固定指令的兼容插件可以用 `followUp` 注册无 `g`、`y` 标记的补充参数正则。原指令处理函数在收到 `canClarify: true` 时可返回 `{ clarification }`。开启会话记忆且接收器已发出问题后，匹配的下一条本人消息会带 `previousText` 交还给该指令处理函数。新工具通过 Agent 的近期会话和结构化参数处理追问。
+
+支持旧收件器时可用可选调用 `registerWechatAgentTool?.(...)`。插件停用时撤销所有工具注册。
 
 启用上面的合成示例后，在本人私聊发送“查看合成示例状态”，会收到“合成示例已启用。”。
 

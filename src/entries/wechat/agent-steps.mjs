@@ -41,10 +41,14 @@ export function createWechatAgentSteps(db) {
         stop.throwIfAborted();
         const reply = await interpret(steps, stop);
         const call = allow(reply, steps.length > 0);
-        if (!call) return steps.length ? finish(reply.text) : reply;
+        if (!call) {
+          if (!steps.length) return reply;
+          if (reply.action === "agent_tool") return { ...reply, prefix: finish("", false).text };
+          return finish(reply.text);
+        }
         if (steps.length >= maxSteps) return finish("这轮先交付已完成的结果，其余步骤还没有完成。", true);
         const request = JSON.stringify(call);
-        const id = createHash("sha256").update(JSON.stringify([messageId, call.action, call.toolId, call.query])).digest("hex");
+        const id = createHash("sha256").update(JSON.stringify([messageId, call.action, call.toolId, call.args ?? call.query])).digest("hex");
         if (rows.some(row => row.id === id)) return finish("这项操作已经尝试过，以上是目前拿到的结果。", true);
         add.run(ticket, id, request);
         const row = { id, request };

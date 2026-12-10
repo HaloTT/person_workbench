@@ -8,6 +8,9 @@ import { fileURLToPath } from "node:url";
 import { startConfiguredPlugins } from "../src/entries/local-plugins.mjs";
 import { createReceiver } from "../src/entries/wechat/receiver.mjs";
 
+const objectSchema = properties => ({ type: "object", properties, required: Object.keys(properties), additionalProperties: false });
+const targetSchema = objectSchema({ target: { type: "string" } });
+
 const account = { bot: "synthetic-bot", owner: "synthetic-owner" };
 const textItem = text => ({ type: 1, text_item: { text } });
 const inbound = (message_id, item_list, extra = {}) => ({ message_id, item_list, message_type: 1,
@@ -77,43 +80,57 @@ test("one original plugin command replies with two PNGs, no text, even after rep
   assert.equal(db.prepare("SELECT count(*) AS n FROM outbox WHERE state='sent'").get().n,2);
 });
 
-test("an opted-in plugin handles natural requests using only the original owner message", async t => {
+test("the Agent passes the selected tool typed parameters without the original chat text", async t => {
   const text = "把合成测试标的加入关注名单";
   const calls = [];
-  const action = "command:example";
-  const { open, sent } = setup(t, (_prompt, _schema, _signal, { fallbackSchema }) => {
+  const action = "tool:example/watch";
+  const { open, sent } = setup(t, (prompt, _schema, _signal, { fallbackSchema }) => {
     assert.ok(!fallbackSchema.properties.action.enum.includes(action));
-    return { action, text: "模型改写的文字不能写入", ticket: 0, facts: [] };
+    const { steps } = JSON.parse(prompt.split("\n").at(-1));
+    return steps.length ? { action: "reply", text: "" } : { action, args: { target: "合成测试标的" } };
   });
   const receiver = open();
-  receiver.registerWechatCommand("example", { match: /^查看示例$/u, description: "管理合成测试关注名单",
-    handle(request) { calls.push(request.text); return "已加入关注名单。"; } }, new AbortController().signal);
+  receiver.registerWechatAgentTool("example", {
+    name: "watch", description: "管理合成测试关注名单", effect: "write", inputSchema: targetSchema,
+    handle(request) {
+      assert.deepEqual(Object.keys(request).sort(), ["args", "id", "signal"]);
+      calls.push(request.args);
+      return { ok: true, text: "已加入关注名单。" };
+    },
+  }, new AbortController().signal);
   const request = inbound("natural", [textItem(text)]);
   receiver.accept({ msgs: [request, request, inbound("quoted", [{ ...textItem(text), ref_msg: {} }])] });
   while (await receiver.processOne(undefined, "conversation")) {}
   while (await receiver.deliverOne()) {}
-  assert.deepEqual(calls, [text]);
+  assert.deepEqual(calls, [{ target: "合成测试标的" }]);
   assert.equal(sent[0], "已加入关注名单。");
 });
 
-test("matching a plugin does not bypass the Agent's decision to answer or execute", async t => {
+test("a compatibility command is skipped in conversation and the Agent can answer without executing", async t => {
   const question = "合成甲突破日内高点的提醒是怎么算的？";
   const request = "合成甲和合成乙突破日内高点的时候提醒我";
   const calls = [];
   const { open, db, sent } = setup(t, prompt => {
-    assert.match(prompt, /"matchesText":true/u);
-    const { message } = JSON.parse(prompt.split("\n").at(-1));
-    return message === request ? { action: "command:example" } : { action: "reply", text: "以上一笔已观察到的日内高点为基准。" };
+    assert.doesNotMatch(prompt, /"matchesText":true/u);
+    const { message, steps } = JSON.parse(prompt.split("\n").at(-1));
+    if (message !== request) return { action: "reply", text: "以上一笔已观察到的日内高点为基准。" };
+    return steps.length ? { action: "reply", text: "" } : { action: "tool:example/high",
+      args: { targets: ["合成甲", "合成乙"] } };
   });
   const receiver = open();
-  receiver.registerWechatCommand("example", { match: /提醒/u, description: "支持多个标的的日内高点提醒。",
-    handle({ text }) { calls.push(text); return "已开启合成甲和合成乙的提醒。"; },
-  }, new AbortController().signal);
+  const lifecycle = new AbortController().signal;
+  receiver.registerWechatCommand("example", { match: /提醒/u, conversationFallback: true,
+    handle() { assert.fail("legacy command should not be called"); },
+  }, lifecycle);
+  receiver.registerWechatAgentTool("example", { name: "high", description: "设置日内高点提醒。", effect: "write",
+    inputSchema: objectSchema({ targets: { type: "array", items: { type: "string" } } }),
+    handle({ args }) { calls.push(args.targets); return { ok: true, text: "已开启合成甲和合成乙的提醒。" }; },
+  }, lifecycle);
   receiver.accept({ msgs: [inbound("question", [textItem(question)]), inbound("request", [textItem(request)])] });
   assert.equal(db.prepare("SELECT count(*) AS n FROM inbox WHERE kind='conversation'").get().n, 2);
   while (await receiver.processOne(undefined, "conversation")) {}
   while (await receiver.deliverOne()) {}
-  assert.deepEqual(calls, [request]);
+  assert.deepEqual(calls, [["合成甲", "合成乙"]]);
   assert.deepEqual(sent, ["以上一笔已观察到的日内高点为基准。", "已开启合成甲和合成乙的提醒。"]);
 });
 
@@ -121,10 +138,10 @@ test("the Agent can keep a completed write, look up a second target, and retry i
   const text = "合成甲和合成乙突破日内高点的时候提醒我";
   const action = "tool:example/alert";
   const script = [
-    { action, text: "合成甲" },
-    { action, text: "合成乙" },
+    { action, args: { target: "合成甲", code: null } },
+    { action, args: { target: "合成乙", code: null } },
     { action: "web_search", text: "合成乙 证券代码", continue: true },
-    { action, text: "合成乙 代码002" },
+    { action, args: { target: "合成乙", code: "002" } },
     { action: "reply", text: "" },
   ];
   const calls = [];
@@ -143,12 +160,12 @@ test("the Agent can keep a completed write, look up a second target, and retry i
   });
   const receiver = open();
   receiver.registerWechatAgentTool("example", { name: "alert", effect: "write", description: "为指定证券添加提醒。",
-    handle(request) {
-      assert.equal(request.originalText, text);
-      calls.push({ id: request.id, text: request.text });
-      const operationKey = request.text.split(" ")[0];
-      return request.text === "合成乙" ? { ok: false, text: "合成乙的名称查询暂时无结果。", operationKey }
-        : { ok: true, text: "已创建提醒：" + request.text, operationKey };
+    inputSchema: objectSchema({ target: { type: "string" }, code: { type: ["string", "null"] } }),
+    handle({ id, args: { target, code } }) {
+      const text = target + (code ? " 代码" + code : "");
+      calls.push({ id, text });
+      return target === "合成乙" && !code ? { ok: false, text: "合成乙的名称查询暂时无结果。", operationKey: target }
+        : { ok: true, text: "已创建提醒：" + text, operationKey: target };
     },
   }, new AbortController().signal);
   const input = inbound("multi-step", [textItem(text)]);
@@ -168,14 +185,15 @@ test("an interrupted multi-step conversation replays only the unfinished write w
   const { open, sent } = setup(t, prompt => {
     const { steps } = JSON.parse(prompt.split("\n").at(-1));
     return steps.length === 2 ? { action: "reply", text: "" }
-      : { action, text: steps.length ? "合成乙" : "合成甲" };
+      : { action, args: { target: steps.length ? "合成乙" : "合成甲" } };
   });
   const calls = [];
   const firstRun = new AbortController();
   const started = Promise.withResolvers();
   function install(receiver, interrupt) {
     receiver.registerWechatAgentTool("example", { name: "alert", effect: "write", description: "为指定证券添加提醒。",
-      async handle({ text, id, signal }) {
+      inputSchema: targetSchema,
+      async handle({ args: { target: text }, id, signal }) {
         calls.push([text, id]);
         if (interrupt && text === "合成乙") {
           started.resolve();
@@ -206,16 +224,18 @@ test("an interrupted multi-step conversation replays only the unfinished write w
 
 test("the conversation agent can select any registered read-only tool and relay its original result", async t => {
   const pending = [
-    { action:"tool:finance/intraday", text:"合成甲", ticket:0, facts:[] },
-    { action:"tool:finance/intraday", text:"合成乙", ticket:0, facts:[] },
-    { action:"tool:records/export", text:"合成清单", ticket:0, facts:[] },
-    { action:"tool:finance/intraday", text:"不应调用", ticket:0, facts:[] },
+    { action:"tool:finance/intraday", args:{ target: "合成甲" }, ticket:0, facts:[] },
+    { action:"tool:finance/intraday", args:{ target: "合成乙" }, ticket:0, facts:[] },
+    { action:"tool:records/find", args:{ target: "合成清单" }, continue: true },
+    { action:"tool:records/export", args:{ target: "verified-list" }, ticket:0, facts:[] },
+    { action:"tool:finance/intraday", args:{ target: "不应调用" }, ticket:0, facts:[] },
   ];
   const {open,db,sent}=setup(t,async (prompt,schema) => {
     const payload=JSON.parse(prompt.split("\n").at(-1));
     const upcoming=pending.shift();
     const actions=schema.properties.action.enum;
     if (payload.message==="同样给乙一张") assert.ok(payload.history.some(turn=>turn.text==="把甲的走势做成图片给我"));
+    if (upcoming.action === "tool:records/export") assert.deepEqual(payload.steps[0].data, { id: "verified-list" });
     if (payload.message==="引用的查询") assert.ok(!actions.some(action=>action.startsWith("tool:")));
     else assert.ok(actions.includes(upcoming.action));
     return upcoming;
@@ -225,20 +245,28 @@ test("the conversation agent can select any registered read-only tool and relay 
   const calls=[];
   const png=Buffer.from("89504e470d0a1a0a","hex");
   receiver.registerWechatAgentTool("finance",{
-    name:"intraday", description:"获取当前走势图图片。",
-    handle({text}) { calls.push(text); return {images:[{filename:text+".png",mimeType:"image/png",bytes:png}]}; },
+    name:"intraday", description:"获取当前走势图图片。", inputSchema: targetSchema,
+    handle({ args: { target: text } }) { calls.push(text); return {images:[{filename:text+".png",mimeType:"image/png",bytes:png}]}; },
   },signal);
   receiver.registerWechatAgentTool("records",{
-    name:"export", description:"返回只读清单文件。",
-    handle({text}) { calls.push(text); return {files:[{filename:"合成清单.csv",bytes:Buffer.from("示例\n一")}],text:"已导出。"}; },
+    name:"find", description:"查找清单的记录编号。", inputSchema: targetSchema,
+    handle({ args }) {
+      assert.deepEqual(args, { target: "合成清单" });
+      return { ok: true, text: "找到了清单。", data: { id: "verified-list" } };
+    },
+  },signal);
+  receiver.registerWechatAgentTool("records",{
+    name:"export", description:"返回只读清单文件。", inputSchema: targetSchema,
+    handle({ args: { target: text } }) { calls.push(text); return {files:[{filename:"合成清单.csv",bytes:Buffer.from("示例\n一")}],text:"已导出。"}; },
   },signal);
   for (const [index,text] of ["把甲的走势做成图片给我","同样给乙一张","把清单导出为文件","引用的查询"].entries()) {
     receiver.accept({msgs:[inbound("agent-" + index,[textItem(text)],index===3 ? {ref_msg:{}} : {})]});
     await receiver.processOne(undefined,"conversation");
     while (await receiver.deliverOne()) {}
   }
-  assert.deepEqual(calls,["合成甲","合成乙","合成清单"]);
+  assert.deepEqual(calls,["合成甲","合成乙","verified-list"]);
   assert.deepEqual(sent.slice(0,4),["合成甲.png","合成乙.png","合成清单.csv","已导出。"]);
+  assert.equal(db.prepare("SELECT count(*) AS n FROM wechat_agent_steps").get().n, 0);
   assert.equal(db.prepare("SELECT kind FROM inbox WHERE ticket=4").get().kind,"conversation");
 });
 

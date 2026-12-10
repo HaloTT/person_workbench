@@ -7,14 +7,17 @@ export async function start({ config, notify, readArchivedNote, publishReadingPa
   }
   registerWechatCommand?.({
     match: /^查看合成示例(?:状态|图片)[。？?]?$/u,
+    conversationFallback: Boolean(registerWechatAgentTool),
     async handle({text,signal}) {
       if (!text.includes("图片")) return "合成示例已启用。";
       return exampleImage({signal});
     },
   });
   registerWechatAgentTool?.({
-    name:"example-image", description:"将本插件的合成示例图返回给用户。输入为查看合成示例图的请求。",
-    handle:exampleImage,
+    name:"example", description:"查看合成示例的状态，或发送合成示例图。",
+    inputSchema: { type: "object", properties: { view: { type: "string", enum: ["status", "image"] } },
+      required: ["view"], additionalProperties: false },
+    handle: request => request.args.view === "image" ? exampleImage(request) : "合成示例已启用。",
   });
   if (config.readingPage && publishReadingPage) {
     const id = config.image ? "synthetic-reading-page-image" : "synthetic-reading-page";
