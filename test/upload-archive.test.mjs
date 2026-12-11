@@ -65,10 +65,10 @@ test("expiry only deletes the upload after a verified archive has reached the co
 
 test("split detection requires a stable seam, motion below it, and an available corner", () => {
   const width = 96, height = 144;
-  function splitFrames(busyCorner) {
-    return Buffer.concat(Array.from({ length: 14 }, (_, frame) => {
+  function splitFrames(busyCorner, boundaries = Array(14).fill(64)) {
+    return Buffer.concat(boundaries.map((boundary, frame) => {
       const data = Buffer.alloc(width * height, 33);
-      data.fill(frame % 2 === 0 ? 110 : 160, 64 * width);
+      data.fill(frame % 2 === 0 ? 110 : 160, boundary * width);
       if (busyCorner) {
         for (let y = 3; y < 12; y++) for (let x = 81; x < 95; x++) data[y * width + x] = x % 2 ? 255 : 0;
       }
@@ -77,5 +77,9 @@ test("split detection requires a stable seam, motion below it, and an available 
   }
   assert.ok(Math.abs(identifySplitLayout(splitFrames(false)) - 64 / height) <= 0.02);
   assert.equal(identifySplitLayout(splitFrames(true)), null);
+  const jittered = [64, 64, 64, 61, 64, 64, 61, 64, 61, 64, 64, 61, 64, 72];
+  assert.equal(identifySplitLayout(splitFrames(false, jittered)), 64 / height);
+  const unstable = [61, 72, 61, 72, 61, 72, 61, 72, 61, 72, 61, 72, 61, 72];
+  assert.equal(identifySplitLayout(splitFrames(false, unstable)), null);
   assert.equal(identifySplitLayout(Buffer.alloc(width * height * 14, 80)), null);
 });

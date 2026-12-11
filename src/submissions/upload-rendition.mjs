@@ -5,6 +5,9 @@ import { stat } from "node:fs/promises";
 const sampleWidth = 96;
 const sampleHeight = 144;
 const frameSize = sampleWidth * sampleHeight;
+const firstSplitRow = 48;
+const lastSplitRow = 83;
+const splitRowTolerance = 2;
 const median = values => values.toSorted((a, b) => a - b)[Math.floor(values.length / 2)];
 
 function run(command, args, signal, limit = 1024 * 1024) {
@@ -36,7 +39,7 @@ function run(command, args, signal, limit = 1024 * 1024) {
 
 function seam(frame) {
   let best = { y: 0, score: 0 };
-  for (let y = 48; y <= 83; y++) {
+  for (let y = firstSplitRow; y <= lastSplitRow; y++) {
     let support = 0;
     for (let x = 4; x < sampleWidth - 4; x++) {
       const above = frame[(y - 2) * sampleWidth + x];
@@ -70,8 +73,23 @@ export function identifySplitLayout(buffer) {
   }
   if (frames.length < 8) return null;
   const seams = frames.map(seam);
-  const y = median(seams.map(frame => frame.y));
-  if (seams.filter(frame => Math.abs(frame.y - y) <= 2 && frame.score >= 57).length < frames.length * 0.82) return null;
+  const middle = median(seams.map(frame => frame.y));
+  const support = Array(sampleHeight).fill(0);
+  // Count the frames each possible split would keep within the allowed jitter.
+  for (const { y, score } of seams) {
+    if (score < 57) continue;
+    const start = Math.max(firstSplitRow, y - splitRowTolerance);
+    const end = Math.min(lastSplitRow, y + splitRowTolerance);
+    for (let candidate = start; candidate <= end; candidate++) support[candidate]++;
+  }
+  let y = middle;
+  for (let candidate = firstSplitRow; candidate <= lastSplitRow; candidate++) {
+    if (support[candidate] > support[y] ||
+        (support[candidate] === support[y] && Math.abs(candidate - middle) < Math.abs(y - middle))) {
+      y = candidate;
+    }
+  }
+  if (support[y] < frames.length * 0.82) return null;
   if (frames.filter(frame => cornerOccupied(frame, y)).length > frames.length * 0.12) return null;
   const motion = (a, b, top, bottom) => {
     let sum = 0;
