@@ -5,7 +5,7 @@ import { runInNewContext } from "node:vm";
 
 const source = readFileSync(new URL("../src/player.js", import.meta.url), "utf8");
 
-function player(transcriptRanges = []) {
+function player(transcriptRanges = [], { uploadPlayback = false } = {}) {
   function element() {
     const target = new EventTarget();
     return Object.assign(target, { hidden: false, textContent: "", classList: { toggle() {} },
@@ -50,6 +50,7 @@ function player(transcriptRanges = []) {
     id: "video", src: "https://example.invalid/video.mp4", readyState: 4, playbackRate: 1.25, muted: false,
     parentElement: { append: (standby) => videos.push(standby) }
   });
+  if (uploadPlayback) video.setAttribute("data-upload-playback", "");
   video.setBuffered(0, 150);
   videos.push(video);
   const segments = [1, 60, 120].map(start => Object.assign(element(), { dataset: { start, end: start + 5, title: "段" + start } }));
@@ -57,7 +58,9 @@ function player(transcriptRanges = []) {
   let nextId = 0;
   runInNewContext(source, { document: { readyState: "complete", getElementById: key => nodes[key],
     createElement: () => media(element()),
-    querySelectorAll: () => segments, querySelector: () => ({ querySelector: () => element() }) },
+    documentElement: { classList: { add() {} } },
+    querySelectorAll: selector => selector === "button.segment" ? segments : [],
+    querySelector: () => ({ querySelector: () => element() }) },
     HTMLMediaElement: { HAVE_METADATA: 1, HAVE_CURRENT_DATA: 2, HAVE_FUTURE_DATA: 3 },
     getComputedStyle: () => ({ top: "0px" }), window: { innerHeight: 700, scrollBy: (_, amount) => scrolls.push(amount) },
     requestAnimationFrame: () => 1, cancelAnimationFrame() {},
@@ -159,6 +162,35 @@ test("full mode retains its position after a failed source; pausing or finishing
   playToggle.fire("click"); passWatchdog();
   assert.equal(retry.hidden, true);
   assert.doesNotMatch(status.textContent, /中断|缓冲/);
+});
+
+test("an uploaded recording stays visible after a mid-playback error and retries at the last position", () => {
+  const { video, player: panel, segments, status, retry, interactiveSegments } = player([], { uploadPlayback: true });
+  segments[1].fire("click");
+  video.currentTime = 62.25;
+  video.fire("timeupdate");
+  video.paused = true;
+  video.readyState = 0;
+  video.currentTime = 0;
+  video.fire("timeupdate");
+  video.error = { code: 2 };
+  video.fire("error");
+
+  assert.equal(panel.hidden, false);
+  assert.equal(interactiveSegments.hidden, false);
+  assert.equal(retry.hidden, false);
+  assert.match(status.textContent, /录播暂时无法继续播放/);
+
+  video.currentTime = 0;
+  retry.fire("click");
+  assert.equal(video.loads, 1);
+  video.readyState = 4;
+  video.fire("loadedmetadata");
+  assert.equal(video.currentTime, 62.25);
+  video.currentTime = 62.5;
+  video.fire("timeupdate");
+  assert.equal(retry.hidden, true);
+  assert.match(status.textContent, /精华 2/);
 });
 
 test("healthy progress keeps the retry hidden, and a temporary stall can clear through real playback without reloading", () => {

@@ -384,7 +384,8 @@
           watchForProgress();
         }
       }
-      if (highlights && !video.seeking && queuedTime === null && !video.error) {
+      if (highlights && !video.seeking && queuedTime === null && !video.error &&
+          video.readyState >= HTMLMediaElement.HAVE_METADATA) {
         const time = video.currentTime;
         const index = segments.findIndex((segment) => time < segment.end);
         if (index < 0) {
@@ -417,6 +418,7 @@
 
     function togglePlayback() {
       if (playRequested || !video.paused) pause();
+      else if (video.error || recovery === "failed") reloadAt(queuedTime ?? lastPosition);
       else play();
     }
 
@@ -646,26 +648,12 @@
     }
     function mediaError() {
       if (restorePrevious?.()) return;
-      cancelGesture();
       releaseStandby();
-      if (uploadPlayback) {
-        stopWatch();
-        cancelAnimationFrame(frame);
-        player.hidden = true;
-        document.documentElement.classList.add("reading-only");
-        document.getElementById("interactiveSegments").hidden = true;
-        document.getElementById("nativeSegments").hidden = false;
-        for (const link of document.querySelectorAll("a[data-personal-start]")) {
-          const time = document.createElement("span");
-          time.className = "time";
-          time.textContent = link.textContent.replace(/^▶ /, "");
-          link.replaceWith(time);
-        }
-        return;
-      }
       ++playAttempt;
       playRequested = false;
-      showRecovery("原片读取失败，播放地址可能已失效。");
+      cancelAnimationFrame(frame);
+      frame = 0;
+      showRecovery(uploadPlayback ? "录播暂时无法继续播放。" : "原片读取失败，播放地址可能已失效。");
     }
     bindVideo(video);
     retry.addEventListener("click", () => reloadAt(queuedTime ?? lastPosition));
