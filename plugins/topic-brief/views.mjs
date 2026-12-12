@@ -110,9 +110,20 @@ function articles(context, report, goals) {
         ${page < total ? link(page + 1, "下一页") : ""}</nav>` : ""}</section>` : ""}`;
 }
 
+const holdReasons = {
+  legacy: "旧刊未记录原微信绑定，无法核对收件人。",
+  changed: "当前微信绑定与出刊时不同，恢复原绑定后可继续补发。",
+  unavailable: "暂时无法核对当前微信绑定，请检查微信收件器。",
+};
+
 function delivery(edition, notification) {
   if (edition.status === "failed") return "<strong>来源读取失败 · 未成刊</strong><p>没有可用条目。收件器在当日每隔 15 分钟重试。</p>";
   if (edition.status === "empty") return "<strong>空刊 · 未发通知</strong><p>没有符合条件的新条目。</p>";
+  if (edition.bindingIssue) {
+    if (edition.status === "queued") return "<strong>已入队 · 发送确认未知</strong><p>无法在当前绑定下核对原通知。</p>";
+    const label = edition.bindingIssue === "unavailable" ? "补发状态待核对" : "暂停补发";
+    return `<strong>${label}</strong><p>${holdReasons[edition.bindingIssue]}</p>`;
+  }
   const states = { queued: "已入队 · 等待发送确认", sent: "微信已确认发送", paused: "已入队 · 发送暂停", expired: "已入队 · 已过期" };
   const status = states[notification?.status] ??
     (edition.status === "queued" ? "已入队 · 发送确认未知" : "未入队 · 等待重试");
@@ -122,8 +133,12 @@ function delivery(edition, notification) {
     <p>${times.length ? times.join(" · ") + "<br>" : ""}在工作台「通知记录」查找 <code>${escape(edition.id)}</code></p>`;
 }
 
-export function renderHistory(context, { days, edition, preferences, goals, notification }) {
+export function renderHistory(context, { days, edition, held, preferences, goals, notification }) {
   const day = edition?.day;
+  const otherHolds = held.filter(item => item.day !== day);
+  const holdTitle = otherHolds.some(item => item.issue === "unavailable") ? "补发状态待核对" : "暂停补发";
+  const paused = otherHolds.length ? `<section class="wb-glass"><h2>${holdTitle} · ${otherHolds.length} 期</h2>
+    <ul>${otherHolds.map(item => `<li><a href="?day=${encodeURIComponent(item.day)}">${escape(item.day)}</a> · ${holdReasons[item.issue]}</li>`).join("")}</ul></section>` : "";
   const chooser = days.length ? `<form class="row" method="get"><label>刊期<select name="day">
     ${days.map(date => `<option${date === day ? " selected" : ""}>${escape(date)}</option>`).join("")}</select></label>
     <button>查看本期</button></form>` : "";
@@ -137,7 +152,7 @@ export function renderHistory(context, { days, edition, preferences, goals, noti
       <p>在「订阅与试跑」配置来源。收件器运行后按北京时间筛选，空刊和读取失败也会记录在这里。</p></section>`;
   return layout(context, "history", "出刊历史", `<div class="columns"><div class="stack">${lead}
     ${edition?.sources ? articles(context, edition, goals) : ""}</div><aside class="stack">
-    ${edition?.sources ? sourcesPanel(edition) : ""}${feedbackPanel(context, preferences, day)}</aside></div>`);
+    ${paused}${edition?.sources ? sourcesPanel(edition) : ""}${feedbackPanel(context, preferences, day)}</aside></div>`);
 }
 
 function sourceFields(sources) {

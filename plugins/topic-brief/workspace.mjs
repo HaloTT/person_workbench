@@ -24,10 +24,11 @@ function notificationFor(id, notificationStatus) {
   catch { return undefined; }
 }
 
-export function createWebWorkspace({ config, notificationStatus, scoreKnowledgeRelevance }, { fetchFeed, clock = Date.now } = {}) {
+export function createWebWorkspace(host, { fetchFeed, clock = Date.now } = {}) {
+  const { config, notificationStatus, scoreKnowledgeRelevance } = host;
   // The host redirects POST to GET. Keep unsaved drafts and notices out of URLs and the edition database.
   const responses = new Map();
-  const open = () => openTopicBrief(config, { fetchFeed, scoreKnowledgeRelevance });
+  const open = () => openTopicBrief(config, { fetchFeed, scoreKnowledgeRelevance, notificationScope: host.notificationScope });
   const memory = config.stateFile === ":memory:" ? open() : null;
   function redirect(data, params = {}) {
     while (responses.size >= 12) responses.delete(responses.keys().next().value);
@@ -120,8 +121,9 @@ export function createWebWorkspace({ config, notificationStatus, scoreKnowledgeR
       const days = brief.days();
       const day = context.searchParams.get("day") || days[0];
       const edition = day ? brief.edition(day) : null;
-      return renderHistory(context, { days, edition, preferences: brief.preferences(),
-        goals: await goalsFrom(context.listGoals), notification: notificationFor(edition?.id, notificationStatus) });
+      return renderHistory(context, { days, edition, held: brief.heldEditions(), preferences: brief.preferences(),
+        goals: await goalsFrom(context.listGoals),
+        notification: edition?.bindingIssue ? undefined : notificationFor(edition?.id, notificationStatus) });
     }, feedback),
     page("subscription", "订阅与试跑", (brief, context) =>
       renderSettings(context, brief.settings(), brief.preferences(), config.useWiki === true), subscription),
