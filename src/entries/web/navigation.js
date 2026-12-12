@@ -734,27 +734,32 @@ function showPluginFrame(path, title, { ownerForm, liveRegions }) {
 function renderRoute() {
   const [, id, pageId] = pluginPath.exec(location.pathname) || [];
   const wasPlugin = document.body.classList.contains("plugin-shell");
+  const wasWiki = !$("wiki").hidden;
+  const wiki = !id && /^#wiki(?:\/|$)/.test(location.hash);
+  $("wiki").hidden = !wiki;
+  $("top").hidden = wiki;
   document.body.classList.toggle("plugin-shell", Boolean(id));
   const plugin = pluginNavigation?.plugins.find(item => encodeURIComponent(item.id) === id);
   const page = pageId ? plugin?.pages.find(item => item.id === pageId) : plugin?.pages[0];
-  const selected = id ? page && `/plugins/${id}/${page.id}` : `/` + location.hash;
+  const selected = id ? page && `/plugins/${id}/${page.id}` : wiki ? "/#wiki" : `/` + location.hash;
   for (const link of rail.querySelectorAll("a[aria-current]")) link.removeAttribute("aria-current");
   for (const link of rail.querySelectorAll("a")) {
     if (link.getAttribute("href") === selected) link.setAttribute("aria-current", "page");
   }
-  for (const group of menus.children) group.firstElementChild.classList.toggle("is-active", group.dataset.pluginId === id);
+  for (const group of menus.querySelectorAll(".rail-group")) group.firstElementChild.classList.toggle("is-active", group.dataset.pluginId === id);
   const library = !id && location.hash === "#library";
   const enteringLibrary = library && $("library").hidden;
-  $("top").hidden = library;
+  $("top").hidden = wiki || library;
   $("library").hidden = !library;
   if (enteringLibrary) document.dispatchEvent(new Event("workbench:library"));
-  document.title = page ? `${page.title} · ${plugin.title} · 个人工作台` : library ? "资料库 · 个人工作台" : homeTitle;
+  document.title = page ? `${page.title} · ${plugin.title} · 个人工作台` : wiki ? "知识库 · 个人工作台" : library ? "资料库 · 个人工作台" : homeTitle;
+  if (wiki || wasWiki) document.dispatchEvent(new Event("workbench:wiki"));
   if (!id) {
     discardPendingFrame();
     activeFrame?.remove();
     activeFrame = undefined;
     framePath = undefined;
-    if (wasPlugin) document.dispatchEvent(new Event("workbench:home"));
+    if (!wiki && (wasPlugin || wasWiki)) document.dispatchEvent(new Event("workbench:home"));
   } else if (page) {
     const ownerForm = pluginNavigation.remoteSession && page.remoteForm === true;
     const base = ownerForm ? "/api" : pluginNavigation.frameBase ?? "/api";
@@ -775,7 +780,7 @@ export function openWorkspaceRoute(path, focus = true) {
   setMenu(false);
   if (url.href !== location.href) history.pushState(null, "", url.href);
   renderRoute();
-  const target = url.hash && document.getElementById(url.hash.slice(1));
+  const target = !$("wiki").hidden ? $("wiki") : url.hash && document.getElementById(url.hash.slice(1));
   if (target) target.scrollIntoView();
   else window.scrollTo(0, 0);
   if (focus) {
@@ -785,7 +790,7 @@ export function openWorkspaceRoute(path, focus = true) {
 }
 
 document.addEventListener("click", event => {
-  const link = event.target.closest(".workspace-rail a, a.brand");
+  const link = event.target.closest(".workspace-rail a, a.brand, #wiki a[href^='/#']");
   if (!link || event.defaultPrevented || event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey ||
       (link.target && link.target !== "_self")) return;
   if (openWorkspaceRoute(link.href, Boolean(toggle.getClientRects().length))) event.preventDefault();

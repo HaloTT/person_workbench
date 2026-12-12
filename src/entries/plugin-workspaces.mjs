@@ -5,7 +5,7 @@ import { readPublishedPage } from "./plugin-reading.mjs";
 
 const pageId = /^[a-z0-9]+(?:-[a-z0-9]+)*$/u;
 
-export async function loadPluginWorkspaces({ file, dataDirectory, startupTimeout = 15_000 }) {
+export async function loadPluginWorkspaces({ file, dataDirectory, scoreKnowledgeRelevance, startupTimeout = 15_000 }) {
   const plugins = await readConfiguredPlugins(file, (id, reason) => console.warn(id, reason));
   return Promise.all(plugins.map(async entry => {
     const path = entry.workspacePath;
@@ -15,6 +15,7 @@ export async function loadPluginWorkspaces({ file, dataDirectory, startupTimeout
       const { createWebWorkspace } = await Promise.race([import(entry.url), timeout]);
       if (createWebWorkspace === undefined) return { id: entry.id, title: entry.id, path, pages: [] };
       const workspace = await Promise.race([createWebWorkspace({ config: entry.config ?? {}, dataDirectory,
+        scoreKnowledgeRelevance: entry.config?.useWiki === true ? scoreKnowledgeRelevance : undefined,
         readPublishedPage: id => readPublishedPage(dataDirectory, entry.id, id),
         notificationStatus: id => pluginNotificationStatus(dataDirectory, entry.id, id) }), timeout]);
       if (typeof workspace?.title !== "string" || !workspace.title.trim() || !Array.isArray(workspace.pages)) {

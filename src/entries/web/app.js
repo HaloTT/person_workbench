@@ -1022,7 +1022,7 @@ $("dashboard").addEventListener("click", event => {
 
 function scheduleRefresh() {
   clearTimeout(timer);
-  if (document.hidden || document.body.classList.contains("plugin-shell")) return;
+  if (document.hidden || $("top").hidden || document.body.classList.contains("plugin-shell")) return;
   const active = board?.runningCount || board?.stats?.running || board?.stats?.archiveRunning;
   timer = setTimeout(refreshTasks, active ? 2400 : 16000);
 }
@@ -1110,7 +1110,7 @@ async function refreshTasks(focus) {
 
 $("refresh").addEventListener("click", refreshTasks);
 function refreshHome() {
-  if (document.hidden || document.body.classList.contains("plugin-shell")) return clearTimeout(timer);
+  if (document.hidden || $("top").hidden || document.body.classList.contains("plugin-shell")) return clearTimeout(timer);
   if ($("goal-form").hidden && !savingGoal) goalsRequest = loadGoals();
   refreshTasks();
 }

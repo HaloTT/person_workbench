@@ -8,8 +8,15 @@ import { openStore } from "../src/submissions/store.mjs";
 
 const help = `用法：node scripts/workbench-knowledge.mjs <命令>
   sources [标题关键词]  查找最近的已归档视频与任务 UUID，最多 50 条
-  source <任务 UUID>   读取已归档原作、笔记和逐段时间稿
+  source <来源 ID>     读取已归档视频及时间稿，或导入的私人资料及字符区间
   search <关键词>     同时检索视频片段、Wiki 知识点、历史问答、首次作答及掌握证据，可用空格分词
+  ask <问题> [--previous 上个问题] [--save] [--public 公开关键词]  按原始出处作答，可选保存和单独联网补充
+  insights           查看关联目标、掌握证据、知识关系和复习建议
+  status             查看整理任务、待确认改动和更新历史
+  batch [条数]        分批整理历史资料，默认 5 条，最多 50 条
+  retry <任务 ID>     重新整理指定资料
+  decide <改动 ID> <accept|reject>  接受或驳回待确认的更新
+  undo <历史 ID>      撤回指定更新，遇到版本冲突时停止
   list [关键词]       在页面标题、知识点、问答和关联页中检索，可用空格分隔多个词
   evidence [关键词]   检索答题证据，包括目标、知识点、结果和原片时间码
   goals              列出可关联的目标 ID 与名称
@@ -25,6 +32,8 @@ name 为不带 .md 的页面名。kind 可选，默认为 topic，独立问答�
 points、questions、related 缺省为空；至少要有一个知识点或一组问答。
 问答格式为 {"question":"问题","answer":"答复","refs":[]}，没有原片依据时显示待核实。
 refs 各区间须精确匹配时间稿或笔记精华的一整段。related 是其他页面名称的数组。
+导入资料的 task_id 以 ext- 开头，start 和 end 表示字符区间。保存时保留已有 digest 字段。
+ask 默认不保存也不联网。--public 只填写希望公开查询的关键词，公开答复独立展示，不写入 Wiki。
 更新已有页面时传回 read 给出的 revision 到 base_revision，并保留仍需要的完整内容。
 observe 输入示例：
 {"goal_id":"<目标 ID>","topic":"镜头选择","kind":"application","text":"我在本次拍摄中用长焦隔离了背景。"}
@@ -33,10 +42,50 @@ kind 可填 self_report（自述）、explanation（解释）或 application（�
 WORKBENCH_DATA_DIR 默认为仓库的 .workbench，页面文件保存在其 wiki 子目录。`;
 
 const [command, ...args] = process.argv.slice(2);
+const serviceCommands = { ask: [1, Infinity], insights: [0, 0], status: [0, 0], batch: [0, 1],
+  retry: [1, 1], decide: [2, 2], undo: [1, 1] };
+
+async function runServiceCommand() {
+  const { openLocalWorkbench } = await import("../src/local-workbench.mjs");
+  const { workbench } = openLocalWorkbench({ wikiWorker: false });
+  try {
+    const service = workbench.wiki;
+    if (command === "ask") {
+      const { values, positionals } = parseArgs({ args, allowPositionals: true, options: {
+        previous: { type: "string" }, save: { type: "boolean" }, public: { type: "string" }
+      } });
+      return await service.action({ action: "ask", query: positionals.join(" "), previousQuery: values.previous,
+        publicQuery: values.public, save: values.save === true });
+    }
+    if (command === "insights") return service.snapshot().insights;
+    if (command === "status") {
+      const { jobs, reviews, history, report } = service.snapshot();
+      return { jobs, reviews, history, report };
+    }
+    if (command === "batch" || command === "retry") {
+      const limit = Number(args[0] ?? 5);
+      if (command === "batch" && (!Number.isSafeInteger(limit) || limit < 1 || limit > 50)) {
+        throw new Error("每批整理数量为 1 至 50 条。");
+      }
+      await service.action(command === "batch" ? { action: command, limit } : { action: command, id: args[0] });
+      await service.drain();
+      return { jobs: service.snapshot().jobs };
+    }
+    if (command === "decide" && !["accept", "reject"].includes(args[1])) throw new Error("选择 accept 或 reject。");
+    return await service.action({ action: command, id: args[0], ...(command === "decide" && { accept: args[1] === "accept" }) }) ?? { ok: true };
+  } finally {
+    await workbench.close();
+  }
+}
+
 let store;
 try {
   if (!command || ["help", "-h", "--help"].includes(command)) {
     console.log(help);
+  } else if (Object.hasOwn(serviceCommands, command)) {
+    const [min, max] = serviceCommands[command];
+    if (args.length < min || args.length > max) throw new Error("命令或参数不正确。使用 --help 查看示例。");
+    console.log(JSON.stringify(await runServiceCommand(), null, 2));
   } else {
     const usage = { sources: [0, Infinity], source: [1, 1], read: [1, 1], list: [0, Infinity], evidence: [0, Infinity], search: [1, Infinity],
       goals: [0, 0], observations: [0, Infinity], observe: [0, 0], save: [0, 0], check: [0, 0] };

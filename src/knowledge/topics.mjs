@@ -1,5 +1,3 @@
-import { verifyVideoReferences } from "./video-references.mjs";
-
 function stale() {
   return Object.assign(new Error("主题已更新，请重新读取并核对后再保存。"), { statusCode: 409 });
 }
@@ -30,7 +28,7 @@ export function createTopicOrganizer({ wiki, store }) {
 
   function describe(ref, sources) {
     try {
-      const [verified] = verifyVideoReferences([ref], store.findById, sources);
+      const [verified] = wiki.verify([ref], { sources });
       return { ...verified, title: sources.get(verified.task_id).title, valid: true };
     } catch (error) {
       if (error.code) throw error;
@@ -75,7 +73,7 @@ export function createTopicOrganizer({ wiki, store }) {
     }
     const page = base_revision === null ? { name, points: [] } : topic(name);
     if ((page.revision ?? null) !== base_revision) throw stale();
-    const [clip] = verifyVideoReferences([ref], store.findById);
+    const [clip] = wiki.verify([ref]);
     const target = Number.isSafeInteger(point) && page.points[point];
     if (action !== "add" && !target) throw new Error("请选择已有知识点。");
     if (action === "merge") {

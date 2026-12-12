@@ -66,6 +66,13 @@
       total += end - start;
       return segment;
     });
+    const anchor = /^#t=(\d+(?:\.\d+)?)$/.exec(globalThis.location?.hash ?? "");
+    const citedTime = anchor ? Number(anchor[1]) : NaN;
+    const citedLine = lines.find(line => line.start <= citedTime && line.end > citedTime);
+    if (citedLine) {
+      transcript.open = true;
+      citedLine.element.scrollIntoView({ block: "center" });
+    }
     if (!video) return bindReferences(transcript, lines, []);
     const source = video.getAttribute("src");
     if (!source?.trim()) {
@@ -704,6 +711,10 @@
       cancelAnimationFrame(frame);
       frame = 0;
       showRecovery(uploadPlayback ? "录播暂时无法继续播放。" : "原片读取失败，播放地址可能已失效。");
+    }
+    if (Number.isFinite(citedTime) && citedTime < 864000) {
+      highlights = false;
+      queuedTime = lastPosition = citedTime;
     }
     bindVideo(video);
     retry.addEventListener("click", () => reloadAt(queuedTime ?? lastPosition));

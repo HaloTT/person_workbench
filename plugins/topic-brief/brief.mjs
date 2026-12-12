@@ -7,7 +7,7 @@ import { beijing, checkConfig, collectSources, formatBrief, normalize, selectArt
 
 const feedbackPattern = /^主题晨报\s+(?:偏好|(?:多看|屏蔽|恢复)\s+[^\r\n]{1,40})$/u;
 
-export function openTopicBrief(rawConfig, { notify, fetchFeed = readFeed } = {}) {
+export function openTopicBrief(rawConfig, { notify, scoreKnowledgeRelevance, fetchFeed = readFeed } = {}) {
   const { stateFile, topic, keywords, sources } = rawConfig;
   if (!shortText(stateFile, 1024)) throw new Error("请核对晨报状态文件路径。");
   const defaults = [topic, keywords, sources].every(value => value === undefined) ? null : checkConfig(rawConfig);

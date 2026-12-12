@@ -16,6 +16,7 @@ export async function generateWithDoubao(prompt, schema, { apiKey, model }, sign
     headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
     body: JSON.stringify({
       model,
+      service_tier: "fast",
       messages: [
         { role: "system", content: "仅根据用户消息提供的材料完成任务。严格按以下结构返回一个 JSON 对象。" + JSON.stringify(schema) },
         { role: "user", content: prompt }

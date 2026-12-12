@@ -89,13 +89,13 @@ export function createPersonalizationContext({ goals, wiki, store }) {
 
     const candidates = [];
     function consider(type, title, text, task_id, range, titleScore, best) {
-      if (typeof task_id !== "string" || task_id === taskId || !validRange(range)) return;
+      if (typeof task_id !== "string" || task_id.startsWith("ext-") || task_id === taskId || !validRange(range)) return;
       const passage = relevantPassage(compact(text), 260, relevance);
       if (!title || !passage.text) return;
       const score = 2 * passage.score + titleScore;
       if (!score) return;
       const item = { type, title, text: passage.text, task_id, start: range.start, end: range.end };
-      if (!best) return candidates.push({ score, item });
+      if (!best) return candidates.push({ score, item, ref: range });
       // Highlight, cleaned and raw transcript rows may describe the same source range.
       const same = best.findIndex(row => row.item.start === item.start && row.item.end === item.end);
       if (same >= 0 && best[same].score >= score) return;
@@ -130,12 +130,15 @@ export function createPersonalizationContext({ goals, wiki, store }) {
         if (error.code && error.code !== "ENOENT") throw error;
         continue;
       }
+      const aliases = relevance((page.aliases ?? []).join(" "));
+      const linked = page.goals?.some(id => selected.some(goal => goal.id === id));
+      const extra = aliases + (linked ? 1 : 0);
       for (const point of page.points) {
-        for (const ref of point.refs) consider("wiki", name, point.text, ref.task_id, ref, titleScore);
+        for (const ref of point.refs) consider("wiki", name, point.text, ref.task_id, ref, titleScore + extra);
       }
       for (const entry of page.questions) {
         const text = `问：${entry.question} 答：${entry.answer}`;
-        for (const ref of entry.refs) consider("wiki", name, text, ref.task_id, ref, titleScore);
+        for (const ref of entry.refs) consider("wiki", name, text, ref.task_id, ref, titleScore + extra);
       }
     }
 
@@ -143,10 +146,10 @@ export function createPersonalizationContext({ goals, wiki, store }) {
     const counts = new Map();
     const ids = new Set();
     const sources = new Map();
-    for (const { item } of candidates.sort((a, b) => b.score - a.score)) {
+    for (const { item, ref } of candidates.sort((a, b) => b.score - a.score)) {
       if (item.type === "wiki") {
         try {
-          const [verified] = verifyVideoReferences([item], store.findById, sources);
+          const [verified] = verifyVideoReferences([ref], store.findById, sources);
           if (verified.task_id === taskId) continue;
           item.task_id = verified.task_id;
         } catch (error) {

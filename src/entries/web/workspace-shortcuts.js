@@ -35,6 +35,7 @@ export function setupWorkspaceShortcuts({ createGoal, refreshTasks }) {
       openWorkspaceRoute("/#library");
       $("library-query").focus();
     } },
+    { mark: "▤", label: "知识库", hint: "查主题、问资料或审阅知识更新", route: "/#wiki", terms: "wiki 知识图谱 来源 问答" },
     { mark: "＋", label: "新增目标", run: createGoal, terms: "新建 创建 goal" },
     { mark: "↻", label: "刷新任务", run: () => {
       const alreadyHome = location.pathname === "/";

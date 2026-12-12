@@ -4,6 +4,7 @@ import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { createGoalStore } from "../knowledge/goals.mjs";
 import { createGoalProgressStore } from "../knowledge/goal-progress.mjs";
+import { createWikiState } from "../knowledge/wiki-state.mjs";
 import { createMasteryStore } from "../knowledge/mastery.mjs";
 import { createLibraryStore } from "../knowledge/library-store.mjs";
 import { createReadingFeedbackStore } from "../knowledge/reading-feedback.mjs";
@@ -399,6 +400,7 @@ export function openStore(path) {
   const readingFeedback = createReadingFeedbackStore(db);
   return {
     listArchivedNotes: createArchivedNoteQuery(db),
+    wikiState: createWikiState(db, transaction),
     uploadMedia: createUploadMediaStore(db, transaction),
     discovery: openVideoDiscoveryStore(db),
     taskBoard: createTaskBoardStore(db, fromRow),

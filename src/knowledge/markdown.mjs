@@ -7,11 +7,19 @@ function unescapeText(value) {
 }
 
 export function renderPage(page, sourceTitle) {
-  const lines = [`# ${escapeText(page.name)}`, `<!-- workbench-wiki:1 ${page.kind} -->`, "", "## 知识点"];
+  const metadata = Object.fromEntries(["aliases", "goals", "summary", "type", "relations", "starred"]
+    .filter(key => page[key] !== undefined).map(key => [key, page[key]]));
+  const header = Object.keys(metadata).length
+    ? `<!-- workbench-wiki:2 ${page.kind} ${escapeText(JSON.stringify(metadata)).replaceAll("-", "&#45;")} -->`
+    : `<!-- workbench-wiki:1 ${page.kind} -->`;
+  const lines = [`# ${escapeText(page.name)}`, header, "", "## 知识点"];
   function references(refs) {
-    for (const { task_id, start, end } of refs) {
+    for (const { task_id, start, end, digest } of refs) {
       const title = escapeText(sourceTitle(task_id));
-      lines.push(`  - [${title} · ${start}–${end} 秒](../notes/${task_id}/index.html)`);
+      const external = task_id.startsWith("ext-");
+      const link = external ? `../wiki-sources/${task_id}.json` : `../notes/${task_id}/index.html`;
+      lines.push(`  - [${title} · ${start}–${end} ${external ? "字符" : "秒"}](${link})` +
+        (digest ? ` <!-- sha256:${digest} -->` : ""));
     }
   }
   for (const point of page.points) {
@@ -35,9 +43,23 @@ export function renderPage(page, sourceTitle) {
 // The Markdown body is the only persisted representation. Source IDs live in relative links.
 export function parsePage(markdown) {
   const [title, header, ...lines] = markdown.replace(/^\uFEFF/, "").split(/\r?\n/);
-  const kind = /^<!-- workbench-wiki:1 (topic|qa) -->$/.exec(header)?.[1];
+  const meta = /^<!-- workbench-wiki:2 (topic|qa) (.+) -->$/.exec(header);
+  const kind = meta?.[1] ?? /^<!-- workbench-wiki:1 (topic|qa) -->$/.exec(header)?.[1];
   if (!title.startsWith("# ") || !kind) throw new Error("缺少 Wiki 页标题或格式标识。");
   const page = { name: unescapeText(title.slice(2)), kind, points: [], questions: [], related: [] };
+  if (meta) {
+    const fields = JSON.parse(unescapeText(meta[2]));
+    for (const key of ["aliases", "goals", "relations"]) {
+      if (fields[key] === undefined) continue;
+      if (!Array.isArray(fields[key]) || fields[key].some(item => key === "relations"
+        ? typeof item?.name !== "string" || typeof item?.kind !== "string" : typeof item !== "string")) {
+        throw new Error("无效的 Wiki 页面属性。");
+      }
+      page[key] = fields[key];
+    }
+    for (const key of ["summary", "type"]) if (typeof fields[key] === "string") page[key] = fields[key];
+    if (fields.starred === true) page.starred = true;
+  }
   let section;
   let item;
   for (const line of lines) {
@@ -58,9 +80,9 @@ export function parsePage(markdown) {
     } else if (section === "## 问答" && item && line === "  （待核实，暂无视频依据）") {
       continue;
     } else if (item && line.startsWith("  - [")) {
-      const ref = /^  - \[.* · ([\d.eE+-]+)–([\d.eE+-]+) 秒\]\(\.\.\/notes\/([a-f\d-]+)\/index\.html\)$/i.exec(line);
+      const ref = /^  - \[.* · ([\d.eE+-]+)–([\d.eE+-]+) (?:秒\]\(\.\.\/notes\/([a-f\d-]+)\/index\.html|字符\]\(\.\.\/wiki-sources\/(ext-[a-z\d-]+)\.json)\)(?: <!-- sha256:([a-f\d]{64}) -->)?$/i.exec(line);
       if (!ref) throw new Error("来源链接或秒数格式无效。");
-      item.refs.push({ task_id: ref[3], start: Number(ref[1]), end: Number(ref[2]) });
+      item.refs.push({ task_id: ref[3] ?? ref[4], start: Number(ref[1]), end: Number(ref[2]), ...(ref[5] && { digest: ref[5] }) });
     } else if (section === "## 相关页面") {
       const link = /^- \[(.*)\]\(\.\/(.*)\.md\)$/.exec(line);
       if (!link || unescapeText(link[1]) !== decodeURIComponent(link[2])) throw new Error("相关页面链接无效。");

@@ -1,0 +1,212 @@
+// Run with WORKBENCH_TEST_BROWSER=chrome or msedge and the optional playwright-core dependency.
+import assert from "node:assert/strict";
+import { once } from "node:events";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { createWebServer } from "../src/entries/web-server.mjs";
+import { createWikiService } from "../src/knowledge/wiki-service.mjs";
+import { createWikiTransfer } from "../src/knowledge/wiki-transfer.mjs";
+import { createKnowledgeWiki } from "../src/knowledge/wiki.mjs";
+import { openStore } from "../src/submissions/store.mjs";
+
+async function fixture(directory) {
+  const dataDirectory = join(directory, "data");
+  await mkdir(dataDirectory);
+  await mkdir(join(directory, "sync"));
+  const store = openStore(join(dataDirectory, "workbench.sqlite"));
+  const transfer = createWikiTransfer({ dataDirectory, syncDirectory: join(directory, "sync") });
+  const wiki = createKnowledgeWiki({ dataDirectory, store, transfer });
+  const id = "1".repeat(64);
+  const task = store.registerSource("upload:" + id, { id, platform: "upload", title: "采访剪辑示例" });
+  const text = "采访剪辑保留必要停顿";
+  const first = "自然的停顿能够传达情绪。";
+  store.markTranscriptReady(task.id, store.claimTranscription(task.id), [{ start: 15, end: 20, text }]);
+  store.saveNote(task.id, { title: "采访剪辑示例", source: task.source, highlights: [], summary: text });
+  const article = await transfer.importSource({ title: "录音说明", text: "录音要保留必要的停顿。<img src=x onerror=alert(1)>" });
+  const refs = [{ task_id: task.id, start: 15, end: 20 }, { task_id: article.id, start: 2, end: 5 }];
+  const goal = store.goals.save({ title: "练习剪辑" });
+  const related = ["自动字幕", "响度", "混剪", "背景音", "静音", "转场"];
+  const page = wiki.save({ name: "采访剪辑", type: "主题", summary: "剪辑口播时保留必要的停顿。",
+    goals: [goal.id], points: [{ text: first, refs }], related });
+  for (const name of related) wiki.save({ name, points: [{ text: name + "示例", refs }] });
+  const generate = async (prompt, schema) => {
+    if (schema.properties.claims) {
+      const { evidence } = JSON.parse(prompt.split("\n").at(-1));
+      return { claims: [{ text: "保留必要停顿", supports: [{ id: 1, quote: evidence[0].text }] }] };
+    }
+    if (schema.properties.checks) return { checks: [{ index: 0, verdict: "conflict", reason: "两份资料观点不同。" }] };
+    return { points: [{ name: page.name, type: "主题", aliases: [], goals: [], relations: [],
+      text: "移除所有停顿。", kind: "conflict", previous: first, quote: text, row: 1, reason: "观点不同" }] };
+  };
+  const service = createWikiService({ store, wiki, generate, worker: false });
+  service.archived(task);
+  await service.drain();
+  assert.equal(service.snapshot().reviews.length, 1);
+  const workbench = {
+    wiki: service, listTasks: () => [], listGoals: () => store.goals.list(), videoStorage: () => ({ retention_days: 7 })
+  };
+  return { workbench, dataDirectory, wiki, store, transfer };
+}
+
+const channel = process.env.WORKBENCH_TEST_BROWSER;
+for (const width of [1280, 360]) {
+  test("knowledge workspace navigation, sources, review, recovery and edits at " + width, { skip: !channel }, async t => {
+    const { chromium } = await import("playwright-core");
+    const directory = await mkdtemp(join(tmpdir(), "wiki-ui-"));
+    const { workbench, dataDirectory, wiki: archive, store, transfer } = await fixture(directory);
+    const server = createWebServer({ workbench, dataDirectory });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    t.after(async () => {
+      server.close();
+      await workbench.wiki.close();
+      store.close();
+      await rm(directory, { recursive: true, force: true });
+    });
+    const browser = await chromium.launch({ channel, headless: true });
+    t.after(() => browser.close());
+    const mobile = width < 500;
+    const tab = await browser.newPage({ viewport: { width, height: 820 }, isMobile: mobile, hasTouch: mobile, reducedMotion: "reduce" });
+    const errors = [];
+    const actions = [];
+    tab.on("request", req => {
+      if (req.method() === "POST" && req.url().endsWith("/api/wiki")) actions.push(req.postDataJSON());
+    });
+    tab.on("pageerror", err => errors.push(err.message));
+    tab.on("dialog", dialog => dialog.accept());
+    tab.setDefaultTimeout(15000);
+    tab.setDefaultNavigationTimeout(30000);
+    const wiki = tab.locator("#wiki");
+    const click = loc => mobile ? loc.tap() : loc.click();
+    const action = name => click(wiki.getByRole("button", { name, exact: true }));
+    const section = key => click(wiki.locator('#wiki-nav a[href="/#wiki/' + key + '"]'));
+    const check = async name => {
+      await tab.waitForSelector("#wiki-content:not([inert])");
+      const broken = await tab.evaluate(() => [...document.querySelectorAll("html,body,#wiki,#wiki-content,.wk-card,.wk-row,.wk-graph")]
+        .filter(node => node.scrollWidth > node.clientWidth + 1).map(node => [node.className, node.scrollWidth, node.clientWidth]));
+      assert.deepEqual(broken, [], name);
+      if (process.env.WIKI_SCREENSHOTS) await tab.screenshot({ path: join(process.env.WIKI_SCREENSHOTS, width + "-" + name + ".png"), fullPage: true });
+    };
+    const text = value => wiki.getByText(value, { exact: true }).first().waitFor();
+    const menu = async () => { if (mobile) await tab.locator(".rail-toggle").tap(); };
+    await tab.goto("http://127.0.0.1:" + server.address().port);
+    await tab.route("**/api/wiki", route => route.fulfill({ status: 409, json: { error: "暂时不可用" } }), { times: 1 });
+    await menu();
+    await click(tab.locator('.workspace-rail a[href="/#wiki"]'));
+    await text("暂时不可用");
+    await action("重新读取");
+    await text("收藏与近期主题");
+    await check("overview");
+    await click(wiki.getByText("知识增长与覆盖情况"));
+    await check("growth");
+    await click(tab.locator(".wb-settings-toggle"));
+    await click(tab.locator('.wb-mode-switch label:has([value="dark"])'));
+    await tab.keyboard.press("Escape");
+    assert.equal(await tab.locator("html").getAttribute("data-wb-theme"), "dark");
+    await section("topics");
+    await wiki.getByLabel("搜索主题").fill("采访");
+    await click(wiki.locator(".wk-topic"));
+    await text("自然的停顿能够传达情绪。");
+    const link = wiki.locator(".wk-citation").first();
+    assert.match(await link.getAttribute("href"), /\/#t=15$/);
+    await click(wiki.getByText("核对原文", { exact: true }).first());
+    await text("采访剪辑保留必要停顿");
+    await check("evidence");
+    await click(wiki.locator(".wk-citation").nth(1));
+    await text("要保留");
+    assert.equal(await wiki.locator("img").count(), 0);
+    await tab.goBack();
+    await action("☆ 收藏");
+    await text("★ 已收藏");
+    await click(wiki.getByText("编辑主题", { exact: true }));
+    await wiki.getByLabel("摘要", { exact: true }).fill("合成摘要");
+    await check("editor");
+    const revision = archive.read("采访剪辑").revision;
+    await action("保存主题");
+    await text("合成摘要");
+    assert.equal(actions.at(-1).page.revision, revision);
+    assert.equal(archive.read("采访剪辑").summary, "合成摘要");
+    await section("map");
+    await wiki.getByLabel("图谱中心").selectOption("采访剪辑");
+    await check("map");
+    await text("练习剪辑");
+    await section("review");
+    await check("review");
+    await action("确认更新");
+    await text("没有待确认的更新。");
+    assert.equal(archive.read("采访剪辑").points.length, 2);
+    await section("history");
+    await click(wiki.getByRole("button", { name: "撤回此次更新" }).first());
+    await text("已撤回更新。");
+    assert.equal(archive.read("采访剪辑").points.length, 1);
+    await section("sources");
+    await action("分批补录");
+    await text("已安排补录，请查看下方整理进度。");
+    await click(wiki.getByText("导入文章、网页、文档或图片"));
+    await wiki.getByLabel("资料标题", { exact: true }).fill("合成资料");
+    await wiki.getByLabel("正文", { exact: true }).fill("合成文字");
+    await check("sources");
+    await action("导入并整理");
+    await text("已导入资料。");
+    assert.equal(actions.at(-1).text, "合成文字");
+    await workbench.wiki.drain();
+    await section("tools");
+    await click(wiki.getByText("自动整理新归档的视频笔记"));
+    await action("保存设置");
+    await text("已保存整理设置。");
+    assert.equal(workbench.wiki.snapshot().settings.auto, false);
+    await action("立即检查");
+    await text("知识检查完成。");
+    await action("创建备份");
+    await text("已创建备份。");
+    await action("预览恢复");
+    await text("恢复此备份");
+    await check("tools");
+    await action("恢复此备份");
+    await text("已恢复备份。");
+    assert.ok(actions.at(-1).token);
+    await action("预览同步");
+    await action("上传到同步目录");
+    await text("同步完成。");
+    assert.equal(transfer.sync().status, "current");
+    await menu();
+    await click(tab.locator('.workspace-rail a[href="/#wiki"]'));
+    await wiki.getByLabel("向知识库提问").fill("停顿");
+    await wiki.getByLabel("保存有依据的问答").check();
+    await wiki.getByLabel("向知识库提问").press("Enter");
+    await text("综合回答");
+    assert.ok(workbench.wiki.snapshot().pages.some(page => page.kind === "qa"));
+    await check("answer");
+    await wiki.getByLabel("向知识库提问").fill("哪些停顿重要？");
+    await action("发送");
+    await text("哪些停顿重要？");
+    assert.equal(actions.at(-1).previousQuery, "停顿");
+    await click(wiki.locator("summary").filter({ hasText: /^停顿$/ }));
+    await wiki.getByLabel("归入的主题").selectOption("采访剪辑");
+    await action("归入主题");
+    await text("已归入主题。");
+    assert.equal(archive.read("采访剪辑").questions[0].question, "停顿");
+    const manage = async name => {
+      await wiki.getByRole("heading", { name, exact: true }).waitFor();
+      await click(wiki.getByText("管理主题", { exact: true }));
+    };
+    await manage("采访剪辑");
+    await wiki.getByLabel("并入已有主题", { exact: true }).selectOption("自动字幕");
+    await action("确认合并");
+    await manage("自动字幕");
+    assert.equal(archive.read("自动字幕").points.length, 2);
+    await wiki.locator("form").filter({ hasText: "移出知识点" }).locator("input").fill("合成专题");
+    await action("拆分");
+    await manage("合成专题");
+    await wiki.locator("form").filter({ hasText: "重命名" }).locator("input").fill("字幕识别");
+    await action("重命名");
+    await wiki.getByRole("heading", { name: "字幕识别", exact: true }).waitFor();
+    assert.ok(archive.read("自动字幕").related.includes("字幕识别"));
+    await menu();
+    await click(tab.locator('.workspace-rail a[href="/"]'));
+    await tab.locator("#top").waitFor();
+    assert.deepEqual(errors, []);
+  });
+}

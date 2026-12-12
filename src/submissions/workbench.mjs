@@ -44,7 +44,7 @@ export function createWorkbench({ store, dataDirectory, extractShareUrl, resolve
   library,
   autoSummarizeUploads = false, personalizationContext, recommend, goalInterviews, readingFeedback, searchKnowledge,
   rememberKnowledgeAnswer, forgetKnowledgeAnswer, discoverySearch,
-  enableDiscovery = false, makeUploadRendition, now = Date.now }) {
+  enableDiscovery = false, makeUploadRendition, wiki, now = Date.now }) {
   const activeJobs = new Map();
   const playbackSources = new Map();
   let closing = false;
@@ -236,7 +236,10 @@ export function createWorkbench({ store, dataDirectory, extractShareUrl, resolve
         throw new Error("精华片段超过了本机转录的时间范围。");
       }
     }
-    return taskView(store.saveNote(taskId, note, token));
+    const saved = store.saveNote(taskId, note, token);
+    try { wiki?.archived(saved); }
+    catch (error) { console.warn("Wiki 入队失败，可在知识库补录。", error.code); }
+    return taskView(saved);
   }
 
   function renameVideoNote(taskId, value) {
@@ -412,6 +415,7 @@ export function createWorkbench({ store, dataDirectory, extractShareUrl, resolve
     const active = [...activeJobs.values()];
     for (const { controller } of active) controller.abort(new Error("工作台已关闭，重新投递可继续处理。"));
     await Promise.all(active.map(({ promise }) => promise));
+    await wiki?.close();
     store.close();
   }
 
@@ -432,7 +436,7 @@ export function createWorkbench({ store, dataDirectory, extractShareUrl, resolve
   const videoDiscovery = enableDiscovery && summarize ? createVideoDiscovery({ store: store.discovery,
     submitVideo, getVideoTask, summarizeTask, resolveSource, search: discoverySearch }) : null;
 
-  return { submitVideo, submitUpload, getVideoTask, saveVideoNote, renameVideoNote, renderReadingPage, exportReadingPage, taskBoard,
+  return { wiki, submitVideo, submitUpload, getVideoTask, saveVideoNote, renameVideoNote, renderReadingPage, exportReadingPage, taskBoard,
     nextWechatUploadResult: store.nextWechatUploadResult, markWechatUploadResultQueued: store.markWechatUploadResultQueued,
     readArchivedNote, listArchivedNotes: store.listArchivedNotes, searchKnowledge, rememberKnowledgeAnswer, forgetKnowledgeAnswer,
     listTasks, listReadingNotes, retryTask, summarizeTask, deleteTask,

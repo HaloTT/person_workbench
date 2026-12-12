@@ -48,7 +48,7 @@ export async function readConfiguredPlugins(file, onInvalid) {
   });
 }
 
-export async function startConfiguredPlugins({ file, signal, notify, readArchivedNote, listArchivedNotes, publishReadingPage,
+export async function startConfiguredPlugins({ file, signal, notify, readArchivedNote, listArchivedNotes, scoreKnowledgeRelevance, publishReadingPage,
   registerWechatCommand, registerWechatAgentTool, onStatus = () => {}, startupTimeout = 15_000 }) {
   function failed(id, reason) {
     onStatus(id, "failed", reason);
@@ -105,6 +105,10 @@ export async function startConfiguredPlugins({ file, signal, notify, readArchive
               lifecycle.throwIfAborted();
               return listArchivedNotes(query);
             }),
+            scoreKnowledgeRelevance: entry.config?.useWiki === true && scoreKnowledgeRelevance ? async texts => {
+              lifecycle.throwIfAborted();
+              return scoreKnowledgeRelevance(texts);
+            } : undefined,
             publishReadingPage: publishReadingPage && (async page => {
               lifecycle.throwIfAborted();
               return publishReadingPage(entry.id, page);

@@ -72,6 +72,8 @@ test("a successful Codex response is used without contacting Doubao", async t =>
 
   assert.deepEqual(await generateTextWithFallback(prompt, schema, undefined, { onFallback }), reply);
   assert.equal(spawn.mock.callCount(), 1);
+  const args = spawn.mock.calls[0].arguments[1];
+  assert.equal(args[args.indexOf('service_tier="fast"') - 1], "-c");
   assert.equal(spawn.mock.calls[0].arguments[2].env.ARK_API_KEY, undefined);
   assert.equal(fetch.mock.callCount(), 0);
   assert.equal(onFallback.mock.callCount(), 0);
@@ -91,6 +93,7 @@ test("when Codex is unavailable, the same prompt goes to Doubao once as a text r
   assert.equal(request.redirect, "error");
   assert.equal(request.headers.Authorization, "Bearer synthetic-api-key");
   assert.equal(body.model, "example-model");
+  assert.equal(body.service_tier, "fast");
   assert.deepEqual(body.messages.at(-1), { role: "user", content: prompt });
   assert.equal(body.tools, undefined);
 });

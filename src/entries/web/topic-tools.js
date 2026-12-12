@@ -1,4 +1,5 @@
 import { workspaceFetch } from "./workspace-request.js";
+import { noteReference } from "../../video-notes/note-reference.js";
 
 export async function topicRequest(query = "", input) {
   const options = input ? {
@@ -31,6 +32,7 @@ export function takeTopic() {
 }
 
 export function clipTime(ref) {
+  if (ref.task_id.startsWith("ext-")) return `字符 ${ref.start}–${ref.end}`;
   return `${ref.start}–${ref.end} 秒`;
 }
 
@@ -44,7 +46,7 @@ export function topicElement(tag, text, className = "") {
 export function topicSource(ref) {
   if (!ref.valid) return topicElement("span", `出处失效 · ${ref.task_id} · ${clipTime(ref)}`, "topic-error");
   const link = topicElement("a", `${ref.title} · ${clipTime(ref)}`);
-  link.href = `/notes/${encodeURIComponent(ref.task_id)}/#t=${ref.start},${ref.end}`;
+  link.href = ref.task_id.startsWith("ext-") ? "/#wiki/source/" + encodeURIComponent(ref.task_id) : noteReference(ref);
   return link;
 }
 

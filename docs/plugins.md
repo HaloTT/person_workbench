@@ -22,7 +22,9 @@
 
 ## 插件模块
 
-本机 ES 模块导出 `start({config, workspacePath, signal, notify, readArchivedNote, listArchivedNotes, generateStructured, publishReadingPage, registerWechatCommand, registerWechatAgentTool})`。可在其中安排定时任务，并返回可选的清理函数。退出或停用时，主体先触发 `signal`，再等待清理完成。请让启动尽快返回，并让后台请求和等待响应 `signal`。
+本机 ES 模块导出 `start({config, workspacePath, signal, notify, readArchivedNote, listArchivedNotes, scoreKnowledgeRelevance, generateStructured, publishReadingPage, registerWechatCommand, registerWechatAgentTool})`。可在其中安排定时任务，并返回可选的清理函数。退出或停用时，主体先触发 `signal`，再等待清理完成。请让启动尽快返回，并让后台请求和等待响应 `signal`。
+
+0.1.0 开发版为明确配置 `"useWiki": true` 的受信插件提供可选的 `await scoreKnowledgeRelevance(["剪辑采访中的停顿"])`。传入至多 2000 段候选文章文本，每段至多 2000 字符。返回同序数字数组。命中活跃目标下待复核的知识点得 2，只有收录、阅读或自述记录得 1，其余得 0。只在本机做词语匹配，不返回个人原文。分数也能反映用户兴趣，仅对可信模块开启。输入无效、插件停用或读取失败时抛错。旧版主体或未开启时服务为空，建议保留原有排序。可参考[主题晨报](../plugins/topic-brief/brief.mjs)。
 
 0.1.0 开发版中，各实例并发启动，每个实例有独立的取消信号和 15 秒启动期限。启动抛错、模块无法加载或异步启动超时会撤销该实例的微信指令和工具，正常实例及微信收件继续运行。重复 ID 的实例都跳过，避免误用同一份事件记录。启动阶段已经入队的通知按原 ID 去重。微信浮窗的「收件状态」记录最近一次成功启动时间和失败环节，页面菜单只代表网页模块可用性。插件仍与主体共用 Node.js 进程，请勿在启动函数中同步阻塞事件循环。
 
@@ -81,7 +83,9 @@ const { notes, nextCursor } = await listArchivedNotes({ ...window, limit: 10 });
 
 ### 网页菜单与子页面
 
-插件可以额外导出 `createWebWorkspace({ config, dataDirectory, notificationStatus, readPublishedPage })`，返回 `{ title, pages }`。标题是一级菜单名称。子页面按声明的顺序排列，点击一级菜单会打开第一个子页面。
+插件可以额外导出 `createWebWorkspace({ config, dataDirectory, notificationStatus, readPublishedPage, scoreKnowledgeRelevance })`，返回 `{ title, pages }`。标题是一级菜单名称。子页面按声明的顺序排列，点击一级菜单会打开第一个子页面。
+
+0.1.0 开发版仅向配置文件中明确开启 `"useWiki": true` 的插件页面提供可选的 `scoreKnowledgeRelevance`，参数、权限和降级方式与上文后台服务相同。可用它让页面试跑与后台出刊使用相同排序。表单提交不能授予这项权限。
 
 0.1.0 开发版增加两个只读服务，均按插件实例隔离。旧版主体上用可选调用兼容，原有插件不需要修改。请在页面渲染时读取最新状态。
 
