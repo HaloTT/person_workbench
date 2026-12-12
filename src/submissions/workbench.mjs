@@ -42,7 +42,8 @@ async function writeArtifact(path, content) {
 
 export function createWorkbench({ store, dataDirectory, extractShareUrl, resolveSource, transcribe, summarize,
   library,
-  autoSummarizeUploads = false, personalizationContext, recommend, goalInterviews, readingFeedback, searchKnowledge, rememberKnowledgeAnswer, discoverySearch,
+  autoSummarizeUploads = false, personalizationContext, recommend, goalInterviews, readingFeedback, searchKnowledge,
+  rememberKnowledgeAnswer, forgetKnowledgeAnswer, discoverySearch,
   enableDiscovery = false, makeUploadRendition, now = Date.now }) {
   const activeJobs = new Map();
   const playbackSources = new Map();
@@ -433,7 +434,8 @@ export function createWorkbench({ store, dataDirectory, extractShareUrl, resolve
 
   return { submitVideo, submitUpload, getVideoTask, saveVideoNote, renameVideoNote, renderReadingPage, exportReadingPage, taskBoard,
     nextWechatUploadResult: store.nextWechatUploadResult, markWechatUploadResultQueued: store.markWechatUploadResultQueued,
-    readArchivedNote, listArchivedNotes: store.listArchivedNotes, searchKnowledge, rememberKnowledgeAnswer, listTasks, listReadingNotes, retryTask, summarizeTask, deleteTask,
+    readArchivedNote, listArchivedNotes: store.listArchivedNotes, searchKnowledge, rememberKnowledgeAnswer, forgetKnowledgeAnswer,
+    listTasks, listReadingNotes, retryTask, summarizeTask, deleteTask,
     getTranscript, getUpload, pruneExpiredUploads, videoStorage: store.uploadMedia.settings,
     saveVideoStorage: store.uploadMedia.saveSettings, listGoals: store.goals.list, saveGoal: store.goals.save,
     getGoalEvidence: (goalId, query) => readGoalEvidence(store, goalId, query),

@@ -30,7 +30,7 @@ export function openLocalWorkbench(options = {}) {
     goalInterviews: createGoalInterviewService({ goals: store.goals, generateTurn: generateGoalInterviewTurn }),
     readingFeedback: createReadingFeedbackService({ store }), searchKnowledge: createKnowledgeSearch({ wiki, store }),
     library: createLibrary({ wiki, store }),
-    rememberKnowledgeAnswer: wiki.rememberAnswer,
+    rememberKnowledgeAnswer: wiki.rememberAnswer, forgetKnowledgeAnswer: wiki.forgetAnswer,
     recommend: recommendWithCodex,
     extractShareUrl: extractPublicVideoUrl, resolveSource: resolvePublicVideo, transcribe: transcribePublicVideo,
     enableDiscovery: true, makeUploadRendition, ...options

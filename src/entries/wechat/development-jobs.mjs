@@ -5,7 +5,7 @@ import { CodexGenerationError } from "../../video-notes/codex-summary.mjs";
 const minute = 60_000;
 export const developmentLimits = Object.freeze({ round: 30 * minute, total: 60 * minute, quiet: 5 * minute, stalled: 12 * minute });
 
-function needsNewPlan(row) {
+export function needsNewPlan(row) {
   // Older runs could misclassify edits to the same file as an external change. Recheck those drafts once.
   return row.blocked && row.reason !== "受影响的源码已变化，需要重新核对方案。";
 }

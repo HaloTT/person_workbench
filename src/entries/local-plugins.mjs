@@ -15,49 +15,72 @@ async function readConfig(file) {
   }
 }
 
-export async function readConfiguredPlugins(file) {
+export async function readConfiguredPlugins(file, onInvalid) {
   if (!file) return [];
-  const { plugins } = await readConfig(file) ?? {};
-  if (!Array.isArray(plugins)) throw new Error("插件配置需要 plugins 数组。");
-  const ids = new Set();
-  for (const entry of plugins) {
-    if (!isObject(entry) || typeof entry.id !== "string" || !entry.id.trim() ||
+  let plugins;
+  try {
+    ({ plugins } = await readConfig(file) ?? {});
+    if (!Array.isArray(plugins)) throw new Error("插件配置需要 plugins 数组。");
+  } catch (error) {
+    if (!onInvalid) throw error;
+    onInvalid("插件配置", error.message);
+    return [];
+  }
+  const ids = new Map();
+  for (const entry of plugins) ids.set(entry?.id, (ids.get(entry?.id) ?? 0) + 1);
+  return plugins.flatMap((entry, index) => {
+    const id = typeof entry?.id === "string" && entry.id.trim() && entry.id.isWellFormed() ? entry.id : null;
+    let reason;
+    if (!isObject(entry) || !id ||
         typeof entry.module !== "string" || !entry.module.trim() ||
         (entry.config !== undefined && !isObject(entry.config))) {
-      throw new Error("每个插件需要 id 和本机 module 路径，config 可为一个对象。");
+      reason = "每个插件需要 id 和本机 module 路径，config 可为一个对象。";
+    } else if (ids.get(id) > 1) reason = "插件配置中的 id 需要唯一。";
+    if (reason) {
+      if (!onInvalid) throw new Error(reason);
+      onInvalid(id ?? "插件配置 #" + (index + 1), reason);
+      return [];
     }
-    if (ids.has(entry.id)) throw new Error("插件配置中的 id 需要唯一。");
-    ids.add(entry.id);
-  }
-  return plugins.map(entry => ({ ...entry,
-    url: pathToFileURL(resolve(dirname(file), entry.module)).href,
-    workspacePath: "/plugins/" + encodeURIComponent(entry.id),
-  }));
+    return [{ ...entry,
+      url: pathToFileURL(resolve(dirname(file), entry.module)).href,
+      workspacePath: "/plugins/" + encodeURIComponent(entry.id),
+    }];
+  });
 }
 
-export async function startConfiguredPlugins({ file, signal, notify, readArchivedNote, listArchivedNotes, publishReadingPage, registerWechatCommand, registerWechatAgentTool }) {
-  const plugins = await readConfiguredPlugins(file);
+export async function startConfiguredPlugins({ file, signal, notify, readArchivedNote, listArchivedNotes, publishReadingPage,
+  registerWechatCommand, registerWechatAgentTool, onStatus = () => {}, startupTimeout = 15_000 }) {
+  function failed(id, reason) {
+    onStatus(id, "failed", reason);
+    console.warn("本机插件启动失败", id, reason);
+  }
+  const plugins = await readConfiguredPlugins(file, failed);
   if (!plugins.length) return;
 
   const { Context } = await import("cordis");
-  const runtime = new Context();
   const controller = new AbortController();
-  const lifecycle = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
+  const shutdown = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
+  const running = [];
   let disposing;
   function stop() {
     controller.abort();
-    disposing ??= runtime.fiber.dispose();
+    disposing ??= Promise.all(running.map(runtime => runtime.fiber.dispose()));
     return disposing;
   }
 
   try {
-    for (const entry of plugins) {
-      lifecycle.throwIfAborted();
+    await Promise.all(plugins.map(async entry => {
+      const runtime = new Context();
+      const instance = new AbortController();
+      const lifecycle = AbortSignal.any([shutdown, instance.signal]);
+      onStatus(entry.id, "starting");
+      let reason = "模块加载失败，请检查模块路径和依赖。";
       const fiber = runtime.plugin(async function startLocalPlugin() {
         try {
           const { start } = await import(entry.url);
-          if (typeof start !== "function") throw new Error("入口需要导出 start。");
+          if (typeof start !== "function") { reason = "入口需要导出 start。"; return; }
           lifecycle.throwIfAborted();
+          reason = "启动函数执行失败，请检查插件配置和服务。";
           const cleanup = await start({
             config: entry.config ?? {},
             workspacePath: entry.workspacePath,
@@ -96,16 +119,36 @@ export async function startConfiguredPlugins({ file, signal, notify, readArchive
                 { disableExtraTools: true, environment: restrictedCodexEnvironment() });
             },
           });
-          if (cleanup != null && typeof cleanup !== "function") throw new Error("start 需要返回清理函数。");
+          if (cleanup != null && typeof cleanup !== "function") { reason = "start 需要返回清理函数。"; return; }
+          reason = null;
           return cleanup;
         } catch {
-          if (lifecycle.aborted) return;
-          throw new Error(`本机插件 ${JSON.stringify(entry.id)} 启动失败，请检查模块和配置。`);
+          // Never expose arbitrary plugin exceptions, which can contain credentials.
         }
       });
-      await fiber.await();
-      lifecycle.throwIfAborted();
-    }
+      let timer;
+      const timeout = new Promise(resolve => { timer = setTimeout(() => resolve("timeout"), startupTimeout); });
+      const abort = Promise.withResolvers();
+      const cancelled = () => abort.resolve("cancelled");
+      shutdown.addEventListener("abort", cancelled, { once: true });
+      try {
+        const result = shutdown.aborted ? "cancelled" : await Promise.race([fiber.await(), timeout, abort.promise]);
+        if (result === "timeout") reason = "插件启动超时，请检查依赖服务。";
+        if (reason || shutdown.aborted) {
+          instance.abort();
+          // A plugin may ignore cancellation. Let its eventual cleanup run independently.
+          void runtime.fiber.dispose().catch(() => {});
+          if (!shutdown.aborted) failed(entry.id, reason);
+          return;
+        }
+        running.push(runtime);
+        onStatus(entry.id, "running");
+      } finally {
+        clearTimeout(timer);
+        shutdown.removeEventListener("abort", cancelled);
+      }
+    }));
+    shutdown.throwIfAborted();
   } catch (error) {
     await stop();
     throw error;
