@@ -9,7 +9,7 @@ function openWechat(showSettings = false) {
   $(showSettings ? "wechat-settings-toggle" : "wechat-close").focus();
 }
 
-export function setupWorkspaceShortcuts({ createGoal, refreshTasks }) {
+export function setupWorkspaceShortcuts({ createGoal, refreshTasks, submitLink }) {
   const panel = $("submission-panel");
   const opener = $("open-shortcuts");
   const search = $("submission-search");
@@ -178,7 +178,7 @@ export function setupWorkspaceShortcuts({ createGoal, refreshTasks }) {
     open(detail.mode, true);
     if (detail.mode === "link" && detail.text?.trim()) {
       $("share-text").value = detail.text;
-      $("link-form").requestSubmit();
+      if ($("link-form").reportValidity()) submitLink(detail.onAccepted);
     }
   });
   document.addEventListener("workbench:board", () => {
