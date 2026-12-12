@@ -11,6 +11,7 @@ import { createReadingFeedbackStore } from "../knowledge/reading-feedback.mjs";
 import { createReadingPlaybackStore } from "../knowledge/reading-playback.mjs";
 import { openVideoDiscoveryStore } from "./video-discoveries.mjs";
 import { createUploadMediaStore } from "./upload-media-store.mjs";
+import { createNoteRevisionStore } from "./note-revision-store.mjs";
 import { createArchivedNoteQuery } from "./archived-notes.mjs";
 import { createTaskBoardStore } from "./task-board.mjs";
 
@@ -409,6 +410,7 @@ export function openStore(path) {
     library: createLibraryStore(db, transaction, findById),
     archivedContent,
     readingPlayback: createReadingPlaybackStore(db),
+    noteRevisions: createNoteRevisionStore(db, transaction),
     findByShareUrl, findById, findBySource, listRecent, findPendingUploadSummary,
     nextWechatUploadResult: () => pendingWechatUploadResult.get(),
     markWechatUploadResultQueued: id => queuedWechatUploadResult.run(id),

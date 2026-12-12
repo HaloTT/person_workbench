@@ -1,0 +1,99 @@
+.revision-actions,
+#note-revision .revision-bar,
+#note-revision .revision-pages {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .5rem .9rem;
+}
+
+.revision-actions { margin-top: .35rem; }
+.revision-actions .reading-title-editor { margin: 0; }
+.revision-actions .reading-title-editor [data-reading-title-status]:empty { display: none; }
+#revision-open {
+  min-height: 2.75rem;
+  padding: .35rem .25rem;
+  color: var(--green);
+  font-weight: 650;
+  background: transparent;
+  border: 1px solid transparent;
+}
+#revision-open:hover { text-decoration: underline; text-underline-offset: .25em; }
+#revision-result { font-size: .9rem; color: var(--muted); }
+
+#note-revision {
+  width: min(39rem, calc(100% - 1.5rem));
+  max-width: calc(100% - env(safe-area-inset-left) - env(safe-area-inset-right) - 1.5rem);
+  max-height: calc(100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom) - 2rem);
+  border: 1px solid var(--note-rim);
+  border-radius: var(--wb-radius);
+  background: color-mix(in srgb, var(--wb-panel) 88%, var(--note-overlay));
+  color: var(--ink);
+  overflow: hidden;
+  padding: 0;
+  --revision-padding: clamp(.8rem, 3vw, 1.35rem);
+}
+#note-revision::backdrop { background: #100d1373; }
+#note-revision form {
+  display: flex;
+  flex-direction: column;
+  max-height: inherit;
+}
+#note-revision .revision-bar {
+  flex: none;
+  justify-content: space-between;
+  padding: .6rem var(--revision-padding);
+  border-bottom: 1px solid var(--line);
+}
+#note-revision .revision-bar:last-child { border-top: 1px solid var(--line); border-bottom: 0; }
+#note-revision .revision-body {
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 1rem var(--revision-padding);
+  overflow-wrap: anywhere;
+}
+#note-revision h3 { margin: 1.1rem 0 0; font-size: 1.1rem; }
+#note-revision [data-review] h3 { margin-top: 0; }
+#note-revision [data-transcript] { margin-top: 1.15rem; border-top: 1px solid var(--line); }
+#note-revision p,
+#note-revision [data-message] {
+  color: var(--muted);
+  font-size: .9rem;
+  line-height: 1.5;
+  margin: .35rem 0 0;
+}
+#note-revision [data-message] { flex: 1 1 9rem; margin: 0; }
+#note-revision [data-message].revision-error { color: var(--green); font-weight: 600; }
+#note-revision ul { padding-inline-start: 1.3rem; }
+#note-revision label {
+  display: block;
+  margin: .9rem 0 .25rem;
+  font-weight: 650;
+}
+#note-revision label:first-child { margin-top: 0; }
+#note-revision :is(input, textarea, select, button) {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  min-height: 2.75rem;
+  padding: .45rem .65rem;
+  background: var(--note-overlay);
+  color: var(--ink);
+  font: inherit;
+  border: 1px solid var(--line);
+  border-radius: .5rem;
+}
+#note-revision :is(input, textarea, select, button):focus-visible {
+  outline: 2px solid var(--green);
+  outline-offset: 2px;
+}
+#note-revision textarea { resize: vertical; }
+#note-revision button { width: auto; color: var(--green); font-weight: 650; }
+#note-revision [type="submit"] { background: var(--green); color: var(--note-accent-text); }
+#note-revision button:disabled { opacity: .6; }
+#note-revision .revision-pages { margin: .8rem 0; gap: .4rem; }
+#note-revision [data-page] { flex: 1; }
+#note-revision [data-rows] label { font-size: .94rem; color: var(--green); }
+@media print {
+  .revision-actions, #note-revision { display: none; }
+}

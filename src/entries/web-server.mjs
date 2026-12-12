@@ -16,6 +16,7 @@ import { addReadingAction } from "./reading-header.mjs";
 import { renderReadingShare } from "./reading-share.mjs";
 import { renderReadingPlayback } from "./reading-playback.mjs";
 import { renderReadingFeedbackPanel } from "./reading-feedback-panel.mjs";
+import { renderReadingRevisionEditor } from "./reading-revision-editor.mjs";
 import { renderReadingTitleEditor } from "./reading-title-editor.mjs";
 import { renderReadingTopics } from "./reading-topics.mjs";
 import { pluginForms, pluginNavigation } from "./plugin-workspaces.mjs";
@@ -64,6 +65,8 @@ const assets = new Map([
   ["/reading-playback.js", [new URL("./web/reading-playback.js", import.meta.url), "text/javascript"]],
   ["/reading-feedback.js", [new URL("./web/reading-feedback.js", import.meta.url), "text/javascript"]],
   ["/reading-personal-text.js", [new URL("./web/reading-personal-text.js", import.meta.url), "text/javascript"]],
+  ["/reading-revision.js", [new URL("./web/reading-revision.js", import.meta.url), "text/javascript"]],
+  ["/reading-revision.css", [new URL("./web/reading-revision.css", import.meta.url), "text/css"]],
   ["/upload-preparation.js", [new URL("./web/upload-preparation.js", import.meta.url), "text/javascript"]],
   ["/upload-compression-worker.js", [new URL("./web/upload-compression-worker.js", import.meta.url), "text/javascript"]],
   ["/progress-time.js", [new URL("./web/progress-time.js", import.meta.url), "text/javascript"]],
@@ -91,6 +94,7 @@ const uuid = "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}";
 const taskPath = new RegExp(`^/api/tasks/(${uuid})(?:/(retry|summarize))?$`, "i");
 const goalPath = new RegExp(`^/api/goals/(${uuid})(?:/(interview|evidence|progress|clips))?$`, "i");
 const feedbackPath = new RegExp(`^/api/reading-feedback/(${uuid})(/personal-text)?$`, "i");
+const revisionPath = new RegExp(`^/api/notes/(${uuid})/revisions$`, "i");
 const noteTitlePath = new RegExp(`^/api/notes/(${uuid})/title$`, "i");
 const sharingPath = new RegExp(`^/api/notes/(${uuid})/share$`, "i");
 const playbackPath = new RegExp(`^/api/notes/(${uuid})/playback(?:/annotations/([0-9a-f]{32}))?$`, "i");
@@ -194,6 +198,7 @@ async function sendReadingPage(res, workbench, id, url, { ownerAccess, readingLi
   if (ownerAccess) page = renderReadingShare(page, id, Boolean(readingLinks?.revoke));
   if (ownerAccess && workbench.readingPlayback) page = renderReadingPlayback(page, id);
   if (ownerAccess && workbench.readingFeedback) page = renderReadingFeedbackPanel(page, id, Boolean(workbench.readingFeedback.savePersonalText));
+  if (ownerAccess && workbench.noteRevisions) page = renderReadingRevisionEditor(page, id);
   if (ownerAccess && workbench.renameVideoNote) page = renderReadingTitleEditor(page, id);
   if (ownerAccess && workbench.topics) page = renderReadingTopics(page, id);
   if (ownerAccess && workbench.library && page.includes('id="personalPoints"')) {
@@ -745,6 +750,21 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
         const renamed = workbench.renameVideoNote(noteTitleMatch[1].toLowerCase(), title);
         if (!renamed) throw error(404, "找不到已生成的阅读笔记。");
         return json(res, renamed);
+      }
+      const revision = revisionPath.exec(pathname);
+      if (revision && workbench.noteRevisions) {
+        const id = revision[1].toLowerCase();
+        if (req.method === "GET") {
+          const version = url.searchParams.get("version");
+          if (version !== null && !/^\d+$/u.test(version)) throw error(400, "请指定有效的笔记版本。");
+          return json(res, workbench.noteRevisions.read(id, version === null ? undefined : Number(version)));
+        }
+        if (req.method !== "PATCH") throw error(405, "请读取或修订笔记。");
+        if (req.headers["content-type"]?.split(";", 1)[0] !== "application/json") {
+          throw error(415, "请在阅读页提交修订。");
+        }
+        const result = workbench.noteRevisions.save(id, await jsonBody(req, 1024 * 1024));
+        return json(res, result, result.confirmation ? 409 : 200);
       }
       if (req.method === "POST" && pathname === "/api/upload") {
         return await withUpload(res, uploads, () => acceptWebUpload(req, res, {
