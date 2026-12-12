@@ -3,10 +3,10 @@
 
   function bindReferences(transcript, rows, clips, cue) {
     let marked = [];
-    function locate() {
+    function locate(hash, autoplay = false) {
       for (const element of marked) element.removeAttribute("data-referenced");
       marked = [];
-      const match = /^#t=(\d+(?:\.\d+)?),(\d+(?:\.\d+)?)$/.exec(window.location.hash);
+      const match = /^#t=(\d+(?:\.\d+)?),(\d+(?:\.\d+)?)$/.exec(hash);
       if (!match) return;
       const start = Number(match[1]), end = Number(match[2]);
       if (!Number.isFinite(end) || end <= start) return;
@@ -25,15 +25,16 @@
         }
       }
       if (!marked.length) return;
-      cue?.(start, false);
+      cue?.(start, autoplay);
       for (const element of marked) element.setAttribute("data-referenced", "");
       const first = marked[0];
       if (first.tagName !== "BUTTON") first.tabIndex = -1;
       first.focus({ preventScroll: true });
       first.scrollIntoView({ block: "center" });
     }
-    window.addEventListener("hashchange", locate);
-    locate();
+    window.addEventListener("hashchange", () => locate(window.location.hash));
+    locate(window.location.hash);
+    return locate;
   }
 
   function init() {
@@ -603,7 +604,8 @@
       action.addEventListener("click", (event) => {
         if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
         event.preventDefault();
-        cueOriginal(Number(action.dataset.personalStart));
+        if (action.getAttribute("href")?.startsWith("#t=")) locateReference(action.hash, true);
+        else cueOriginal(Number(action.dataset.personalStart));
       });
     }
     fullMode.addEventListener("click", () => {
@@ -728,7 +730,7 @@
     document.getElementById("nativeHint").hidden = true;
     document.getElementById("nativeSegments").hidden = true;
     if (video.error) mediaError();
-    bindReferences(transcript, lines, segments, cueOriginal);
+    const locateReference = bindReferences(transcript, lines, segments, cueOriginal);
   }
 
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", init, { once: true });
