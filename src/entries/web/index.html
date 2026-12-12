@@ -181,7 +181,7 @@
         <span class="rail-label">工作区</span>
         <a class="rail-link" href="/" aria-current="page"><span class="rail-icon" aria-hidden="true">⌂</span>工作台首页</a>
         <a class="rail-link" href="/#history"><span class="rail-icon rail-icon--list" aria-hidden="true"></span>最近任务</a>
-        <a class="rail-link" href="/#batches"><span class="rail-icon" aria-hidden="true">☷</span>收藏投递</a>
+        <a class="rail-link" href="/#batches" id="batch-link" hidden><span class="rail-icon" aria-hidden="true">☷</span>收藏投递</a>
         <a class="rail-link" href="/#dashboard"><span class="rail-icon rail-icon--chart" aria-hidden="true"></span>图表看板</a>
         <a class="rail-link" href="/#goals"><span class="rail-icon" aria-hidden="true">◎</span>我的目标</a>
         <div id="plugin-menus"></div>
@@ -270,7 +270,7 @@
       <div id="history-notice" class="history-notice" role="status">正在读取任务…</div>
       <ul class="tasks" id="tasks" aria-label="投递任务"></ul>
     </section>
-    <section class="history home-card wb-glass" id="batches" aria-labelledby="batch-title" tabindex="-1">
+    <section class="history home-card wb-glass" id="batches" aria-labelledby="batch-title" tabindex="-1" hidden>
       <div class="history-head"><h2 id="batch-title">收藏投递</h2><button id="batch-refresh" class="text-btn" type="button">刷新记录</button></div>
       <form id="batch-preview">
         <label for="batch-folder">抖音收藏夹名称</label>

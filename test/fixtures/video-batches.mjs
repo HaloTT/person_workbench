@@ -34,7 +34,7 @@ export async function finished(service, id) {
 }
 
 export async function fixture(t, { failures = ["102", "202"], duration = 2,
-  sources = new URL("../../src/", import.meta.url), inMemory = false } = {}) {
+  sources = new URL("../../src/", import.meta.url), inMemory = false, enableDiscovery = true, withoutSummary = false } = {}) {
   const { createWebServer } = await import(new URL("entries/web-server.mjs", sources));
   const { openStore } = await import(new URL("submissions/store.mjs", sources));
   const { createWorkbench } = await import(new URL("submissions/workbench.mjs", sources));
@@ -42,7 +42,7 @@ export async function fixture(t, { failures = ["102", "202"], duration = 2,
   const store = openStore(inMemory ? ":memory:" : join(root, "synthetic.sqlite"));
   const calls = { pages: [], folders: [], sources: [], summaries: [], transcripts: [] };
   const workbench = createWorkbench({
-    store, dataDirectory: root, enableDiscovery: true, extractShareUrl: extractPublicVideoUrl,
+    store, dataDirectory: root, enableDiscovery, extractShareUrl: extractPublicVideoUrl,
     discoverySearch: async () => ({ events: ["101", "102", "103"].map(event), candidates: [] }),
     async resolveSource(url) {
       const source = publicVideo(url);
@@ -54,7 +54,7 @@ export async function fixture(t, { failures = ["102", "202"], duration = 2,
       if (failures.includes(source.id)) throw new Error("缺少音轨 https://example.test/token");
       return [{ start: 0.1, end: 1.2, text: "合成时间稿。" }];
     },
-    async summarize({ source, transcript }) {
+    summarize: withoutSummary ? undefined : async ({ source, transcript }) => {
       calls.summaries.push(source.id);
       return { title: source.title, summary: "测试摘要", highlights: [
         { start: transcript[0].start, end: transcript[0].end, title: "测试片段", summary: transcript[0].text }

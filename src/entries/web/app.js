@@ -331,6 +331,7 @@ const discoveryStages = { search: "正在搜索公开发言", source: "正在核
 const batches = setupBatches(refreshTasks);
 
 function syncDiscoveryAvailability(available) {
+  batches.setEnabled(available === true);
   $("link-form").querySelector("label").textContent = available ? "一句话请求或视频链接" : "抖音分享链接或文案";
   $("share-text").placeholder = available ? "例如：找某位嘉宾最近的公开访谈，整理成阅读笔记给我。" : "粘贴抖音分享文案或原作链接。";
 }

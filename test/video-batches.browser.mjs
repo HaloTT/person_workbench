@@ -71,6 +71,104 @@ async function testRecording(page, seconds) {
 }
 
 for (const width of [1280, 360]) {
+  test("favorite batches follow search availability at " + width + "px", { timeout: 60_000 }, async t => {
+    const browser = await launchLocalChromium();
+    t.after(() => browser.close());
+    const mobile = width === 360;
+    // Exercise both reasons an older instance may have no discovery routes.
+    const { origin, workbench, calls } = await fixture(t, { sources, inMemory: true,
+      enableDiscovery: mobile, withoutSummary: mobile });
+    assert.ok(!workbench.videoDiscovery);
+    const board = typeof workbench.taskBoard === "function";
+    const path = board ? "/api/task-board" : "/api/tasks";
+    const inactive = await (await fetch(origin + path)).json();
+    if (board) assert.equal(inactive.searchEnabled, false);
+    else assert.equal(inactive.discoveries, undefined);
+    const active = board ? { ...inactive, searchEnabled: true } : { ...inactive, discoveries: [] };
+    const page = await browser.newPage({ viewport: { width, height: 820 }, isMobile: mobile,
+      hasTouch: mobile, reducedMotion: "reduce", locale: "zh-CN" });
+    await page.clock.install();
+    const errors = [], requests = [];
+    page.on("pageerror", error => errors.push(error.message));
+    let enabled = false;
+    const initial = Promise.withResolvers();
+    const delayed = Promise.withResolvers();
+    t.after(() => { initial.resolve(); delayed.resolve(); });
+    await page.route("**/*", async route => {
+      const url = new URL(route.request().url());
+      if (url.origin !== origin) return route.abort();
+      if (url.pathname === path) {
+        await initial.promise;
+        return route.fulfill({ json: enabled ? active : inactive });
+      }
+      if (!url.pathname.startsWith("/api/favorite-batches")) return route.continue();
+      requests.push(url.pathname);
+      if (!enabled) return route.fulfill({ status: 404, json: { error: "不可用" } });
+      if (url.pathname.endsWith("/preview")) {
+        await delayed.promise;
+        return route.fulfill({ json: { preview: "stale", title: "过期预览", items: [] } });
+      }
+      return route.fulfill({ json: { batches: [
+        { id: 1, created_at: 1, title: "合成记录", status: "running", notes: [{ title: "合成视频" }] }
+      ] } });
+    });
+    const click = locator => mobile ? locator.tap() : locator.click();
+    const section = page.locator("#batches");
+    async function checkVisibility(visible) {
+      for (const id of ["batch-link", "batches"]) {
+        assert.equal(await page.locator("#" + id).evaluate(node => node.hidden), !visible);
+      }
+      assert.equal(await section.isVisible(), visible);
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    }
+    async function switchSearch(value) {
+      enabled = value;
+      const loaded = page.waitForResponse(response => new URL(response.url()).pathname === path);
+      await click(page.locator("#refresh"));
+      await loaded;
+      await page.waitForFunction(() => !document.querySelector("#refresh").disabled);
+      await checkVisibility(enabled);
+    }
+
+    await page.goto(origin + "/#batches");
+    await page.waitForFunction(() => document.querySelector("#refresh").disabled);
+    await checkVisibility(false);
+    initial.resolve();
+    await page.waitForFunction(() => !document.querySelector("#refresh").disabled);
+    await checkVisibility(false);
+    await page.evaluate(() => {
+      document.querySelector("#batch-refresh").click();
+      document.querySelector("#batch-preview").requestSubmit();
+    });
+    await switchSearch(false);
+    assert.deepEqual(requests, []);
+    await switchSearch(true);
+    const record = page.locator("#batch-records summary");
+    await record.waitFor();
+    assert.ok(await section.evaluate(node => node.getBoundingClientRect().top < innerHeight));
+    await switchSearch(true);
+    assert.deepEqual(requests, ["/api/favorite-batches"]);
+    const preview = page.locator("#batch-preview button");
+    const started = page.waitForRequest("**/api/favorite-batches/preview");
+    await click(preview);
+    await started;
+    const cancelled = page.waitForEvent("requestfailed", request => request.url().endsWith("/preview"));
+    await switchSearch(false);
+    await cancelled;
+    delayed.resolve();
+    await page.clock.fastForward(3000);
+    assert.equal(await record.count(), 0);
+    assert.deepEqual(requests, ["/api/favorite-batches", "/api/favorite-batches/preview"]);
+    await switchSearch(true);
+    await record.waitFor();
+    assert.equal(await preview.isEnabled(), true);
+    assert.equal(await page.locator("#batch-choice").isHidden(), true);
+    assert.deepEqual(requests.slice(2), ["/api/favorite-batches"]);
+    assert.deepEqual(calls.pages, []);
+    assert.deepEqual(calls.folders, []);
+    assert.deepEqual(errors, []);
+  });
+
   test("batch recovery in a " + width + "px viewport", { timeout: 180_000 }, async t => {
     const browser = await launchLocalChromium();
     t.after(() => browser.close());
@@ -241,9 +339,13 @@ for (const width of [1280, 360]) {
       t.diagnostic("Task board: 51 later videos, pending search, page 3, recovered upload, 57/57 complete.");
     }
     await checkLayout("done");
-    await page.reload();
-    await page.locator("#batches").scrollIntoViewIfNeeded();
+    await page.goto("about:blank");
+    await page.goto(origin + "/#batches");
     await record.locator("summary").filter({ hasText: "已完成 3/3" }).waitFor();
+    assert.ok(await page.locator("#batches").evaluate(node => {
+      const rect = node.getBoundingClientRect();
+      return rect.top < innerHeight && rect.bottom > 0;
+    }), "Direct links should reveal the section after rendering task history");
     assert.equal(calls.folders.length, 1);
     assert.equal(calls.pages.length, 2);
     assert.deepEqual(errors, []);
