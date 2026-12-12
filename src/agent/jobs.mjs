@@ -1,3 +1,4 @@
+import { answerVideoBrief } from "./video-brief.mjs";
 import { join, resolve } from "node:path";
 import { runAssistantTask } from "../entries/wechat/assistant.mjs";
 import { progressKey } from "../entries/wechat/development-checkpoint.mjs";
@@ -31,7 +32,7 @@ function ownerAlive(pid) {
   catch (error) { return error.code !== "ESRCH"; }
 }
 
-export function createAgentJobs({ db, dataDirectory, runAssistant = runAssistantTask, generate = runCodex, developmentClock }) {
+export function createAgentJobs({ db, dataDirectory, workbench, briefGenerate, runAssistant = runAssistantTask, generate = runCodex, developmentClock }) {
   const directory = join(resolve(dataDirectory), "development-checkpoints", "agent");
   const development = createDevelopmentJobs(db, { checkpointDirectory: directory, ...developmentClock });
   db.exec(`
@@ -47,8 +48,8 @@ export function createAgentJobs({ db, dataDirectory, runAssistant = runAssistant
   const read = db.prepare("SELECT * FROM agent_jobs WHERE id=?");
   const save = db.prepare(`UPDATE agent_jobs SET state=?, progress=?, result=?, error=?, updated=?, owner=NULL WHERE id=?`);
   const take = db.prepare(`UPDATE agent_jobs SET state='running',progress='正在启动',updated=?,owner=?
-    WHERE ticket=(SELECT ticket FROM agent_jobs WHERE state='queued' ORDER BY updated,ticket LIMIT 1) RETURNING *`);
-  let active;
+    WHERE ticket=(SELECT ticket FROM agent_jobs WHERE state='queued' AND updated<=? ORDER BY updated,ticket LIMIT 1) RETURNING *`);
+  let active, retryTimer;
   let scheduled = false;
   let closed = false;
 
@@ -58,7 +59,10 @@ export function createAgentJobs({ db, dataDirectory, runAssistant = runAssistant
     return row;
   }
 
-  function visible({ ticket, owner, ...row }) { return row; }
+  function visible({ ticket, owner, ...row }) {
+    if (row.kind === "video") row.text = JSON.parse(row.text).request;
+    return row;
+  }
   function list() {
     return db.prepare("SELECT * FROM agent_jobs ORDER BY updated DESC,ticket DESC").all().map(visible);
   }
@@ -89,7 +93,26 @@ export function createAgentJobs({ db, dataDirectory, runAssistant = runAssistant
     const options = { signal, dataDirectory, onActivity, generate };
     try {
       let result;
-      if (row.kind === "development") {
+      if (row.kind === "video") {
+        const { task, request } = JSON.parse(row.text);
+        let video = await workbench.getVideoTask(task);
+        signal.throwIfAborted();
+        if (video.status === "ready" && !video.error) {
+          video = await workbench.summarizeTask(task);
+          signal.throwIfAborted();
+        }
+        if (video.status === "failed" || video.status === "deleted" || video.error) {
+          return update(row, "failed", "笔记尚未完成", null, "请先在最近任务核对视频状态，再继续核对片段。");
+        }
+        if (video.status !== "complete") {
+          // Release the worker while the independent submission queue owns transcription or summary.
+          const stage = video.status === "summarizing" ? "正在整理笔记" : "等待视频转录";
+          save.run("queued", stage, null, null, Date.now() + 3000, row.id);
+          return;
+        }
+        progress("按附带要求核对原片");
+        result = await answerVideoBrief({ task, request, workbench, signal, generate: briefGenerate });
+      } else if (row.kind === "development") {
         let noDraft = false;
         development.add(row.ticket);
         // Keep checkpoint and finished copy names independent of WeChat tickets and untrusted request IDs.
@@ -119,8 +142,14 @@ export function createAgentJobs({ db, dataDirectory, runAssistant = runAssistant
     queueMicrotask(() => {
       scheduled = false;
       if (closed) return;
-      const row = take.get(Date.now(), process.pid);
-      if (!row) return;
+      clearTimeout(retryTimer);
+      const now = Date.now();
+      const row = take.get(now, process.pid, now);
+      if (!row) {
+        const { due } = db.prepare("SELECT min(updated) AS due FROM agent_jobs WHERE state='queued'").get();
+        if (due) retryTimer = setTimeout(wake, Math.max(1, due - now)).unref();
+        return;
+      }
       const controller = new AbortController();
       active = { row, controller };
       active.done = run(row, controller.signal).finally(() => {
@@ -132,7 +161,7 @@ export function createAgentJobs({ db, dataDirectory, runAssistant = runAssistant
 
   function enqueue({ id, chat, kind, text }) {
     if (![id, chat].every(key => typeof key === "string" && key.trim() && key.length <= 200) ||
-        !["assistant", "development"].includes(kind)) reject("无效的后台任务。");
+        !["assistant", "development", "video"].includes(kind)) reject("无效的后台任务。");
     text = request(text);
     db.prepare(`INSERT INTO agent_jobs(id,chat,kind,text,state,progress,updated)
       VALUES(?,?,?,?,'queued','等待处理',?) ON CONFLICT(id) DO NOTHING`).run(id, chat, kind, text, Date.now());
@@ -168,6 +197,7 @@ export function createAgentJobs({ db, dataDirectory, runAssistant = runAssistant
 
   async function close() {
     closed = true;
+    clearTimeout(retryTimer);
     const running = active;
     if (!running) return;
     running.controller.abort();

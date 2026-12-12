@@ -70,11 +70,12 @@ const { notes, nextCursor } = await listArchivedNotes({ ...window, limit: 10 });
 
 ### 微信会话工具
 
-使用 `registerWechatAgentTool({ name, description, inputSchema, effect, handle })` 提供可由 Agent 组合调用的业务函数。工具名在插件内唯一，以小写字母开头，其余可用小写字母、数字、下划线或连接号，最多 40 个字符。描述最多 600 个字符，说明用途、参数语义、能自动查询的值和业务限制。绑定人直接发送的纯文本在开启微信对话时可使用这些工具。
+使用 `registerWechatAgentTool({ name, description, inputSchema, effect, confirmation, handle })` 提供可由 Agent 组合调用的业务函数。工具名在插件内唯一，以小写字母开头，其余可用小写字母、数字、下划线或连接号，最多 40 个字符。描述最多 600 个字符，说明用途、参数语义、能自动查询的值和业务限制。绑定人直接发送的纯文本在开启微信对话和「插件工具」时可使用这些工具。「插件工具」默认沿用启用状态，关闭后微信不调用插件，网页仍按本端独立授权。
 
 - `inputSchema` 是 JSON Schema 对象。使用 `type: "object"`、`properties`、`required` 和 `additionalProperties: false`。把声明的字段都列入 `required`，可省略值用可空类型并传 `null`。无参数工具使用空对象。主体按所选工具的 schema 校验参数，然后调用 `handle({ id, args, signal })`。例如行情查询可接受 `{ target: "合成科技", code: null }`。
 - 默认 `effect: "read"`。查询可返回字符串，或返回 `{ ok, text, data? }`。可查询的参数由 Agent 先调用读取工具，再用 `data` 或可核对的文字结果组合下一次调用。用户需要图片或附件时，把生成附件的工具作为最终调用，返回 `{ images?, files?, text? }`。
 - `effect: "write"` 用于用户已明确委托的操作。插件核验字段和业务约束，并返回 `{ ok, text, operationKey? }`。同一意图下的 `operationKey` 最多 200 个字符，成功回执可以取代同工具的早期失败。需要整体提交时，请提供一个具备整体提交语义的工具。
+- 0.1.0 开发版新增可选布尔字段 `confirmation`，默认 `false`。需要二次确认的写入（如删除、授权、覆盖）应声明 `confirmation: true`。微信展示操作、影响和参数，必须先送达，再由本人在 30 分钟内回复「确认操作 #编号」或「取消操作 #编号」。主体还会拦下可识别的敏感动作或不明确的委托。确认时复核插件声明与配置。业务条件有变时，插件必须拒绝旧参数并说明变化。旧版主体会忽略该字段，需要此保护的插件须随主体升级。
 - 每个调用步骤有独立且可重放的 ID。把变更、步骤 ID 和回执一同保存，同一 ID 重放时返回原回执。主体在当轮结束后发送已完成的写入回执。写入仅由主模型发起。
 
 在有此接口的 0.1.0 开发版中，原来通过 `text` 传自然语言或 JSON 字符串的工具应迁为 `inputSchema` 和 `args`，主体和插件需一起部署。供关闭对话时使用的固定指令可设 `conversationFallback: true`，由收件器在对话关闭时直接匹配。已有独立固定指令可继续使用 `registerWechatCommand`。旧版指令的 `description` 由新工具的描述和参数 schema 取代。

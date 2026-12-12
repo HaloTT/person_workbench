@@ -1,3 +1,8 @@
+import { createWechatConfirmations, requiresConfirmation } from "./confirmations.mjs";
+import { runWorkspace } from "./workspace-tools.mjs";
+import { webHandoff } from "../../agent/handoff.mjs";
+import { discussionOnly } from "../../agent/workspace.mjs";
+import { answerVideoBrief, videoBrief } from "../../agent/video-brief.mjs";
 import { createHash } from "node:crypto";
 import { chmod } from "node:fs/promises";
 import { join, resolve } from "node:path";
@@ -41,11 +46,19 @@ const settingsUnavailable = "暂时无法读取微信助手的能力设置。可
 function actions(message, commands, conversationEnabled) {
   const result = [];
   const plainText = [];
-  const items = Array.isArray(message.item_list) ? message.item_list : [];
-  for (const item of items.slice(0, 32)) {
+  const items = Array.isArray(message.item_list) ? message.item_list.slice(0, 32) : [];
+  const quoted = [message, ...items, ...items.map(item => item?.text_item)]
+    .some(item => item?.ref_msg || item?.quoted_item || item?.forward_msg);
+  const direct = !quoted && items.length === 1 && items[0]?.type === 1;
+  const captions = items.filter(item => item?.type === 1).map(item => item.text_item?.text).filter(Boolean).join("\n");
+  if (quoted || /(?:不要|先别|不用|别|只讨论|暂不|先不).{0,6}(?:投递|解析|提交|处理|生成|上传)|^(?:转发|引用)[：:]/u.test(captions)) {
+    return [{ kind: "conversation", text: captions.slice(0, 6000) || "收到引用的附件。", direct: false }];
+  }
+  const request = videoBrief(captions);
+  for (const item of items) {
     if (item?.type === 4 || item?.type === 5) {
       const name = item.type === 4 ? String(item.file_item?.file_name || "").split(/[\\/]/u).at(-1).slice(0, 160) : "";
-      result.push({ kind: "media", item, display: name ? `文件：${name}` : item.type === 5 ? "视频附件" : "文件附件" });
+      result.push({ kind: "media", item, request, display: name ? `文件：${name}` : item.type === 5 ? "视频附件" : "文件附件" });
     } else if (item?.type === 1 && typeof item.text_item?.text === "string") {
       const text = item.text_item.text.trim();
       const query = /^(?:查(?:结果|进度)|进度|结果)(?:\s*#?(\d{1,14}))?$/.exec(text);
@@ -57,7 +70,7 @@ function actions(message, commands, conversationEnabled) {
           const url = extractPublicVideoUrl(text.slice(0, 32_768));
           const shared = new URL(url);
           const caption = text.replace(/(?:https?:\/\/|(?:v\.|www\.)?(?:douyin|iesdouyin)\.com\/)[^\s<>"'，。！？；：、（）【】《》“”‘’\p{Script=Han}]+/giu, "").trim();
-          result.push({ kind: "url", url, display: [caption, shared.origin + shared.pathname + shared.search].filter(Boolean).join("\n") });
+          result.push({ kind: "url", url, request, display: [caption, shared.origin + shared.pathname + shared.search].filter(Boolean).join("\n") });
         }
         catch { if (text) plainText.push(text); }
       }
@@ -66,10 +79,10 @@ function actions(message, commands, conversationEnabled) {
   if (result.length) return result; // Captions accompanying a supported submission aren't separate requests.
   const text = plainText.join("\n");
   if (!text) return [{ kind: "help", display: "收到其他类型的微信消息" }];
-  const direct = items.length === 1 && items[0]?.type === 1 && ![message, items[0], items[0].text_item]
-    .some(item => item?.ref_msg || item?.quoted_item || item?.forward_msg);
   if (direct && text === "工作台登录") return [{ kind: "workspace-login", display: text }];
   if (direct && practiceCommand.test(text)) return [{ kind: "conversation", text: text.slice(0, 6001), direct }];
+  const decision = direct && /^(确认|取消)操作\s*#\s*(\d{1,14})[。！!]?$/u.exec(text.normalize("NFKC"));
+  if (decision) return [{ kind: "plugin-decision", ticket: Number(decision[2]), cancel: decision[1] === "取消", display: text }];
   const receipt = direct && /^(保存问答|撤销保存)\s*#\s*(\d{1,14})[。！!]?$/u.exec(text.normalize("NFKC"));
   if (receipt) return [{ kind: "answer-receipt", undo: receipt[1] === "撤销保存", ticket: Number(receipt[2]), display: text }];
   const job = direct ? assistantRequest(text) : null;
@@ -81,7 +94,7 @@ function actions(message, commands, conversationEnabled) {
   if (direct && /^(?:好[，,]\s*)?(?:确认方案|按(?:这个|刚才的)方案(?:做|执行))[。！!]?$/u.test(text)) {
     return [{ kind: "development-confirmation", planTicket: null, cancel: false, display: text }];
   }
-  if (direct && text.length <= 6000) {
+  if (direct && !discussionOnly(text) && text.length <= 6000) {
     const matching = [...commands].filter(([, command]) =>
       !(conversationEnabled && (command.conversationFallback || command.description)) && command.match.test(text));
     if (matching.length) {
@@ -116,16 +129,17 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
   const delivery = createDeliveryJournal(db);
   const answers = createAnswerReceipts(db, account, workbench);
   const agentSteps = createWechatAgentSteps(db);
+  const confirmations = createWechatConfirmations(db);
   const development = createDevelopmentJobs(db, { ...developmentClock,
     checkpointDirectory: join(resolve(dataDirectory ?? "."), "development-checkpoints", createHash("sha256")
       .update(JSON.stringify([account.bot, account.owner])).digest("hex").slice(0, 20)) });
   const commands = new Map();
   const agentTools = new Map();
-  function registerWechatAgentTool(pluginId, { name, title, description, inputSchema, handle, effect = "read" } = {}, lifecycle, identity) {
+  function registerWechatAgentTool(pluginId, { name, title, description, inputSchema, handle, effect = "read", confirmation = false } = {}, lifecycle, identity) {
     const id = pluginId + "/" + name;
     if (typeof name !== "string" || !/^[a-z][a-z0-9_-]{0,39}$/u.test(name) ||
         typeof description !== "string" || !description.trim() || description.length > 600 ||
-        typeof handle !== "function" || !["read", "write"].includes(effect) || agentTools.has(id) ||
+        typeof handle !== "function" || !["read", "write"].includes(effect) || typeof confirmation !== "boolean" || agentTools.has(id) ||
         inputSchema?.type !== "object" || inputSchema.additionalProperties !== false) {
       throw new Error("无效或重复的微信 Agent 工具。");
     }
@@ -138,7 +152,7 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
     }
     const label = (typeof title === "string" && title.trim()) || description.trim().split(/[。；\n]/u)[0] || name;
     agentTools.set(id, { id, plugin: pluginId, title: label.slice(0, 40), identity,
-      description: description.trim(), inputSchema: schema, parseArgs, handle, effect, lifecycle });
+      description: description.trim(), inputSchema: schema, parseArgs, handle, effect, confirmation, lifecycle });
     lifecycle.addEventListener("abort",() => agentTools.delete(id),{once:true});
   }
   function registerWechatCommand(pluginId, { match, handle, description, followUp, conversationFallback = false } = {}, lifecycle) {
@@ -218,7 +232,8 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
             complete(ticket, body);
           } else if (["url", "media"].includes(action.kind)) {
             const query = capabilities.videoLookup ? `也可发“查结果 ${ticket}”。` : "";
-            queue("received:" + ticket, `已收到投递 #${ticket}。我会在这次会话里回复结果。` + query);
+            const scope = action.request ? "\n附带要求：" + action.request.slice(0, 240) : "";
+            queue("received:" + ticket, `已收到投递 #${ticket}。我会在这次会话里回复结果。` + query + scope);
           }
         }
       }
@@ -234,7 +249,7 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
   }
 
   function historyBefore(ticket) {
-    return db.prepare("SELECT user_text,reply FROM conversation_turns WHERE ticket<? ORDER BY ticket DESC LIMIT 4").all(ticket)
+    return db.prepare("SELECT user_text,reply FROM conversation_turns WHERE ticket<? ORDER BY ticket DESC LIMIT 8").all(ticket)
       .reverse().flatMap(turn => [{ role: "user", text: turn.user_text }, { role: "assistant", text: turn.reply }]);
   }
 
@@ -296,8 +311,16 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
     const command = agentTool ? agentTools.get(commandId) : commands.get(commandId);
     if (!command) { finish(row, "处理这条消息的插件已停用。", null, false); return; }
     const capabilities = readCapabilities();
+    if (!capabilities?.pluginTools) {
+      finish(row, capabilities ? disabledCapabilityMessage("pluginTools") : settingsUnavailable, null, false);
+      return;
+    }
     if ((agentTool || agentCommand) && !capabilities?.conversation) {
       finish(row, capabilities ? disabledCapabilityMessage("conversation") : settingsUnavailable, null, false);
+      return;
+    }
+    if (agentTool && command.effect !== "read") {
+      finish(row, "工具已变更，请重新提出请求。", null, false);
       return;
     }
     if (previousText && !capabilities?.conversationHistory) {
@@ -489,12 +512,15 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
   async function runAgentStep(row, call, id, stop, signal) {
     try {
       const capabilities = readCapabilities();
+      if (call.action === "workspace") {
+        return await runWorkspace(call, workbench, readCapabilities, stop, label => record(row.ticket, "tool", label));
+      }
       if (call.action === "web_search") {
         if (!capabilities?.webSearch) return { ok: false, text: disabledCapabilityMessage("webSearch") };
         return await runWebSearch(row, call.query, stop);
       }
       const tool = agentTools.get(call.toolId);
-      if (!capabilities?.conversation || !tool || tool.effect !== call.effect) {
+      if (!capabilities?.conversation || !capabilities.pluginTools || !tool || tool.effect !== call.effect) {
         return { ok: false, text: "这项工具当前不可用。" };
       }
       const toolSignal = AbortSignal.any([stop, tool.lifecycle]);
@@ -678,12 +704,25 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
 
   async function processOne(signal, lane = "all") {
     const kinds = { control: "AND kind IN ('query','assistant-query','help','workspace-login','development-resume')", video: "AND kind IN ('url','media')",
-      conversation: "AND kind IN ('conversation','plugin-command','development-plan','development-confirmation','answer-receipt')", assistant: "AND kind='assistant'",
+      conversation: "AND kind IN ('conversation','plugin-command','development-plan','development-confirmation','answer-receipt','plugin-decision')", assistant: "AND kind='assistant'",
       discovery: "AND kind='discovery'" }[lane] || "";
     const row = db.prepare(`SELECT * FROM inbox WHERE (state='new' OR (state='tracking' AND next_check<=?)) ${kinds} ORDER BY next_check,ticket LIMIT 1`).get(Date.now());
     if (!row) return false;
     if (row.kind === "discovery") { await trackDiscovery(row, signal); return true; }
     if (row.kind === "plugin-command") { await processPluginCommand(row, signal); return true; }
+    if (row.kind === "plugin-decision") {
+      const decision = JSON.parse(row.payload);
+      const result = confirmations.decide(decision, row.ticket, agentTools, readCapabilities());
+      if (!result.call) { finish(row, result.text); return true; }
+      const id = createHash("sha256").update(JSON.stringify([account.bot, account.owner, "confirmed", decision.ticket])).digest("hex");
+      const stop = AbortSignal.timeout(90_000);
+      const receipt = await runAgentStep(row, result.call, id, signal ? AbortSignal.any([signal, stop]) : stop, signal);
+      transaction(() => {
+        result.forget();
+        complete(row.ticket, receipt.text, null, receipt.ok);
+      });
+      return true;
+    }
     if (row.kind === "answer-receipt") {
       const { ticket, undo } = JSON.parse(row.payload);
       const settings = readCapabilities();
@@ -763,14 +802,18 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
           else await prepareDevelopment(row, text, history, rememberText, signal);
           return true;
         }
-        if (direct === true && capabilities.conversation && capabilities.conversationHistory) {
+        const handoff = direct && webHandoff(text, dataDirectory, capabilities);
+        if (handoff?.error) { finish(row, handoff.error); return true; }
+        if (handoff) record(row.ticket, "handoff", "接续本人指定的网页对话", handoff.title);
+        if (!handoff && direct === true && !discussionOnly(text) && capabilities.conversation &&
+            capabilities.pluginTools && capabilities.conversationHistory) {
           const pending = pendingPluginParameter(row.ticket, text);
           if (pending) {
             await dispatchAgentPlugin(row, { agentCommand: pending.plugin, text, previousText: pending.previousText }, signal);
             return true;
           }
         }
-        if (direct === true && await routeDiscovery(row, text, capabilities, signal, rememberText)) return true;
+        if (!handoff && direct === true && !discussionOnly(text) && await routeDiscovery(row, text, capabilities, signal, rememberText)) return true;
         const recent = capabilities.videoLookup
           ? db.prepare("SELECT ticket,state,task FROM inbox WHERE ticket<? AND kind IN ('url','media') ORDER BY ticket DESC LIMIT 4").all(row.ticket) : [];
         const assistantTickets = capabilities.assistantStatus
@@ -782,13 +825,26 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
         try {
           reply = await agentSteps.run({
             ticket: row.ticket, messageId: [account.bot, account.owner, row.message_key], signal,
-            interpret: (steps, stop) => interpretWechatMessage({ text, recent, assistantTickets, history, steps,
-              direct: direct === true, agentTools: [...agentTools.values()], capabilities, workbench, generate, signal: stop,
-              onActivity: (type, label, detail) => record(row.ticket, type, label, detail),
-            }),
+            interpret: (steps, stop) => {
+              const current = readCapabilities();
+              if (!current) return { action: "reply", text: settingsUnavailable };
+              if (Object.keys(capabilities).some(key => capabilities[key] && !current[key])) {
+                return { action: "reply", text: "微信能力已变更，请按当前设置重新提问。" };
+              }
+              return interpretWechatMessage({ text, recent, assistantTickets, history: handoff ? [] : history, handoff, steps,
+                direct: direct === true, agentTools: [...agentTools.values()], capabilities, workbench, generate, signal: stop,
+                onActivity: (type, label, detail) => record(row.ticket, type, label, detail),
+              });
+            },
             allow: (decision, inProgress) => {
+              if (decision.action === "workspace") return decision;
               if (decision.action === "agent_tool") {
                 const tool = agentTools.get(decision.toolId);
+                if (tool && decision.args && requiresConfirmation(tool, text, decision.args)) {
+                  decision.action = "reply";
+                  decision.text = confirmations.propose(row.ticket, tool, decision.args);
+                  return;
+                }
                 if (tool && (tool.effect === "write" || decision.continue)) {
                   return { action: decision.action, toolId: decision.toolId, args: decision.args, effect: tool.effect };
                 }
@@ -797,7 +853,7 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
                 return { action: decision.action, query: decision.query };
               }
             },
-              execute: (call, id, stop) => runAgentStep(row, call, id, stop, signal),
+            execute: (call, id, stop) => runAgentStep(row, call, id, stop, signal),
           });
         }
         catch (error) {
@@ -908,7 +964,8 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
           record(row.ticket, "tool", "将分享链接提交给视频工作台");
           task = await workbench.submitVideo(action.url);
         }
-        db.prepare("UPDATE inbox SET task=?,state='tracking',payload=NULL WHERE ticket=?").run(task.task_id, row.ticket);
+        const request = action.request ? JSON.stringify({ request: action.request }) : null;
+        db.prepare("UPDATE inbox SET task=?,state='tracking',payload=? WHERE ticket=?").run(task.task_id, request, row.ticket);
         observeVideo(row.ticket, task);
       } else {
         const task = await workbench.getVideoTask(row.task);
@@ -926,7 +983,27 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
           finish(row, `投递 #${row.ticket} 的视频解析任务已删除。`, null, false);
         } else if (task.status === "complete") {
           record(row.ticket, "tool", "已取得归档的视频笔记");
-          finish(row, `投递 #${row.ticket} 的笔记已完成。`, row.task);
+          const request = row.payload && JSON.parse(row.payload).request;
+          if (!request) finish(row, `投递 #${row.ticket} 的笔记已完成。`, row.task);
+          else {
+            let response;
+            const current = readCapabilities();
+            if (!current?.videoLookup || !current.conversation) response = "笔记已完成。对话或视频查询已关闭，未另行提取片段。";
+            else {
+              record(row.ticket, "tool", "按投递附带要求核对原片");
+              try { response = await answerVideoBrief({ task: row.task, request, workbench, generate, signal }); }
+              catch {
+                if (signal?.aborted) throw signal.reason;
+                response = "笔记已完成，附带要求暂未核实。可按投递编号继续追问。";
+              }
+            }
+            transaction(() => {
+              complete(row.ticket, `投递 #${row.ticket} 的笔记已完成。`, row.task);
+              queue("brief:" + row.ticket, "投递 #" + row.ticket + "\n" + response);
+              if (readCapabilities()?.conversationHistory) remember(row.ticket, request, response);
+            });
+            observed.delete(row.ticket);
+          }
         } else if (task.status === "failed" || (task.status === "ready" && task.error &&
             (row.summary_started || task.source?.platform === "upload"))) {
           const stage = { resolution: "获取原作", transcription: "转录", summary: "整理笔记" }[task.error?.stage] || "处理";

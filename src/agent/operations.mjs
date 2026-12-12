@@ -1,3 +1,4 @@
+import { videoBrief } from "./video-brief.mjs";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { extractPublicVideoUrl } from "../submissions/public-video-source.mjs";
@@ -85,7 +86,9 @@ export async function prepareOperation({ kind, value = "", target, text, workben
   if (kind === "submit") {
     try {
       const link = extractPublicVideoUrl(text);
-      return proposed(kind, "按工作台视频流程受理，已处理的原作会复用。\n" + link, { link });
+      const request = videoBrief(text);
+      const scope = request ? "\n确认后在后台生成或复用笔记，再核对原片。\n附带要求：" + request : "";
+      return proposed(kind, "按工作台视频流程受理，已处理的原作会复用。\n" + link + scope, { link, request });
     } catch { return ask("请在这条消息中附上抖音、B 站或 YouTube 的视频链接。"); }
   }
   const task = target?.task && await targetTask(workbench, target.task, kind);
@@ -93,7 +96,12 @@ export async function prepareOperation({ kind, value = "", target, text, workben
   if (kind === "note_rename" && (!value || value.length > 200 || /[\r\n\u0000]/u.test(value))) {
     return ask("请提供 200 字以内的单行笔记标题。");
   }
-  if (kind === "retry" && task.status !== "failed" && task.video_archive?.state !== "failed") return ask("这条任务没有失败，无需重试。");
+  if (kind === "retry") {
+    if (task.status === "ready" && task.error?.stage === "summary") kind = "summarize";
+    else if (task.status !== "failed" && task.video_archive?.state !== "failed") {
+      return ask(task.status === "complete" ? "已完成，未重复处理。" : "当前未失败，无需重试。");
+    }
+  }
   if (kind === "summarize" && task.status !== "ready") return ask("请指定已取得时间稿、等待生成笔记的视频。");
   const title = taskLabel(task);
   const effect = kind === "note_rename" ? "新标题为「" + value + "」，保留原阅读链接。" :
@@ -106,17 +114,29 @@ export function createOperations({ db, workbench, jobs, memory, plugins }) {
     id TEXT PRIMARY KEY, turn TEXT UNIQUE NOT NULL REFERENCES turns(id) ON DELETE CASCADE,
     kind TEXT NOT NULL, title TEXT NOT NULL, detail TEXT NOT NULL, payload TEXT NOT NULL,
     state TEXT NOT NULL, receipt TEXT, created INTEGER NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS agent_retry_items (
+    id TEXT PRIMARY KEY, turn TEXT NOT NULL REFERENCES turns(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL, title TEXT NOT NULL, detail TEXT NOT NULL, payload TEXT NOT NULL,
+    state TEXT NOT NULL, receipt TEXT, created INTEGER NOT NULL
   )`);
   const inflight = new Map();
 
   function save(turn, proposal) {
-    const { kind, title, detail, payload } = proposal;
-    db.prepare("INSERT INTO agent_operations VALUES(?,?,?,?,?,?,'pending',NULL,?)")
-      .run(randomUUID(), turn, kind, title, detail, JSON.stringify(payload), Date.now());
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      for (const [i, item] of [proposal, ...(proposal.others ?? [])].entries()) {
+        const table = i ? "agent_retry_items" : "agent_operations";
+        db.prepare("INSERT INTO " + table + " VALUES(?,?,?,?,?,?,'pending',NULL,?)")
+          .run(randomUUID(), turn, item.kind, item.title, item.detail, JSON.stringify(item.payload), Date.now());
+      }
+      db.exec("COMMIT");
+    } catch (error) { db.exec("ROLLBACK"); throw error; }
   }
   function cards(chat) {
     const rows = db.prepare(`SELECT o.id, o.turn, o.kind, o.title, o.detail, o.state, o.receipt, o.created
-      FROM agent_operations o JOIN turns t ON o.turn=t.id WHERE t.chat=?`).all(chat);
+      FROM (SELECT * FROM agent_operations UNION ALL SELECT * FROM agent_retry_items) o
+      JOIN turns t ON o.turn=t.id WHERE t.chat=?`).all(chat);
     for (const row of rows) {
       if (row.state === "pending" && expired(row.created)) {
         row.state = "expired";
@@ -127,7 +147,13 @@ export function createOperations({ db, workbench, jobs, memory, plugins }) {
         row.receipt = "执行时服务中断，请先核对实际结果。";
       }
     }
-    return new Map(rows.map(row => [row.turn, row]));
+    const byTurn = new Map();
+    for (const row of rows) {
+      const first = byTurn.get(row.turn);
+      if (first) (first.others ??= []).push(row);
+      else byTurn.set(row.turn, row);
+    }
+    return byTurn;
   }
 
   async function execute({ id, kind, payload, chat }, signal) {
@@ -158,6 +184,10 @@ export function createOperations({ db, workbench, jobs, memory, plugins }) {
       if (!result || result.retry_error || ["failed", "deleted"].includes(result.status)) {
         invalid("投递未成功，请核对最近任务中的失败原因。");
       }
+      if (p.request && result.task_id) {
+        jobs.enqueue({ id, chat, kind: "video", text: JSON.stringify({ task: result.task_id, request: p.request }) });
+        return result.status === "complete" ? "已复用笔记，正在核对附带要求。" : "投递已受理，笔记完成后按附带要求核对片段。";
+      }
       if (result.status === "complete") return "这条视频已有笔记，已复用原作。";
       return "投递已受理，请在最近任务查看。";
     }
@@ -174,18 +204,20 @@ export function createOperations({ db, workbench, jobs, memory, plugins }) {
   }
 
   function decide({ id, turn, operation, action }) {
-    const row = db.prepare(`SELECT o.*,t.chat FROM agent_operations o JOIN turns t ON o.turn=t.id
+    const table = db.prepare("SELECT 1 FROM agent_retry_items WHERE id=?").get(operation ?? null)
+      ? "agent_retry_items" : "agent_operations";
+    const row = db.prepare(`SELECT o.*,t.chat FROM ${table} o JOIN turns t ON o.turn=t.id
       JOIN chats c ON c.id=t.chat WHERE o.id=? AND o.turn=? AND t.chat=? AND t.state='done' AND c.archived=0`)
       .get(operation ?? null, turn ?? null, id);
     if (!row) invalid("找不到可确认的操作。", 404);
     if (row.state !== "pending") return;
     if (action === "cancel") {
-      db.prepare("UPDATE agent_operations SET state='cancelled' WHERE id=? AND state='pending'").run(row.id);
+      db.prepare("UPDATE " + table + " SET state='cancelled' WHERE id=? AND state='pending'").run(row.id);
       return;
     }
     if (expired(row.created)) invalid("确认已过期，请重新提出要求。", 409);
-    if (!db.prepare("UPDATE agent_operations SET state='executing' WHERE id=? AND state='pending'").run(row.id).changes) return;
-    const finish = db.prepare("UPDATE agent_operations SET state=?,receipt=? WHERE id=?");
+    if (!db.prepare("UPDATE " + table + " SET state='executing' WHERE id=? AND state='pending'").run(row.id).changes) return;
+    const finish = db.prepare("UPDATE " + table + " SET state=?,receipt=? WHERE id=?");
     const promise = execute(row, AbortSignal.timeout(120000)).then(
       result => finish.run("done", result, row.id),
       error => finish.run("failed", error.statusCode ? error.message : "未能确认执行结果，请核对后再试。", row.id)

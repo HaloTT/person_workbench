@@ -28,7 +28,7 @@ export function createWechatAgentSteps(db) {
         .map(step => JSON.stringify([step.toolId, step.operationKey])));
       const receipts = steps.filter(step => {
         const recovered = step.operationKey && completed.has(JSON.stringify([step.toolId, step.operationKey]));
-        return (step.ok || (includeFailures && !recovered)) &&
+        return (step.ok || ((includeFailures || step.effect === "write") && !recovered)) &&
           (step.effect === "write" || step.action === "web_search" || includeFailures);
       });
       const body = [...receipts.map(step => step.text), text].filter(Boolean);

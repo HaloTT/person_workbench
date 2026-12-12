@@ -262,7 +262,7 @@ function renderTurn(turn, latest) {
 
 function renderChat() {
   const messages = ui("messages");
-  const activity = JSON.stringify([chat?.archived, chat?.turns.map(t => [t.card?.state, t.saved]),
+  const activity = JSON.stringify([chat?.archived, chat?.turns.map(t => [t.card?.state, t.card?.others?.map(card => card.state), t.saved]),
     tasks.filter(job => job.chat === chat?.id).map(job => [job.id, job.updated, job.state, job.progress])]);
   const key = JSON.stringify([chat?.id, activity, chat?.turns.at(-1)]);
   const changed = messages.dataset.chat !== (chat?.id ?? "");
