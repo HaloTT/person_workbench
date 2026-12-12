@@ -15,6 +15,15 @@ const message = find("[data-message]");
 const content = find("[data-content]");
 const review = find("[data-review]");
 const names = { tags: "标签", summary: "摘要", cleaned_transcript: "逐字稿", transcript: "精炼文字稿" };
+const wikiSources = {
+  original: "Wiki 自动整理使用原始时间稿。修订只更改笔记，不改原始时间稿。",
+  cleaned: "此篇缺少原始时间稿。Wiki 使用清理稿，修订后请在知识库检查引用，按需重新整理。",
+  highlights: "Wiki 整理使用精华片段。修订不会更改这些片段。",
+};
+const evidenceLabels = {
+  retained: "引用原文仍匹配", restored: "修订后原文恢复匹配", changed: "修订后引用原文将不匹配",
+  stale: "引用原文已不匹配", unchecked: "请手动核对原文",
+};
 const pageSize = 8;
 let saved, rows, matches, confirmation, saving, loading;
 
@@ -37,10 +46,10 @@ function dirty() {
 }
 
 function showReferences(target, refs) {
-  target.replaceChildren(...refs.map(({ kind, title, start, end }) => {
+  target.replaceChildren(...refs.map(({ kind, title, start, end, evidence }) => {
     const item = document.createElement("li");
     const range = start == null ? "" : " · " + time(start) + "–" + time(end);
-    item.textContent = kind + " · " + title + range;
+    item.textContent = kind + " · " + title + range + (evidence ? " · " + evidenceLabels[evidence] : "");
     return item;
   }));
 }
@@ -95,6 +104,8 @@ function showVersion(data) {
   const entry = data.history.find(item => item.revision === data.version);
   const from = entry.restored_from == null ? "" : "已回退到" + (entry.restored_from ? "版本 " + entry.restored_from : "原文") + " · ";
   find("[data-history]").textContent = entry.revision ? from + entry.fields.map(field => names[field]).join("、") : "首次归档的内容";
+  find("[data-wiki-source]").hidden = !data.wiki_source;
+  find("[data-wiki-source]").textContent = wikiSources[data.wiki_source] ?? "";
   find("[data-previous]").hidden = !data.review.length;
   find("[data-previous]").open = false;
   showReferences(find("[data-previous] ul"), data.review);

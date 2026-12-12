@@ -20,6 +20,7 @@
 }
 #revision-open:hover { text-decoration: underline; text-underline-offset: .25em; }
 #revision-result { font-size: .9rem; color: var(--muted); }
+#revision-result:empty { display: none; }
 
 #note-revision {
   width: min(39rem, calc(100% - 1.5rem));

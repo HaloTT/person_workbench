@@ -609,6 +609,10 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
       }
       const revision = revisionPath.exec(pathname);
       if (revision && workbench.noteRevisions) {
+        // A review can expose private Wiki titles, even on a GET of an older revision.
+        if (!remoteWorkspace && !["127.0.0.1", "::1"].includes(req.socket.remoteAddress?.replace(/^::ffff:/iu, ""))) {
+          throw error(403, "请在本机或已登录的工作台修订笔记。");
+        }
         const id = revision[1].toLowerCase();
         if (req.method === "GET") {
           const version = url.searchParams.get("version");

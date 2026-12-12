@@ -1,11 +1,15 @@
 export function renderReadingRevisionEditor(html, taskId) {
   const marker = "<!-- READING_TITLE_EDITOR -->";
+  const titleScript = '<script type="module" src="/reading-title.js"></script>';
+  const anchor = html.includes(marker) ? marker : titleScript;
+  if (!html.includes(anchor)) return html;
   const endpoint = "/api/notes/" + encodeURIComponent(taskId) + "/revisions";
-  const actions = `<div class="revision-actions">
-    ${marker}
+  const controls = `
     <button type="button" id="revision-open" aria-haspopup="dialog" aria-controls="note-revision" hidden>修订笔记</button>
-    <span id="revision-result" role="status"></span>
-  </div>`;
+    <span id="revision-result" role="status"></span>`;
+  // Newer templates already group the controls. Preserve the title editor's direct parent.
+  const actions = html.includes('class="note-tools"') || anchor === titleScript ? anchor + controls
+    : `<div class="revision-actions">${marker}${controls}</div>`;
   const editor = `<dialog class="wb-glass" id="note-revision" aria-labelledby="revision-heading" data-endpoint="${endpoint}">
     <form autocomplete="off">
       <div class="revision-bar">
@@ -17,6 +21,7 @@ export function renderReadingRevisionEditor(html, taskId) {
           <label for="revision-version">版本记录</label>
           <select id="revision-version"></select>
           <p data-history></p>
+          <p data-wiki-source hidden></p>
           <details data-previous hidden>
             <summary>查看这次修订涉及的引用</summary>
             <ul></ul>
@@ -40,7 +45,7 @@ export function renderReadingRevisionEditor(html, taskId) {
         </div>
         <div data-review hidden>
           <h3 tabindex="-1">请复核相关引用</h3>
-          <p>下列记录可能受到影响。保存后，已有引用和自测依据仍保留原文。</p>
+          <p>修订不会重写已有引用或自测依据。请核对下列记录的表述，原文不符时请在知识库检查来源。</p>
           <ul></ul>
           <button type="button" data-back>返回检查</button>
         </div>
@@ -54,6 +59,6 @@ export function renderReadingRevisionEditor(html, taskId) {
   </dialog>
   <script type="module" src="/reading-revision.js"></script>`;
   return html.replace("</head>", '<link rel="stylesheet" href="/reading-revision.css">\n</head>')
-    .replace(marker, () => actions)
+    .replace(anchor, () => actions)
     .replace("</main>", () => editor + "\n</main>");
 }
