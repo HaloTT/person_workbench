@@ -4,6 +4,7 @@ import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { createGoalStore } from "../knowledge/goals.mjs";
 import { createMasteryStore } from "../knowledge/mastery.mjs";
+import { createLibraryStore } from "../knowledge/library-store.mjs";
 import { createReadingFeedbackStore } from "../knowledge/reading-feedback.mjs";
 import { openVideoDiscoveryStore } from "./video-discoveries.mjs";
 import { createUploadMediaStore } from "./upload-media-store.mjs";
@@ -146,6 +147,14 @@ export function openStore(path) {
     return archivedSources.all(title.trim(), limit, offset);
   }
 
+  const content = db.prepare(`SELECT id, note, transcript FROM submissions
+    WHERE status = 'complete' AND merged_into IS NULL AND id <> ? ORDER BY rowid DESC`);
+  function* archivedContent(exceptId = "") {
+    for (const row of content.iterate(exceptId)) {
+      yield { id: row.id, note: JSON.parse(row.note), transcript: JSON.parse(row.transcript) };
+    }
+  }
+
   const archivedClips = db.prepare(`
     WITH clips AS (
       SELECT s.rowid AS sequence, s.id AS task_id, json_extract(s.note, '$.title') AS title,
@@ -165,9 +174,10 @@ export function openStore(path) {
     ), matches AS (
       SELECT sequence, task_id, title, clip ->> '$.start' AS start, clip ->> '$.end' AS end, text, priority,
         (SELECT count(*) FROM json_each($terms) WHERE instr(lower(text), value) > 0) AS hits
-      FROM clips WHERE text <> '' AND NOT EXISTS (
-        SELECT 1 FROM json_each($terms) WHERE instr(lower(coalesce(title, '') || ' ' || text), value) = 0
-      )
+      FROM clips WHERE text <> '' AND ($ids IS NULL OR task_id IN (SELECT value FROM json_each($ids)))
+        AND NOT EXISTS (
+          SELECT 1 FROM json_each($terms) WHERE instr(lower(coalesce(title, '') || ' ' || text), value) = 0
+        )
     ), ranges AS (
       SELECT *, row_number() OVER (PARTITION BY task_id, start, end ORDER BY hits DESC, priority) AS copy
       FROM matches WHERE typeof(start) IN ('integer','real') AND typeof(end) IN ('integer','real')
@@ -177,10 +187,10 @@ export function openStore(path) {
       FROM ranges WHERE copy = 1
     )
     SELECT task_id, title, start, end, text FROM ranked
-    ORDER BY hits DESC, position, sequence DESC LIMIT $limit
+    ORDER BY hits DESC, position, sequence DESC LIMIT $limit OFFSET $offset
   `);
-  function searchArchivedClips(terms, limit) {
-    return archivedClips.all({ terms: JSON.stringify(terms), limit });
+  function searchArchivedClips(terms, limit, { ids = null, offset = 0 } = {}) {
+    return archivedClips.all({ terms: JSON.stringify(terms), limit, ids: ids && JSON.stringify(ids), offset });
   }
 
   function transaction(action) {
@@ -388,6 +398,8 @@ export function openStore(path) {
     goals: createGoalStore(db),
     mastery: createMasteryStore(db, findById, transaction),
     readingFeedback: createReadingFeedbackStore(db),
+    library: createLibraryStore(db, transaction, findById),
+    archivedContent,
     findByShareUrl, findById, findBySource, listRecent, findPendingUploadSummary,
     nextWechatUploadResult: () => pendingWechatUploadResult.get(),
     markWechatUploadResultQueued: id => queuedWechatUploadResult.run(id),

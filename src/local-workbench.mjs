@@ -5,6 +5,7 @@ import { openStore } from "./submissions/store.mjs";
 import { createWorkbench } from "./submissions/workbench.mjs";
 import { makeUploadRendition } from "./submissions/upload-rendition.mjs";
 import { createKnowledgeWiki } from "./knowledge/wiki.mjs";
+import { createLibrary } from "./knowledge/library.mjs";
 import { createKnowledgeSearch } from "./knowledge/search.mjs";
 import { createPersonalizationContext } from "./knowledge/personalization.mjs";
 import { createReadingFeedbackService } from "./knowledge/reading-exercises.mjs";
@@ -27,6 +28,7 @@ export function openLocalWorkbench(options = {}) {
     store, dataDirectory, personalizationContext: createPersonalizationContext({ goals: store.goals, wiki, store }),
     goalInterviews: createGoalInterviewService({ goals: store.goals, generateTurn: generateGoalInterviewTurn }),
     readingFeedback: createReadingFeedbackService({ store }), searchKnowledge: createKnowledgeSearch({ wiki, store }),
+    library: createLibrary({ wiki, store }),
     rememberKnowledgeAnswer: wiki.rememberAnswer,
     recommend: recommendWithCodex,
     extractShareUrl: extractPublicVideoUrl, resolveSource: resolvePublicVideo, transcribe: transcribePublicVideo,

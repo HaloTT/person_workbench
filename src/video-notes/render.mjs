@@ -2,12 +2,14 @@ import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
+import { comparisonLabels } from "../knowledge/personalization.mjs";
 import { addAppearance } from "../appearance.mjs";
 import { exactPhrases, transcriptEmphasis } from "./transcript-emphasis.mjs";
 
 const readingCss = readFileSync(new URL("./reading-appearance.css", import.meta.url), "utf8");
 const sourceLabel = { douyin: "抖音原作", bilibili: "B 站原作", youtube: "YouTube 原作" };
-const coverageLabel = { covered: "资料库已有相关内容", additional: "对已有资料有新补充", unknown: "待和已有资料对照" };
+const coverageLabel = { ...comparisonLabels, covered: comparisonLabels.covered + " · 资料库已有相关内容",
+  additional: comparisonLabels.additional + " · 对已有资料有新补充" };
 const idPattern = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
 
 function escapeHtml(value) {
