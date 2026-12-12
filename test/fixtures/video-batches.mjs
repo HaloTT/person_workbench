@@ -2,10 +2,6 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { BufferTarget, EncodedPacket, EncodedVideoPacketSource, Output, WebMOutputFormat } from "mediabunny";
-import { createWebServer } from "../../src/entries/web-server.mjs";
-import { openStore } from "../../src/submissions/store.mjs";
-import { createWorkbench } from "../../src/submissions/workbench.mjs";
 import { extractPublicVideoUrl, publicVideo } from "../../src/submissions/public-video-source.mjs";
 
 export const item = id => ({ id, title: "合成课程 " + id, url: "https://www.douyin.com/video/" + id });
@@ -14,6 +10,7 @@ export const query = "找合成讲师的三个视频并整理成笔记";
 export const subtitles = "1\r\n00:00:00,100 --> 00:00:01,200\r\n测试字幕。\r\n";
 
 export async function syntheticWebm(duration, frame = new Uint8Array(16)) {
+  const { BufferTarget, EncodedPacket, EncodedVideoPacketSource, Output, WebMOutputFormat } = await import("mediabunny");
   const output = new Output({ format: new WebMOutputFormat(), target: new BufferTarget() });
   const video = new EncodedVideoPacketSource("vp8");
   output.addVideoTrack(video);
@@ -36,9 +33,13 @@ export async function finished(service, id) {
   throw new Error("合成任务超时");
 }
 
-export async function fixture(t, { failures = ["102", "202"], duration = 2 } = {}) {
+export async function fixture(t, { failures = ["102", "202"], duration = 2,
+  sources = new URL("../../src/", import.meta.url), inMemory = false } = {}) {
+  const { createWebServer } = await import(new URL("entries/web-server.mjs", sources));
+  const { openStore } = await import(new URL("submissions/store.mjs", sources));
+  const { createWorkbench } = await import(new URL("submissions/workbench.mjs", sources));
   const root = await mkdtemp(join(tmpdir(), "wb-synthetic-batch-"));
-  const store = openStore(join(root, "synthetic.sqlite"));
+  const store = openStore(inMemory ? ":memory:" : join(root, "synthetic.sqlite"));
   const calls = { pages: [], folders: [], sources: [], summaries: [], transcripts: [] };
   const workbench = createWorkbench({
     store, dataDirectory: root, enableDiscovery: true, extractShareUrl: extractPublicVideoUrl,

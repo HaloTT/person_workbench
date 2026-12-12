@@ -1,8 +1,48 @@
 // Opt in with node --test test/video-batches.browser.mjs on a host with Chromium.
+// BATCH_ACCEPTANCE_ROOT can point at a combined checkout with the task board.
 import assert from "node:assert/strict";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import test from "node:test";
 import { launchLocalChromium } from "../src/submissions/local-chromium.mjs";
-import { fixture, finished, query, subtitles, syntheticWebm } from "./fixtures/video-batches.mjs";
+import { fixture, finished, query, subtitles } from "./fixtures/video-batches.mjs";
+
+const target = process.env.BATCH_ACCEPTANCE_ROOT;
+const sources = target ? pathToFileURL(join(target, "src/")) : undefined;
+// Use the same Mediabunny installation for the test file and the server's duration check.
+const { syntheticWebm } = await import(sources ? new URL("../test/fixtures/video-batches.mjs", sources) : "./fixtures/video-batches.mjs");
+
+function addLaterVideos(store, count) {
+  for (let i = 0; i < count; i++) {
+    const source = { platform: "douyin", id: String(9000 + i), title: "合成分页 " + i, url: "https://example.test/video/" + i };
+    const { id } = store.registerSource(source.url, source);
+    store.markTranscriptReady(id, store.claimTranscription(id), [{ start: 0, end: 1, text: "合成时间稿" }]);
+    store.saveNote(id, { source, title: source.title, summary: "合成摘要", highlights: [] });
+  }
+}
+
+async function checkBoard(origin, task, completed, total) {
+  const filter = completed === 3 ? "all" : "pending";
+  const response = await fetch(origin + "/api/task-board?filter=" + filter + "&current=" + task.id + "&search=" + task.id);
+  assert.equal(response.status, 200);
+  const board = await response.json();
+  const shown = board.history.find(row => row.discovery?.id === task.id)?.discovery;
+  assert.equal(board.stats.total, total);
+  assert.equal(board.stats.complete, total - (3 - completed));
+  assert.equal(board.current.completed, completed);
+  assert.equal(board.current.total, 3);
+  assert.equal(shown?.notes.length, 3, "Keep successful items in the original order for recovery");
+  assert.deepEqual(shown.notes.map(note => note.original), task.notes.map(note => note.original));
+  if (completed < 3) {
+    assert.equal(shown.notes[1].failure_stage, "transcript");
+    assert.ok(board.pending.some(row => row.discovery?.id === task.id));
+  } else {
+    assert.equal(board.pendingCount, 0);
+    assert.equal(board.runningCount, 0);
+    assert.ok(shown.notes.every(note => note.note_id));
+  }
+  return board;
+}
 
 async function testRecording(page, seconds) {
   const frame = await page.evaluate(async () => {
@@ -31,16 +71,28 @@ async function testRecording(page, seconds) {
 }
 
 for (const width of [1280, 360]) {
-  test("batch recovery in a " + width + "px viewport", { timeout: 120_000 }, async t => {
-    const { origin, discovery, calls } = await fixture(t);
-    const task = await finished(discovery, discovery.submit(query).id);
-    assert.equal(task.completed, 2);
-    const mobile = width === 360;
+  test("batch recovery in a " + width + "px viewport", { timeout: 180_000 }, async t => {
     const browser = await launchLocalChromium();
     t.after(() => browser.close());
+    const { origin, discovery, calls, workbench, store, root } = await fixture(t, { sources, inMemory: true });
+    const boardEnabled = typeof workbench.taskBoard === "function";
+    if (target) assert.ok(boardEnabled, "The selected checkout must include /api/task-board");
+    const task = await finished(discovery, discovery.submit(query).id);
+    assert.equal(task.completed, 2);
+    if (boardEnabled) {
+      addLaterVideos(store, 51);
+      await checkBoard(origin, task, 2, 54);
+    }
+    const mobile = width === 360;
+    // A wiring regression must not launch the real CLI or an account browser.
+    for (const key of ["WORKBENCH_DOUYIN_CLI", "WORKBENCH_BROWSER_PATH"]) {
+      const prior = process.env[key];
+      process.env[key] = join(root, "no-private-account-access");
+      t.after(() => { if (prior === undefined) delete process.env[key]; else process.env[key] = prior; });
+    }
     const page = await browser.newPage({ viewport: { width, height: 820 }, hasTouch: mobile,
       isMobile: mobile, reducedMotion: "reduce", locale: "zh-CN" });
-    page.setDefaultTimeout(12_000);
+    page.setDefaultTimeout(30_000);
     const errors = [];
     page.on("pageerror", error => errors.push(error.message));
     await page.route("**/*", route => {
@@ -54,11 +106,25 @@ for (const width of [1280, 360]) {
         return [document.documentElement.scrollWidth, dialog && dialog.scrollWidth - dialog.clientWidth];
       });
       assert.ok(dimensions[0] <= width && !dimensions[1], name + " " + dimensions.join(","));
-      if (process.env.BATCH_SCREENSHOTS) await page.screenshot({ path: ".workbench/batch-" + width + "-" + name + ".png" });
+      if (process.env.BATCH_SCREENSHOTS) {
+        const prefix = boardEnabled ? "batch-board-" : "batch-";
+        await page.screenshot({ path: ".workbench/" + prefix + width + "-" + name + ".png" });
+      }
     }
 
-    await page.goto(origin + "/#history");
-    const row = page.locator("[data-discovery-row='1']");
+    await page.goto(origin + (boardEnabled ? "/" : "/#history"));
+    const row = page.locator("#tasks [data-discovery-row='" + task.id + "']");
+    if (boardEnabled) {
+      const pending = page.locator("#pending-tasks .task").filter({ hasText: query });
+      await pending.waitFor();
+      assert.equal(await row.count(), 0, "Earlier searches should be beyond page one");
+      const focused = page.waitForResponse(response => {
+        const url = new URL(response.url());
+        return url.pathname === "/api/task-board" && url.searchParams.get("search") === String(task.id);
+      });
+      await click(pending.getByRole("button"));
+      assert.equal((await (await focused).json()).filter, "pending");
+    }
     await row.getByText("部分成功 2/3").waitFor();
     assert.equal(await row.getByText("阅读笔记", { exact: true }).count(), 2);
     assert.equal(await row.getByRole("button", { name: "重试此项" }).count(), 1);
@@ -96,6 +162,20 @@ for (const width of [1280, 360]) {
     await click(confirm);
     await click(send);
     await dialog.waitFor({ state: "hidden" });
+    if (boardEnabled) {
+      assert.equal((await finished(discovery, task.id)).completed, 3);
+      await page.locator("#pending-count").filter({ hasText: /^0$/u }).waitFor();
+      const finishedBoard = await checkBoard(origin, task, 3, 54);
+      assert.equal(finishedBoard.page, 3);
+      await click(page.locator("#task-filters [data-filter=all]"));
+      await page.locator("#history-page").filter({ hasText: "1 / 3" }).waitFor();
+      for (const n of [2, 3]) {
+        await click(page.locator("#history-next"));
+        await page.locator("#history-page").filter({ hasText: n + " / 3" }).waitFor();
+      }
+      await page.reload();
+      await page.locator("#history-page").filter({ hasText: "3 / 3" }).waitFor();
+    }
     await row.getByText("已完成 3/3").waitFor();
     assert.deepEqual(calls.summaries, ["101", "103", "102"]);
 
@@ -127,6 +207,7 @@ for (const width of [1280, 360]) {
       throw error;
     });
     if (!await record.evaluate(node => node.open)) await click(record.locator("summary"));
+    if (boardEnabled) await checkBoard(origin, batch, 2, 57);
     assert.deepEqual(calls.folders, ["合成收藏夹"]);
     assert.equal(calls.sources.includes("204"), false);
     await click(record.getByText("重试此项"));
@@ -153,6 +234,12 @@ for (const width of [1280, 360]) {
     await click(send);
     await dialog.waitFor({ state: "hidden" });
     await record.locator("summary").filter({ hasText: "已完成 3/3" }).waitFor();
+    if (boardEnabled) {
+      const board = await checkBoard(origin, batch, 3, 57);
+      assert.equal(board.stats.upload, 1);
+      assert.equal(board.stats.douyin, 56);
+      t.diagnostic("Task board: 51 later videos, pending search, page 3, recovered upload, 57/57 complete.");
+    }
     await checkLayout("done");
     await page.reload();
     await page.locator("#batches").scrollIntoViewIfNeeded();
