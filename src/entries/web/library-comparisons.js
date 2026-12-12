@@ -7,8 +7,10 @@ function node(tag, text = "") {
 }
 
 export function clipLink(ref, label) {
-  const link = node("a", `${label} · ${ref.start}–${ref.end} 秒`);
-  link.href = `/notes/${encodeURIComponent(ref.task_id)}/#t=${ref.start},${ref.end}`;
+  const imported = ref.task_id.startsWith("ext-");
+  const id = encodeURIComponent(ref.task_id);
+  const link = node("a", `${label} · ${ref.start}–${ref.end} ${imported ? "字符" : "秒"}`);
+  link.href = imported ? `/#wiki/source/${id}/${ref.start}/${ref.end}` : `/notes/${id}/#t=${ref.start},${ref.end}`;
   link.target = "_blank";
   link.rel = "noopener noreferrer";
   return link;
@@ -64,7 +66,7 @@ export function comparisonPanel(point, labels, { reading = false } = {}) {
     undo.hidden = !correction;
     verdict.textContent = correction
       ? `我的纠正 · ${labels[correction.coverage]}${correction.reason ? " · " + correction.reason : ""}（原判断为${labels[coverage]}）`
-      : reading && point.comparison ? "" : labels[coverage];
+      : reading ? "" : labels[coverage];
     verdict.hidden = !verdict.textContent;
   }
   async function save(coverage) {
