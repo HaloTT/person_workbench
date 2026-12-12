@@ -39,6 +39,8 @@ const assets = new Map([
   ["/wechat-compose.js", [new URL("./web/wechat-compose.js", import.meta.url), "text/javascript"]],
   ["/task-history.js", [new URL("./web/task-history.js", import.meta.url), "text/javascript"]],
   ["/goal-evidence.js", [new URL("./web/goal-evidence.js", import.meta.url), "text/javascript"]],
+  ["/goal-progress.js", [new URL("./web/goal-progress.js", import.meta.url), "text/javascript"]],
+  ["/goal-progress.css", [new URL("./web/goal-progress.css", import.meta.url), "text/css"]],
   ["/reading-title.js", [new URL("./web/reading-title.js", import.meta.url), "text/javascript"]],
   ["/reading-personal-text.js", [new URL("./web/reading-personal-text.js", import.meta.url), "text/javascript"]],
   ["/upload-preparation.js", [new URL("./web/upload-preparation.js", import.meta.url), "text/javascript"]],
@@ -66,7 +68,7 @@ async function readMediaLibrary(pathname, gzip) {
 }
 const uuid = "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}";
 const taskPath = new RegExp(`^/api/tasks/(${uuid})(?:/(retry|summarize))?$`, "i");
-const goalPath = new RegExp(`^/api/goals/(${uuid})(?:/(interview|evidence))?$`, "i");
+const goalPath = new RegExp(`^/api/goals/(${uuid})(?:/(interview|evidence|progress|clips))?$`, "i");
 const feedbackPath = new RegExp(`^/api/reading-feedback/(${uuid})(/personal-text)?$`, "i");
 const noteTitlePath = new RegExp(`^/api/notes/(${uuid})/title$`, "i");
 const readingPath = new RegExp(`^/(notes|transcripts)/(${uuid})/$`, "i");
@@ -557,8 +559,16 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
       }
       const goalMatch = goalPath.exec(pathname);
       const goalAction = goalMatch?.[2]?.toLowerCase();
+      if (goalAction === "progress" && workbench.goalProgress) {
+        const id = goalMatch[1].toLowerCase();
+        if (req.method === "GET") return json(res, workbench.goalProgress.get(id));
+        if (req.method === "POST") return json(res, workbench.goalProgress.update(id, await jsonBody(req)));
+      }
+      if (goalAction === "clips" && req.method === "GET" && workbench.goalProgress) {
+        return json(res, { clips: workbench.goalProgress.clips(goalMatch[1].toLowerCase(), url.searchParams.get("q")) });
+      }
       if (goalAction === "evidence" && req.method === "GET" && workbench.getGoalEvidence) {
-        return json(res, workbench.getGoalEvidence(goalMatch[1].toLowerCase()));
+        return json(res, workbench.getGoalEvidence(goalMatch[1].toLowerCase(), url.searchParams.get("q") ?? ""));
       }
       if (goalAction === "interview" && ["GET", "POST"].includes(req.method)) {
         const result = req.method === "GET" ? await workbench.getGoalInterview(goalMatch[1])

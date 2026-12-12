@@ -13,6 +13,13 @@ function observationLines(records, references) {
   const labels = { self_report: "自述", explanation: "解释", application: "实际应用" };
   return records.map(item => {
     const refs = item.refs.length ? references(item.refs) : "";
+    if (item.practice) {
+      const date = new Intl.DateTimeFormat("zh-CN", { timeZone: "Asia/Shanghai", dateStyle: "medium", timeStyle: "short" });
+      const origin = item.practice.channel === "wechat" ? "微信" : "网页";
+      const quote = item.text.length <= 240 ? item.text : item.text.slice(0, 240) + "…（全文见我的目标）";
+      return [date.format(new Date(item.observed_at)), origin, "实际应用", excerpt(item.practice.stage_title, 60),
+        excerpt(item.topic, 60)].join(" · ") + "\n" + quote + (refs ? "（" + refs + "）" : "");
+    }
     const date = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Shanghai" }).format(new Date(item.observed_at));
     return `${date} · ${labels[item.kind]} · ${excerpt(item.topic, 60)}\n${excerpt(item.text)}${refs ? "（" + refs + "）" : ""}`;
   });

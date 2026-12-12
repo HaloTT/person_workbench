@@ -24,6 +24,7 @@ import { createSuolShortener } from "./suol.mjs";
 import { compactVideoResultTitle } from "./video-result-title.mjs";
 import { createWechatAgentSteps } from "./agent-steps.mjs";
 import { knowledgeReply } from "./knowledge-reply.mjs";
+import { practiceCommand, recordWechatPractice } from "./goal-practice.mjs";
 
 const decisions = { reply: "直接回复这条消息", answer: "依据已核对的资料作答", result: "领取指定的视频笔记",
   goals: "查询当前目标", knowledge: "查询知识库与自测依据", assistant_status: "查询助手任务进度", development: "准备开发方案",
@@ -64,6 +65,7 @@ function actions(message, commands, conversationEnabled) {
   const direct = items.length === 1 && items[0]?.type === 1 && ![message, items[0], items[0].text_item]
     .some(item => item?.ref_msg || item?.quoted_item || item?.forward_msg);
   if (direct && text === "工作台登录") return [{ kind: "workspace-login", display: text }];
+  if (direct && practiceCommand.test(text)) return [{ kind: "conversation", text: text.slice(0, 6001), direct }];
   const job = direct ? assistantRequest(text) : null;
   if (job?.mode === "development") return [{ kind: "development-plan", text: job.text, display: text }];
   const resume = direct ? /^继续开发任务\s*#?\s*(\d{1,14})[。！!]?$/u.exec(text.normalize("NFKC")) : null;
@@ -720,6 +722,16 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
         if (body) { finish(row, body); return true; }
       }
       if (row.kind === "conversation") {
+        if (direct === true && practiceCommand.test(text)) {
+          try {
+            const body = await recordWechatPractice({ workbench, capabilities, text,
+              messageId: [account.bot, account.owner, row.message_key] });
+            finish(row, body);
+          } catch (error) {
+            finish(row, error.code ? "暂时无法记录实践，请稍后重试。" : error.message, null, false);
+          }
+          return true;
+        }
         const history = capabilities.conversationHistory ? historyBefore(row.ticket) : [];
         if (direct === true && /^(?:那|那就|那你就|就)?(?:把|将)(?:这个|那个|这项|刚才的)功能补上[。！!]?$/u.test(text)) {
           if (!capabilities.development) finish(row, disabledCapabilityMessage("development"), null, true, rememberText);

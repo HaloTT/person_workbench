@@ -1,9 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 
-export function readGoalEvidence(store, goalId) {
+export function readGoalEvidence(store, goalId, query = "") {
   if (!store.goals.get(goalId)) throw Object.assign(new Error("找不到这个目标。"), { statusCode: 404 });
-  return { evidence: store.readingFeedback.listEvidence({ goalId }), observations: store.mastery.list({ goalId }) };
+  if (typeof query !== "string" || query.length > 300) throw invalid("请使用 300 字以内的检索词。");
+  const filters = { goalId, query: query.trim().split(/\s+/u).filter(Boolean) };
+  return { evidence: store.readingFeedback.listEvidence(filters), observations: store.mastery.list(filters) };
 }
 
 function invalid(message) {
