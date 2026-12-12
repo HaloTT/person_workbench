@@ -1,6 +1,41 @@
 (() => {
   "use strict";
 
+  function bindReferences(transcript, rows, clips, cue) {
+    let marked = [];
+    function locate() {
+      for (const element of marked) element.removeAttribute("data-referenced");
+      marked = [];
+      const match = /^#t=(\d+(?:\.\d+)?),(\d+(?:\.\d+)?)$/.exec(window.location.hash);
+      if (!match) return;
+      const start = Number(match[1]), end = Number(match[2]);
+      if (!Number.isFinite(end) || end <= start) return;
+      const exact = rows.find(row => row.start === start && row.end === end);
+      const matches = exact ? [exact] : rows.filter(row => row.start < end && row.end > start);
+      if (matches.length) {
+        transcript.open = true;
+        marked = matches.map(row => row.element);
+      } else {
+        const clip = clips.find(item => item.start === start && item.end === end);
+        if (clip) marked = [clip.button];
+        else {
+          const native = Array.from(document.querySelectorAll(".native-segment[data-start]"))
+            .find(item => Number(item.dataset.start) === start && Number(item.dataset.end) === end);
+          if (native) marked = [native];
+        }
+      }
+      if (!marked.length) return;
+      cue?.(start, false);
+      for (const element of marked) element.setAttribute("data-referenced", "");
+      const first = marked[0];
+      if (first.tagName !== "BUTTON") first.tabIndex = -1;
+      first.focus({ preventScroll: true });
+      first.scrollIntoView({ block: "center" });
+    }
+    window.addEventListener("hashchange", locate);
+    locate();
+  }
+
   function init() {
     let video = document.getElementById("video");
     const gestures = document.getElementById("videoGestures");
@@ -31,7 +66,7 @@
       total += end - start;
       return segment;
     });
-    if (!video) return;
+    if (!video) return bindReferences(transcript, lines, []);
     const source = video.getAttribute("src");
     if (!source?.trim()) {
       status.textContent = "阅读模式 · 尚未提供可播放的视频。";
@@ -43,7 +78,7 @@
         button.removeAttribute("aria-current");
       }
       progress.textContent = "";
-      return;
+      return bindReferences(transcript, lines, []);
     }
     const screen = video.parentElement;
     const uploadPlayback = video.getAttribute("data-upload-playback") === "";
@@ -532,21 +567,35 @@
         }
       });
     }
+    function cueOriginal(time, autoplay = true) {
+      if (!Number.isFinite(time) || time < 0) return;
+      cancelGesture();
+      if (!autoplay && (!video.paused || playRequested)) pause();
+      highlights = false;
+      finished = false;
+      releaseStandby();
+      if (video.error || recovery === "failed") {
+        if (autoplay) reloadAt(time);
+        else queuedTime = lastPosition = time;
+        return;
+      }
+      seek(time);
+      if (autoplay) play();
+      else {
+        compactOptions();
+        render();
+      }
+    }
+    for (const { element, start } of lines) {
+      element.querySelector("[data-transcript-play]")?.addEventListener("click", () => cueOriginal(start));
+    }
     const personalPoints = document.getElementById("personalPoints");
     for (const action of personalPoints?.querySelectorAll("[data-personal-start]") ?? []) {
       action.hidden = false;
       action.addEventListener("click", (event) => {
         if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
         event.preventDefault();
-        cancelGesture();
-        const time = Number(action.dataset.personalStart);
-        highlights = false;
-        finished = false;
-        if (video.error || recovery === "failed") reloadAt(time);
-        else {
-          seek(time);
-          play();
-        }
+        cueOriginal(Number(action.dataset.personalStart));
       });
     }
     fullMode.addEventListener("click", () => {
@@ -667,6 +716,7 @@
     document.getElementById("nativeHint").hidden = true;
     document.getElementById("nativeSegments").hidden = true;
     if (video.error) mediaError();
+    bindReferences(transcript, lines, segments, cueOriginal);
   }
 
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", init, { once: true });

@@ -90,7 +90,7 @@ export function createWorkbench({ store, dataDirectory, extractShareUrl, resolve
     const note = online && ownerAccess ? task.note :
       { title, summary, source, duration_seconds, published_at, discovery, highlights, transcript, cleaned_transcript };
     return renderVideoNote(note, { output: join(noteDirectory(task), "index.html"), video: freshVideo,
-      uploadVideoUrl, online });
+      uploadVideoUrl, online, originalRows: online && ownerAccess ? task.transcript : undefined });
   }
 
   async function exportReadingPage(result, { refreshPlayback = false } = {}) {
