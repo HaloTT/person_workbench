@@ -17,7 +17,7 @@ async function fixture(t) {
   const workbench = {
     listTasks: () => [], listGoals: () => [goal], videoStorage: () => ({ retention_days: 7 }),
     readArchivedNote: id => id === note.id ? note : null,
-    renderReadingPage: () => "<header><h1>采访笔记</h1></header>"
+    renderReadingPage: () => "<body><header><h1>采访笔记</h1></header></body>"
   };
   const calls = [];
   const answer = async input => {
@@ -188,6 +188,7 @@ for (const width of [1280, 360]) {
     await tab.goto(url + "/notes/" + note.id + "/");
     const ask = await tab.getByRole("link", { name: "问 Agent" }).getAttribute("href");
     assert.ok(!(await (await fetch(url + "/notes/" + note.id + "/?download=html")).text()).includes("问 Agent"));
+    assert.ok(!(await (await fetch(url + "/notes/" + note.id + "/?preview=share")).text()).includes("问 Agent"));
     await tab.goto(url + ask);
     await tab.locator("#ag-context").getByText(note.title).waitFor();
     assert.equal(calls.length, 4, "the reading page only supplies a reference");

@@ -143,7 +143,8 @@ export function startAgentPluginHost({ directory, tools, signal }) {
 }
 
 export async function openAgentPlugins({ dataDirectory, pluginsFile }) {
-  const entries = await readConfiguredPlugins(pluginsFile).catch(() => []);
+  // The receiver reports invalid entries individually. Keep the other plugins available here too.
+  const entries = await readConfiguredPlugins(pluginsFile, () => {});
   const configured = new Map(entries.map(entry => [entry.id, pluginIdentity(entry)]));
   const path = join(dataDirectory, "wechat", filename);
   const lifetime = new AbortController();

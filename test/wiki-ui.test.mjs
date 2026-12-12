@@ -110,7 +110,7 @@ for (const width of [1280, 360]) {
     await click(wiki.locator(".wk-topic"));
     await text("自然的停顿能够传达情绪。");
     const link = wiki.locator(".wk-citation").first();
-    assert.match(await link.getAttribute("href"), /\/#t=15$/);
+    assert.match(await link.getAttribute("href"), /\/#t=15,20$/);
     await click(wiki.getByText("核对原文", { exact: true }).first());
     await text("采访剪辑保留必要停顿");
     await check("evidence");

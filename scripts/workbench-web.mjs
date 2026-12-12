@@ -25,7 +25,9 @@ if (publicPortValue && (!readingLinks || !/^\d+$/.test(publicPortValue) || publi
 const remoteWorkspace = await configureRemoteWorkspace(dataDirectory);
 const localPlugins = join(dataDirectory, "plugins.json");
 const pluginsFile = process.env.WORKBENCH_PLUGINS_FILE || (existsSync(localPlugins) ? localPlugins : undefined);
-const pluginWorkspaces = await loadPluginWorkspaces({ file: pluginsFile, dataDirectory }).catch(error => {
+const pluginWorkspaces = await loadPluginWorkspaces({
+  file: pluginsFile, dataDirectory, scoreKnowledgeRelevance: workbench.wiki?.scoreKnowledgeRelevance,
+}).catch(error => {
   console.error(error.message);
   return [];
 });

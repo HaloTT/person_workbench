@@ -1,4 +1,5 @@
 import { api, element } from "./navigation.js";
+import { noteReference } from "../../video-notes/note-reference.js";
 
 export function node(tag, style, ...children) {
   const item = element(tag, style);
@@ -72,7 +73,7 @@ export function chooser(label, choices, value) {
 export function date(value) {
   const moment = new Date(value);
   return !value || Number.isNaN(moment.getTime()) ? "" : moment.toLocaleString("zh-CN", {
-    year: "numeric", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23"
+    timeZone: "Asia/Shanghai", year: "numeric", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23"
   });
 }
 
@@ -85,7 +86,7 @@ export function citation(ref, sources, index = "") {
   const external = id.startsWith("ext-");
   const label = ref.title || sources.find(source => source.id === id)?.title || (external ? "文字资料" : "视频笔记");
   const range = external ? "原文" : clock(start) + "–" + clock(end);
-  const href = external ? pathFor(id, "source") + "/" + start + "/" + end : "/notes/" + encodeURIComponent(id) + "/#t=" + start;
+  const href = external ? pathFor(id, "source") + "/" + start + "/" + end : noteReference(ref);
   const anchor = link(index + label + " · " + range, href, "wk-citation");
   if (!external) {
     anchor.target = "_blank";

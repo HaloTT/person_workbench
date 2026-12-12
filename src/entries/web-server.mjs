@@ -5,19 +5,27 @@ import { createServer } from "node:http";
 import { gzipSync } from "node:zlib";
 import { discoveryIntent, videoNoteRequested } from "../submissions/video-discovery-search.mjs";
 import { extractPublicVideoUrl } from "../submissions/public-video-source.mjs";
+import { requireStorageOwner, storageRequest } from "./storage.mjs";
 import { validRetentionDays } from "../submissions/upload-media-store.mjs";
 import { BlockList, isIPv4 } from "node:net";
 import { networkInterfaces } from "node:os";
 import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { renderReadingLibrary } from "./reading-library.mjs";
+import { taskBoardPage } from "./task-board.mjs";
+import { addReadingAction } from "./reading-header.mjs";
+import { renderReadingShare } from "./reading-share.mjs";
+import { renderReadingPlayback } from "./reading-playback.mjs";
 import { renderReadingFeedbackPanel } from "./reading-feedback-panel.mjs";
+import { renderReadingRevisionEditor } from "./reading-revision-editor.mjs";
 import { renderReadingTitleEditor } from "./reading-title-editor.mjs";
+import { renderReadingTopics } from "./reading-topics.mjs";
 import { pluginForms, pluginNavigation } from "./plugin-workspaces.mjs";
 import { readPluginReadingPage } from "./plugin-reading.mjs";
 import { pluginReadingRoute, shortReadingRoute } from "./reading-links.mjs";
 import { renderTimedTranscript } from "./timed-transcript.mjs";
 import { receiveVideo } from "./video-upload.mjs";
+import { createVideoBatchRoutes } from "./video-batches.mjs";
 import { createResumableVideoUploads, uploadChunkBytes } from "./resumable-video-upload.mjs";
 import { createWechatConversationViewer } from "./wechat/activity.mjs";
 import { maxAgentAttachmentBytes } from "../agent/attachments.mjs";
@@ -32,6 +40,8 @@ const appearanceAssets = new Map([
 const workspaceShell = new URL("./web/index.html", import.meta.url);
 const assets = new Map([
   ...appearanceAssets,
+  ["/storage.js", [new URL("./web/storage.js", import.meta.url), "text/javascript"]],
+  ["/storage.css", [new URL("./web/storage.css", import.meta.url), "text/css"]],
   ["/", [workspaceShell, "text/html"]],
   ["/styles.css", [new URL("./web/styles.css", import.meta.url), "text/css"]],
   ["/navigation.js", [new URL("./web/navigation.js", import.meta.url), "text/javascript"]],
@@ -46,14 +56,33 @@ const assets = new Map([
   ["/workspace-shortcuts.js", [new URL("./web/workspace-shortcuts.js", import.meta.url), "text/javascript"]],
   ["/plugin-live.js", [new URL("./web/plugin-live.js", import.meta.url), "text/javascript"]],
   ["/wechat-compose.js", [new URL("./web/wechat-compose.js", import.meta.url), "text/javascript"]],
+  ["/wechat-tasks.js", [new URL("./web/wechat-tasks.js", import.meta.url), "text/javascript"]],
   ["/task-history.js", [new URL("./web/task-history.js", import.meta.url), "text/javascript"]],
+  ["/library.js", [new URL("./web/library.js", import.meta.url), "text/javascript"]],
+  ["/library-comparisons.js", [new URL("./web/library-comparisons.js", import.meta.url), "text/javascript"]],
+  ["/library.css", [new URL("./web/library.css", import.meta.url), "text/css"]],
+  ["/batches.js", [new URL("./web/batches.js", import.meta.url), "text/javascript"]],
+  ["/video-timeline.js", [new URL("../submissions/video-timeline.js", import.meta.url), "text/javascript"]],
+  ["/batches.css", [new URL("./web/batches.css", import.meta.url), "text/css"]],
   ["/goal-evidence.js", [new URL("./web/goal-evidence.js", import.meta.url), "text/javascript"]],
+  ["/video-notes/note-reference.js", [new URL("../video-notes/note-reference.js", import.meta.url), "text/javascript"]],
+  ["/goal-progress.js", [new URL("./web/goal-progress.js", import.meta.url), "text/javascript"]],
+  ["/goal-progress.css", [new URL("./web/goal-progress.css", import.meta.url), "text/css"]],
   ["/wiki.js", [new URL("./web/wiki.js", import.meta.url), "text/javascript"]],
   ["/wiki-tools.js", [new URL("./web/wiki-tools.js", import.meta.url), "text/javascript"]],
   ["/wiki-ui.js", [new URL("./web/wiki-ui.js", import.meta.url), "text/javascript"]],
   ["/wiki.css", [new URL("./web/wiki.css", import.meta.url), "text/css"]],
   ["/reading-title.js", [new URL("./web/reading-title.js", import.meta.url), "text/javascript"]],
+  ["/reading-share.js", [new URL("./web/reading-share.js", import.meta.url), "text/javascript"]],
+  ["/topics.css", [new URL("./web/topics.css", import.meta.url), "text/css"]],
+  ["/topic-tools.js", [new URL("./web/topic-tools.js", import.meta.url), "text/javascript"]],
+  ["/topics.js", [new URL("./web/topics.js", import.meta.url), "text/javascript"]],
+  ["/reading-topics.js", [new URL("./web/reading-topics.js", import.meta.url), "text/javascript"]],
+  ["/reading-playback.js", [new URL("./web/reading-playback.js", import.meta.url), "text/javascript"]],
+  ["/reading-feedback.js", [new URL("./web/reading-feedback.js", import.meta.url), "text/javascript"]],
   ["/reading-personal-text.js", [new URL("./web/reading-personal-text.js", import.meta.url), "text/javascript"]],
+  ["/reading-revision.js", [new URL("./web/reading-revision.js", import.meta.url), "text/javascript"]],
+  ["/reading-revision.css", [new URL("./web/reading-revision.css", import.meta.url), "text/css"]],
   ["/upload-preparation.js", [new URL("./web/upload-preparation.js", import.meta.url), "text/javascript"]],
   ["/upload-compression-worker.js", [new URL("./web/upload-compression-worker.js", import.meta.url), "text/javascript"]],
   ["/progress-time.js", [new URL("./web/progress-time.js", import.meta.url), "text/javascript"]],
@@ -80,9 +109,12 @@ async function readMediaLibrary(pathname, gzip) {
 const uuid = "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}";
 const noteId = new RegExp(`^${uuid}$`, "i");
 const taskPath = new RegExp(`^/api/tasks/(${uuid})(?:/(retry|summarize))?$`, "i");
-const goalPath = new RegExp(`^/api/goals/(${uuid})(?:/(interview|evidence))?$`, "i");
+const goalPath = new RegExp(`^/api/goals/(${uuid})(?:/(interview|evidence|progress|clips))?$`, "i");
 const feedbackPath = new RegExp(`^/api/reading-feedback/(${uuid})(/personal-text)?$`, "i");
+const revisionPath = new RegExp(`^/api/notes/(${uuid})/revisions$`, "i");
 const noteTitlePath = new RegExp(`^/api/notes/(${uuid})/title$`, "i");
+const sharingPath = new RegExp(`^/api/notes/(${uuid})/share$`, "i");
+const playbackPath = new RegExp(`^/api/notes/(${uuid})/playback(?:/annotations/([0-9a-f]{32}))?$`, "i");
 const readingPath = new RegExp(`^/(notes|transcripts)/(${uuid})/$`, "i");
 const mediaPath = /^\/uploads\/([0-9a-f]{64})$/;
 const resultPath = new RegExp(`^/results/(${uuid})/(video)?$`);
@@ -91,7 +123,6 @@ const pluginFrameRoute = /^\/api\/plugins\/([^/]+)\/pages\/([a-z0-9-]+)$/u;
 const remoteFrameRoute = /^\/plugin-frame\/([a-f0-9]{64})\/plugins\/([^/]+)\/pages\/([a-z0-9-]+)$/u;
 const signInPage = new URL("./web/sign-in.html", import.meta.url);
 const signInScript = new URL("./web/sign-in.js", import.meta.url);
-const feedbackScript = new URL("./web/reading-feedback.js", import.meta.url);
 const workspaceRequestScript = new URL("./web/workspace-request.js", import.meta.url);
 const uploadControlPath = /^\/internal\/runtime\/uploads\/(drain|resume)$/u;
 const uploadSessionPath = /^\/api\/upload-sessions\/([a-f0-9]{32})(\/complete)?$/u;
@@ -167,9 +198,12 @@ function webTask(task) {
     ...(has_transcript ? { transcript_url: `/transcripts/${task_id}/` } : {}) };
 }
 
-async function sendReadingPage(res, workbench, id, url, { feedback, ownerAccess, askAgent, refreshPlayback, signedUploadUrl }) {
+async function sendReadingPage(res, workbench, id, url, { ownerAccess, knowledgeAccess, askAgent, readingLinks, refreshPlayback, signedUploadUrl }) {
   const download = url.searchParams.get("download") === "html";
-  const html = await workbench.renderReadingPage(id, { online: !download, refreshPlayback, signedUploadUrl });
+  ownerAccess = Boolean(ownerAccess && !download && url.searchParams.get("preview") !== "share");
+  knowledgeAccess = ownerAccess && knowledgeAccess;
+  const html = await workbench.renderReadingPage(id, { online: !download, ownerAccess, refreshPlayback,
+    signedUploadUrl: ownerAccess ? undefined : signedUploadUrl });
   if (!html) throw error(404, "阅读页尚未生成。");
   if (download) {
     res.setHeader("Content-Disposition", `attachment; filename="video-note-${id.slice(0, 8)}.html"`);
@@ -177,11 +211,21 @@ async function sendReadingPage(res, workbench, id, url, { feedback, ownerAccess,
   }
   const parameters = new URLSearchParams(url.searchParams);
   parameters.set("download", "html");
-  const href = url.pathname + "?" + parameters.toString().replaceAll("&", "&amp;");
-  const ask = askAgent ? `<a href="/?agent-note=${id}#agent" target="_blank" rel="noopener noreferrer">问 Agent</a> ` : "";
-  let page = html.replace("</header>", () => `${ask}<a href="${href}" download>下载 HTML</a></header>`);
-  if (feedback) page = renderReadingFeedbackPanel(page, id, ownerAccess && Boolean(workbench.readingFeedback.savePersonalText));
+  const href = ownerAccess ? `/notes/${id}/?download=html` : url.pathname + "?" + parameters.toString().replaceAll("&", "&amp;");
+  let page = addReadingAction(html, `<a href="${href}" download>下载 HTML</a>`);
+  if (knowledgeAccess && askAgent) {
+    page = addReadingAction(page, `<a href="/?agent-note=${id}#agent" target="_blank" rel="noopener noreferrer">问 Agent</a>`);
+  }
+  if (ownerAccess) page = renderReadingShare(page, id, Boolean(readingLinks?.revoke));
+  if (ownerAccess && workbench.readingPlayback) page = renderReadingPlayback(page, id);
+  if (ownerAccess && workbench.readingFeedback) page = renderReadingFeedbackPanel(page, id, Boolean(workbench.readingFeedback.savePersonalText));
+  if (knowledgeAccess && workbench.noteRevisions) page = renderReadingRevisionEditor(page, id);
   if (ownerAccess && workbench.renameVideoNote) page = renderReadingTitleEditor(page, id);
+  if (knowledgeAccess && workbench.topics) page = renderReadingTopics(page, id);
+  if (knowledgeAccess && workbench.library && page.includes('id="personalPoints"')) {
+    page = page.replace("</head>", `<link rel="stylesheet" href="/library.css">
+      <script type="module" src="/library-comparisons.js" data-library-task="${id}"></script></head>`);
+  }
   return response(res, 200, "text/html", page);
 }
 
@@ -298,10 +342,19 @@ export function workspaceAccess(lanInterfaces = []) {
 }
 
 export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBytes, readingLinks, readingOnly = false, remoteWorkspace,
-  uploads = { active: 0, draining: false }, pluginWorkspaces = [], agentChat,
+  uploads = { active: 0, draining: false }, pluginWorkspaces = [], favorites, agentChat,
   wechatConversation = createWechatConversationViewer(dataDirectory) }) {
   const canOpenWorkspace = workspaceAccess(lanInterfaces);
+  const canUseKnowledge = req => remoteWorkspace ? remoteWorkspace.hasSession(req)
+    : !readingOnly && ["127.0.0.1", "::1"].includes(req.socket.remoteAddress?.replace(/^::ffff:/iu, "")) && canOpenWorkspace(req);
+  const readingId = workbench.resolveReadingId ?? (id => id);
   const forms = pluginForms();
+  const listGoals = workbench?.listGoals && (async () =>
+    (await workbench.listGoals()).map(({ id, title, active }) => ({ id, title, active })));
+  const batches = workbench.videoDiscovery && createVideoBatchRoutes({
+    discovery: workbench.videoDiscovery, favorites, dataDirectory, maxBytes, jsonBody, json,
+    upload: (res, action) => withUpload(res, uploads, action)
+  });
   let uploadingWechatAttachment = false;
   const resumable = dataDirectory && (uploads.resumable ??= createResumableVideoUploads({
     directory: join(dataDirectory, "uploads"), maxBytes,
@@ -318,10 +371,6 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
       const head = req.method === "HEAD";
       if (req.method === "GET" && url.pathname === "/workspace-request.js") {
         return response(res, 200, "text/javascript", await readFile(workspaceRequestScript, "utf8"));
-      }
-      const canUseFeedback = workbench.readingFeedback && (!readingOnly || remoteWorkspace);
-      if (canUseFeedback && req.method === "GET" && url.pathname === "/reading-feedback.js") {
-        return response(res, 200, "text/javascript", await readFile(feedbackScript, "utf8"));
       }
       const sharedPluginPage = pluginReadingRoute.exec(url.pathname);
       if (sharedPluginPage && (req.method === "GET" || head)) {
@@ -345,16 +394,18 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
       }
       const sharedResult = resultPath.exec(url.pathname);
       if (sharedResult && (req.method === "GET" || (head && sharedResult[2]))) {
-        const [, id, video] = sharedResult;
-        if (!readingLinks?.verify(id, url.searchParams)) throw error(403, "结果链接无效或已过期。请在微信里查询结果。");
+        const [, signedId, video] = sharedResult;
+        const id = readingId(signedId);
+        if (!readingLinks?.verify(signedId, url.searchParams, id)) throw error(403, "结果链接无效或已过期。请在微信里查询结果。");
         if (video) {
           const task = await workbench.getVideoTask(id);
           if (task.status !== "complete") throw error(404, "阅读页尚未生成。");
           return await streamVideo(req, res, task.source.platform === "upload" && await workbench.getUpload(task.source.id));
         }
-        const signedUploadUrl = `/results/${id}/video?${url.searchParams}`;
-        return await sendReadingPage(res, workbench, id, url, { feedback: canUseFeedback, refreshPlayback: true, signedUploadUrl,
-          ownerAccess: remoteWorkspace ? remoteWorkspace.hasSession(req) : !readingOnly && canOpenWorkspace(req) });
+        const signedUploadUrl = `/results/${signedId}/video?${url.searchParams}`;
+        const ownerAccess = canUseKnowledge(req);
+        return await sendReadingPage(res, workbench, id, url, { readingLinks, refreshPlayback: true, signedUploadUrl,
+          ownerAccess, knowledgeAccess: ownerAccess });
       }
       const pathname = url.pathname;
       const uploadSession = uploadSessionPath.exec(pathname);
@@ -425,11 +476,8 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
       const wikiRoute = workbench.wiki && (pathname === "/api/wiki" || pathname === "/api/wiki/source");
       const agentRoute = agentChat && ["/api/agent", "/api/agent/attachment"].includes(pathname);
       // A reading link, plugin frame token or LAN connection alone never grants access to private records.
-      const isOwner = () => remoteWorkspace ? remoteWorkspace.hasSession(req) : !readingOnly && canOpenWorkspace(req) &&
-        ["127.0.0.1", "::1"].includes(req.socket.remoteAddress?.replace(/^::ffff:/iu, ""));
-      if (wikiRoute || agentRoute) {
-        const owner = isOwner();
-        if (!owner || (mutation && !fromWorkspace)) throw error(403, agentRoute
+      if (wikiRoute || agentRoute || pathname === "/api/knowledge/topics" || pathname.startsWith("/api/library/")) {
+        if (!canUseKnowledge(req) || (mutation && !fromWorkspace)) throw error(403, agentRoute
           ? "请在本机或已登录的工作台使用 Agent 对话。" : "请在本机或已登录的工作台使用知识库。");
         res.setHeader("Cache-Control", "private, no-store");
       }
@@ -450,8 +498,9 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
           const data = agentChat.snapshot(url.searchParams.get("id"));
           const note = url.searchParams.get("note");
           if (note && noteId.test(note)) {
-            const title = workbench.readArchivedNote(note)?.title;
-            if (title) data.reference = { id: note, type: "task", title };
+            const id = readingId(note.toLowerCase());
+            const title = workbench.readArchivedNote(id)?.title;
+            if (title) data.reference = { id, type: "task", title };
           }
           return json(res, data);
         }
@@ -515,7 +564,13 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
           remoteSession: true, frameBase: "/plugin-frame/" + remoteWorkspace.frameKey(req),
         }) });
       }
+      if (pathname === "/api/storage" || pathname.startsWith("/api/storage/")) {
+        requireStorageOwner(req, remoteWorkspace);
+        const input = req.method === "POST" && await jsonBody(req, 256 * 1024);
+        return json(res, await storageRequest({ pathname, method: req.method, workbench, dataDirectory, input, uploads }));
+      }
       if (pathname === "/api/settings/video-storage" && workbench.videoStorage) {
+        if (mutation) requireStorageOwner(req, remoteWorkspace);
         if (req.method === "GET") return json(res, workbench.videoStorage());
         if (req.method === "PATCH") {
           const body = await jsonBody(req);
@@ -546,7 +601,7 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
             throw error(403, "表单已失效，请刷新页面后重试。");
           }
           form.delete("_workbench_form");
-          const next = await page.submit({ form });
+          const next = await page.submit({ form, listGoals });
           if (!(next instanceof URLSearchParams)) throw error(500, "插件未返回有效的页面参数。");
           const search = next.toString();
           res.writeHead(303, { Location: pathname + (search ? "?" + search : "") });
@@ -557,7 +612,8 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
           return response(res, 200, "text/html", shell.replace("<body>", '<body class="plugin-shell">'));
         }
         const formAction = page.submit && (!remoteWorkspace || remoteEdit) ? forms.issue(formScope, pathname) : undefined;
-        const html = await page.render({ searchParams: url.searchParams, workspacePath: workspace.path, formAction });
+        const html = await page.render({ searchParams: url.searchParams, workspacePath: workspace.path, formAction,
+          listGoals: readFrame ? undefined : listGoals });
         if (typeof html !== "string") throw error(500, "插件页面无法显示。");
         const formDestination = remoteEdit ? remoteWorkspace.origin + pathname : "'self'";
         const liveRegions = (!remoteWorkspace || remoteEdit) && page.liveRegions === true;
@@ -566,6 +622,32 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
         res.setHeader("Referrer-Policy", remoteEdit ? "same-origin" : "no-referrer");
         res.setHeader("Content-Security-Policy", `default-src 'none'; style-src 'unsafe-inline'; form-action ${formDestination}; base-uri 'none'; frame-ancestors 'self'; sandbox ${sandbox}`);
         return response(res, 200, "text/html", html);
+      }
+      if (pathname === "/api/wechat/health" && req.method === "GET") {
+        if (url.search) throw error(400, "微信收件状态不接收查询参数。");
+        return json(res, await wechatConversation.health());
+      }
+      if (pathname === "/api/wechat/tasks" && req.method === "GET") {
+        if (url.search) throw error(400, "微信待办不接收查询参数。");
+        return json(res, await wechatConversation.tasks());
+      }
+      if (pathname === "/api/wechat/notifications" && req.method === "GET") {
+        const before = url.searchParams.get("before");
+        const query = url.searchParams.get("q");
+        if (url.searchParams.size !== Number(before !== null) + Number(query !== null) ||
+            (before !== null && (!/^[1-9]\d*$/u.test(before) || !Number.isSafeInteger(Number(before)))) || query?.length > 200) {
+          throw error(400, "通知记录查询参数无效。");
+        }
+        return json(res, await wechatConversation.notifications({ before: before ? Number(before) : null, query: query ?? "" }));
+      }
+      if (pathname === "/api/wechat/notifications/retry" && req.method === "POST") {
+        if (req.headers["content-type"]?.split(";", 1)[0] !== "application/json") throw error(415, "请从微信通知记录重试。");
+        const body = await jsonBody(req);
+        if (url.search || !body || typeof body !== "object" || Object.keys(body).length !== 2 ||
+            typeof body.id !== "string" || !body.id || typeof body.version !== "string" || !/^[a-f0-9]{64}$/.test(body.version)) {
+          throw error(400, "微信消息编号或版本无效。");
+        }
+        return json(res, await wechatConversation.retry(body), 202);
       }
       if (pathname === "/api/wechat/capabilities" && ["GET", "PATCH"].includes(req.method)) {
         if (url.search) throw error(400, "微信助手的能力设置不接收查询参数。");
@@ -631,14 +713,50 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
         }
         return json(res, await wechatConversation.markSeen(body.through));
       }
+      if (pathname === "/api/knowledge/topics" && workbench.topics) {
+        const topics = workbench.topics;
+        if (req.method === "GET") {
+          if (!url.search) return json(res, topics.list());
+          if (url.searchParams.size === 1) {
+            if (url.searchParams.has("name")) return json(res, topics.read(url.searchParams.get("name")));
+            if (url.searchParams.get("view") === "pending") return json(res, topics.pending());
+            if (url.searchParams.get("view") === "check") return json(res, topics.check());
+          }
+          throw error(400, "请选择主题、来源检查或待核实问答。");
+        }
+        if (req.method === "POST" && !url.search) {
+          if (req.headers["content-type"]?.split(";", 1)[0] !== "application/json") {
+            throw error(415, "请从工作台整理片段。");
+          }
+          return json(res, topics.save(await jsonBody(req)));
+        }
+      }
+      if (workbench.library && (pathname === "/api/library/search" || pathname === "/api/library/comparisons")) {
+        if (req.method !== "POST" && !(pathname.endsWith("/comparisons") && req.method === "PUT")) {
+          throw error(405, "请从本人资料库查询或纠正。");
+        }
+        if (req.headers["content-type"]?.split(";", 1)[0] !== "application/json") throw error(415, "请使用资料库表单。");
+        const input = await jsonBody(req);
+        if (pathname.endsWith("/search")) return json(res, workbench.library.search(input));
+        if (req.method === "PUT") return json(res, workbench.library.correct(input ?? {}));
+        return json(res, workbench.library.comparisons(input?.task_id));
+      }
       if (pathname === "/api/goals") {
         if (req.method === "GET") return json(res, { goals: await workbench.listGoals() });
         if (req.method === "POST") return json(res, { goal: await workbench.saveGoal(await jsonBody(req)) }, 201);
       }
       const goalMatch = goalPath.exec(pathname);
       const goalAction = goalMatch?.[2]?.toLowerCase();
+      if (goalAction === "progress" && workbench.goalProgress) {
+        const id = goalMatch[1].toLowerCase();
+        if (req.method === "GET") return json(res, workbench.goalProgress.get(id));
+        if (req.method === "POST") return json(res, workbench.goalProgress.update(id, await jsonBody(req)));
+      }
+      if (goalAction === "clips" && req.method === "GET" && workbench.goalProgress) {
+        return json(res, { clips: workbench.goalProgress.clips(goalMatch[1].toLowerCase(), url.searchParams.get("q")) });
+      }
       if (goalAction === "evidence" && req.method === "GET" && workbench.getGoalEvidence) {
-        return json(res, workbench.getGoalEvidence(goalMatch[1].toLowerCase()));
+        return json(res, workbench.getGoalEvidence(goalMatch[1].toLowerCase(), url.searchParams.get("q") ?? ""));
       }
       if (goalAction === "interview" && ["GET", "POST"].includes(req.method)) {
         const result = req.method === "GET" ? await workbench.getGoalInterview(goalMatch[1])
@@ -672,6 +790,28 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
           return json(res, state, state.preparing ? 202 : 200);
         }
       }
+      const playback = playbackPath.exec(pathname);
+      if (playback && workbench.readingPlayback) {
+        const id = readingId(playback[1].toLowerCase());
+        const annotation = playback[2]?.toLowerCase();
+        const service = workbench.readingPlayback;
+        if (!annotation && req.method === "GET") return json(res, service.get(id));
+        if (annotation && req.method === "DELETE") return json(res, service.removeAnnotation(id, annotation));
+        if (req.method !== "PUT") throw error(405, "请使用阅读页保存进度或摘记。");
+        if (req.headers["content-type"]?.split(";", 1)[0] !== "application/json") {
+          throw error(415, "请使用阅读页保存进度或摘记。");
+        }
+        const input = await jsonBody(req);
+        return json(res, annotation ? service.saveAnnotation(id, annotation, input) : service.savePosition(id, input));
+      }
+      const sharing = sharingPath.exec(pathname);
+      if (sharing && readingLinks?.revoke && ["POST", "DELETE"].includes(req.method)) {
+        const id = readingId(sharing[1].toLowerCase());
+        if (!workbench.readArchivedNote(id)) throw error(404, "找不到已生成的阅读笔记。");
+        if (req.method === "POST") return json(res, { url: readingLinks.urlFor(id) });
+        readingLinks.revoke(id);
+        return json(res, { revoked: true });
+      }
       const noteTitleMatch = noteTitlePath.exec(pathname);
       if (noteTitleMatch && req.method === "PATCH" && workbench.renameVideoNote) {
         if (req.headers["content-type"]?.split(";", 1)[0] !== "application/json") {
@@ -682,6 +822,26 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
         if (!renamed) throw error(404, "找不到已生成的阅读笔记。");
         return json(res, renamed);
       }
+      const revision = revisionPath.exec(pathname);
+      if (revision && workbench.noteRevisions) {
+        // A review can expose private Wiki titles, even on a GET of an older revision.
+        if (!canUseKnowledge(req)) {
+          throw error(403, "请在本机或已登录的工作台修订笔记。");
+        }
+        const id = revision[1].toLowerCase();
+        if (req.method === "GET") {
+          const version = url.searchParams.get("version");
+          if (version !== null && !/^\d+$/u.test(version)) throw error(400, "请指定有效的笔记版本。");
+          return json(res, workbench.noteRevisions.read(id, version === null ? undefined : Number(version)));
+        }
+        if (req.method !== "PATCH") throw error(405, "请读取或修订笔记。");
+        if (req.headers["content-type"]?.split(";", 1)[0] !== "application/json") {
+          throw error(415, "请在阅读页提交修订。");
+        }
+        const result = workbench.noteRevisions.save(id, await jsonBody(req, 1024 * 1024));
+        return json(res, result, result.confirmation ? 409 : 200);
+      }
+      if (batches && await batches.handle(req, res, url)) return;
       if (req.method === "POST" && pathname === "/api/upload") {
         return await withUpload(res, uploads, () => acceptWebUpload(req, res, {
           name: url.searchParams.get("name"), workbench, dataDirectory, maxBytes, remote: Boolean(remoteWorkspace),
@@ -726,6 +886,9 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
         }
         return json(res, webTask(await workbench.submitVideo(input?.share_text)), 202);
       }
+      if (req.method === "GET" && pathname === "/api/task-board" && workbench.taskBoard) {
+        return json(res, await taskBoardPage(url.searchParams, workbench, wechatConversation, webTask));
+      }
       if (req.method === "GET" && pathname === "/api/tasks") {
         return json(res, { tasks: (await workbench.listTasks({ exportNote: false })).map(webTask),
           ...(workbench.videoDiscovery ? { discoveries: workbench.videoDiscovery.list() } : {}) });
@@ -750,6 +913,7 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
       if (task) {
         const [, id, action] = task;
         if (!action && req.method === "DELETE") {
+          requireStorageOwner(req, remoteWorkspace);
           if (!await workbench.deleteTask(id.toLowerCase())) throw error(404, "找不到这条投递。");
           return json(res, { deleted: true });
         }
@@ -774,8 +938,8 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
           const hasUpload = transcript.source.platform === "upload" && Boolean(await workbench.getUpload(transcript.source.id));
           return response(res, 200, "text/html", renderTimedTranscript(transcript, { hasUpload }));
         }
-        return await sendReadingPage(res, workbench, id.toLowerCase(), url,
-          { feedback: workbench.readingFeedback, ownerAccess: true, askAgent: agentChat && isOwner(), refreshPlayback: Boolean(remoteWorkspace) });
+        return await sendReadingPage(res, workbench, readingId(id.toLowerCase()), url,
+          { readingLinks, askAgent: Boolean(agentChat), ownerAccess: true, knowledgeAccess: canUseKnowledge(req), refreshPlayback: Boolean(remoteWorkspace) });
       }
       const media = mediaPath.exec(pathname);
       if (media && (head || req.method === "GET")) return await streamVideo(req, res, await workbench.getUpload(media[1]));
@@ -787,6 +951,7 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
       json(res, { error: { message: failure.code || failure instanceof TypeError ? "工作台处理出错，请查看电脑上的日志。" : failure.message } }, failure.statusCode || (failure.code ? 500 : 400));
     }
   });
+  if (batches) server.on("close", batches.close);
   server.setTimeout(10 * 60_000);
   return server;
 }

@@ -1,13 +1,18 @@
 import { createHash } from "node:crypto";
 import { verifyVideoReferences } from "./video-references.mjs";
 
+export const comparisonLimit = 8;
+export const comparisonLabels = {
+  covered: "相同做法", additional: "新增条件", different: "说法不同", unknown: "依据不足，待对照"
+};
+
 const segmenter = new Intl.Segmenter("zh", { granularity: "word" });
 const common = new Set("如何 这个 那个 一个 进行 可以 我们 视频 内容 方法 个人 关注 以及 的是 这些 相关 什么 学习 了解 the and for with this that how from video".split(" "));
 
-function compact(value, limit) {
+function compact(value, limit = Infinity) {
   if (typeof value !== "string") return "";
   const clean = value.replace(/(?:https?|file):\/\/[^\s<>]+/giu, "〔链接〕").replace(/\s+/gu, " ").trim();
-  return Array.from(clean).slice(0, limit).join("");
+  return clean.length > limit ? Array.from(clean).slice(0, limit).join("") : clean;
 }
 
 export function personalizationTerms(text) {
@@ -33,15 +38,43 @@ function overlap(left, right) {
   return matches;
 }
 
+// Score overlapping excerpts so a late mention in a long row can retain its original time range.
+export function relevantPassage(text, limit, relevance) {
+  if (text.length <= limit) return { text, score: relevance(text) };
+  const characters = [...text];
+  let best;
+  for (let i = 0; i < characters.length; i += Math.floor(limit * .75)) {
+    const passage = characters.slice(i, i + limit).join("");
+    const score = relevance(passage);
+    if (!best || score > best.score) best = { text: passage, score };
+    if (i + limit >= characters.length) break;
+  }
+  return best;
+}
+
 function validRange(row) {
   return Number.isFinite(row?.start) && Number.isFinite(row?.end) && row.start >= 0 && row.end > row.start;
 }
 
+function currentExcerpt(task, item) {
+  if (task?.status !== "complete" || !task.note || compact(task.note.title, 100) !== item.title) return false;
+  const same = row => row.start === item.start && row.end === item.end;
+  const matches = row => same(row) && compact([row.text, row.translation].join(" ")).includes(item.text);
+  return task.note.highlights.some(clip => same(clip) && compact([clip.title, clip.summary].join("。")).includes(item.text))
+    || task.note.cleaned_transcript?.some(matches) || task.transcript?.some(matches);
+}
+
 export function createPersonalizationContext({ goals, wiki, store }) {
   return function contextFor({ taskId, source, note }) {
-    const current = personalizationTerms([source?.title, note?.title, ...(note?.tags ?? []), compact(note?.summary, 900),
-      ...(note?.highlights ?? []).slice(0, 8).map(item => compact(`${item.title} ${item.summary}`, 220))].filter(Boolean).join(" "));
-    const active = goals.list().filter(goal => goal.active).map(goal => {
+    const availableGoals = goals.list().filter(goal => goal.active);
+    if (!availableGoals.length) return { goals: [], evidence: [] };
+    const focus = personalizationTerms([source?.title, note?.title, ...(note?.tags ?? []), note?.summary,
+      ...(note?.highlights ?? []).map(item => `${item.title} ${item.summary}`)].filter(Boolean).join(" "));
+    const current = new Set(focus);
+    for (const row of note?.cleaned_transcript ?? []) {
+      for (const term of personalizationTerms([row.text, row.translation].join(" "))) current.add(term);
+    }
+    const active = availableGoals.map(goal => {
       const data = { id: goal.id, title: compact(goal.title, 100), context: compact(goal.context, 240),
         experience: compact(goal.experience, 240), interests: compact(goal.interests, 240),
         outcome: compact(goal.plan?.outcome, 180),
@@ -50,42 +83,54 @@ export function createPersonalizationContext({ goals, wiki, store }) {
       return { data, terms, score: overlap(terms, current) };
     }).sort((a, b) => b.score - a.score).slice(0, 8);
     const selected = active.map(item => item.data);
-    if (!selected.length) return { goals: [], evidence: [] };
     const goalWords = new Set(active.flatMap(item => [...item.terms]));
+    const vocabulary = current.size <= 80 ? [...current] : null;
     function relevance(text) {
+      if (vocabulary) {
+        const normalized = text.normalize("NFKC").toLowerCase();
+        if (!vocabulary.some(term => normalized.includes(term))) return 0;
+      }
       const terms = personalizationTerms(text);
-      return 3 * overlap(terms, current) + overlap(terms, goalWords);
+      const shared = overlap(terms, current);
+      return shared && (shared + 3 * overlap(terms, focus) + 2 * overlap(terms, goalWords));
     }
 
     const candidates = [];
-    function consider(type, title, text, task_id, range, extra = 0) {
+    function consider(type, title, text, task_id, range, titleScore, best) {
       if (typeof task_id !== "string" || task_id.startsWith("ext-") || task_id === taskId || !validRange(range)) return;
-      const label = compact(title, 100);
-      const excerpt = compact(text, 300);
-      if (!label || !excerpt) return;
-      const score = 2 * relevance(excerpt) + relevance(label) + extra;
-      if (score) candidates.push({ score, ref: range, item: { type, title: label, text: excerpt, task_id, start: range.start, end: range.end } });
+      const passage = relevantPassage(compact(text), 260, relevance);
+      if (!title || !passage.text) return;
+      const score = 2 * passage.score + titleScore;
+      if (!score) return;
+      const item = { type, title, text: passage.text, task_id, start: range.start, end: range.end };
+      if (!best) return candidates.push({ score, item, ref: range });
+      // Highlight, cleaned and raw transcript rows may describe the same source range.
+      const same = best.findIndex(row => row.item.start === item.start && row.item.end === item.end);
+      if (same >= 0 && best[same].score >= score) return;
+      if (same >= 0) best.splice(same, 1);
+      best.push({ score, item });
+      best.sort((a, b) => b.score - a.score);
+      if (best.length > 2) best.pop();
     }
 
-    const archives = new Map();
-    function archive(id) {
-      if (!archives.has(id)) {
-        const task = store.findById(id);
-        archives.set(id, task?.status === "complete" && task.note ? task : null);
+    // Stream the complete archive one video at a time. Keep only its two strongest ranges.
+    for (const task of store.archivedContent(taskId)) {
+      const title = compact(task.note.title, 100);
+      const titleScore = relevance(title);
+      const best = [];
+      for (const clip of task.note.highlights) {
+        consider("note", title, [clip.title, clip.summary].join("。"), task.id, clip, titleScore, best);
       }
-      return archives.get(id);
-    }
-    for (const { task_id } of store.listArchivedSources().slice(0, 24)) {
-      if (task_id === taskId) continue;
-      const task = archive(task_id);
-      if (!task || task.id === taskId) continue;
-      for (const clip of task.note.highlights.slice(0, 12)) {
-        consider("note", task.note.title, [clip.title, clip.summary].join("。"), task.id, clip);
+      for (const rows of [task.note.cleaned_transcript, task.transcript]) {
+        for (const row of rows ?? []) {
+          consider("note", title, [row.text, row.translation].join(" "), task.id, row, titleScore, best);
+        }
       }
+      candidates.push(...best);
     }
 
-    const pages = wiki.names().map(name => ({ name, score: relevance(name) })).sort((a, b) => b.score - a.score);
-    for (const { name } of pages.slice(0, 64)) {
+    for (const name of wiki.names()) {
+      const titleScore = relevance(name);
       let page;
       try { page = wiki.read(name); }
       catch (error) {
@@ -97,26 +142,31 @@ export function createPersonalizationContext({ goals, wiki, store }) {
       const linked = page.goals?.some(id => selected.some(goal => goal.id === id));
       const extra = aliases + (linked ? 1 : 0);
       for (const point of page.points) {
-        for (const ref of point.refs) consider("wiki", name, point.text, ref.task_id, ref, extra);
+        for (const ref of point.refs) consider("wiki", name, point.text, ref.task_id, ref, titleScore + extra);
       }
       for (const entry of page.questions) {
-        const text = `问：${compact(entry.question, 90)} 答：${compact(entry.answer, 200)}`;
-        for (const ref of entry.refs) consider("wiki", name, text, ref.task_id, ref, extra);
+        const text = `问：${entry.question} 答：${entry.answer}`;
+        for (const ref of entry.refs) consider("wiki", name, text, ref.task_id, ref, titleScore + extra);
       }
     }
 
     const evidence = [];
     const counts = new Map();
     const ids = new Set();
-    const origins = new Map();
+    const sources = new Map();
     for (const { item, ref } of candidates.sort((a, b) => b.score - a.score)) {
       if (item.type === "wiki") {
-        try { item.task_id = verifyVideoReferences([ref], archive, origins)[0].task_id; }
-        catch (error) {
+        try {
+          const [verified] = verifyVideoReferences([ref], store.findById, sources);
+          if (verified.task_id === taskId) continue;
+          item.task_id = verified.task_id;
+        } catch (error) {
           if (error.code) throw error;
           continue;
         }
-        if (item.task_id === taskId) continue;
+      } else if (!currentExcerpt(store.findById(item.task_id), item)) {
+        // A correction or cleanup can land after the archive scan and before ranking finishes.
+        continue;
       }
       const group = item.type === "wiki" ? `wiki:${item.title}` : `note:${item.task_id}`;
       if ((counts.get(group) ?? 0) >= 2) continue;
@@ -125,7 +175,7 @@ export function createPersonalizationContext({ goals, wiki, store }) {
       ids.add(id);
       counts.set(group, (counts.get(group) ?? 0) + 1);
       evidence.push({ id, ...item });
-      if (evidence.length === 8) break;
+      if (evidence.length === comparisonLimit) break;
     }
     const mastery = [];
     const observations = [];

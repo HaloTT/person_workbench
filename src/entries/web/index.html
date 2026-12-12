@@ -3,17 +3,25 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
-  <meta name="theme-color" content="#f5f1f0">
+  <meta name="theme-color" content="">
   <meta name="referrer" content="same-origin">
   <title>工作台首页 · 视频工作台 · 个人工作台</title>
   <link rel="stylesheet" href="/appearance.css">
+  <script src="/appearance.js"></script>
   <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/topics.css">
+  <script type="module" src="/topics.js"></script>
+  <link rel="stylesheet" href="/goal-progress.css">
+  <link rel="stylesheet" href="/library.css">
+  <script type="module" src="/library.js"></script>
   <link rel="stylesheet" href="/wiki.css">
+  <link rel="stylesheet" href="/batches.css">
   <link rel="stylesheet" href="/agent.css">
   <link rel="stylesheet" href="/agent-attachments.css">
   <link rel="stylesheet" href="/agent-tools.css">
-  <script src="/appearance.js" defer></script>
   <script type="module" src="/navigation.js"></script>
+  <link rel="stylesheet" href="/storage.css">
+  <script type="module" src="/storage.js"></script>
   <script type="module" src="/app.js"></script>
   <script type="module" src="/wiki.js"></script>
   <script type="module" src="/agent.js"></script>
@@ -41,6 +49,7 @@
   <template id="video-storage-template">
     <section class="wb-video-settings" aria-labelledby="wb-video-storage-title">
       <h3 id="wb-video-storage-title">视频与存储</h3>
+      <a class="storage-open" href="/#storage">管理存储与备份 →</a>
       <form id="video-storage-form">
         <label for="video-retention-days">上传原片保留天数</label>
         <div class="wb-retention-fields">
@@ -200,13 +209,17 @@
         <span class="rail-label">工作区</span>
         <a class="rail-link" href="/" aria-current="page"><span class="rail-icon" aria-hidden="true">⌂</span>工作台首页</a>
         <a class="rail-link" href="/#agent"><span class="rail-icon" aria-hidden="true">✦</span>Agent 对话</a>
+        <a class="rail-link" href="/#library"><span class="rail-icon" aria-hidden="true">▥</span>资料库</a>
         <a class="rail-link" href="/#history"><span class="rail-icon rail-icon--list" aria-hidden="true"></span>最近任务</a>
+        <a class="rail-link" href="/#batches" id="batch-link" hidden><span class="rail-icon" aria-hidden="true">☷</span>收藏投递</a>
         <a class="rail-link" href="/#dashboard"><span class="rail-icon rail-icon--chart" aria-hidden="true"></span>图表看板</a>
         <a class="rail-link" href="/#goals"><span class="rail-icon" aria-hidden="true">◎</span>我的目标</a>
         <a class="rail-link" href="/#wiki"><span class="rail-icon" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M2 3q5-1 8 2 3-3 8-2v13q-5-1-8 1-3-2-8-1zM10 5v12"/></svg></span>知识库</a>
+        <a class="rail-link" href="/#knowledge"><span class="rail-icon" aria-hidden="true">▤</span>知识整理</a>
         <div id="plugin-menus"></div>
       </nav>
     </aside>
+  <main id="storage" hidden tabindex="-1" aria-label="存储与备份"></main>
   <main id="top" tabindex="-1">
     <header class="intro home-intro">
       <div><h1>工作台首页</h1><p id="home-date"></p></div>
@@ -235,7 +248,8 @@
     <section class="history home-card home-dashboard wb-glass" id="dashboard" aria-labelledby="dashboard-title" tabindex="-1">
       <div class="home-card-head"><span class="home-section-icon activity-icon rail-icon--chart" aria-hidden="true"></span><h2 id="dashboard-title">图表看板</h2></div>
       <div class="dashboard-body">
-        <p class="dashboard-context">最近任务 · 最多 50 条投递</p>
+        <p class="dashboard-context">全部投递 · 每条按笔记处理进度统计一次</p>
+        <p class="dashboard-context" id="archive-metrics" hidden></p>
         <p id="dashboard-notice" class="home-empty">正在读取任务…</p>
         <div id="dashboard-content" hidden>
           <dl class="dashboard-metrics" id="dashboard-metrics"></dl>
@@ -249,7 +263,7 @@
     </section>
     <section class="goals home-card wb-glass" id="goals" aria-labelledby="goals-title">
       <div class="history-head"><h2 id="goals-title">我的目标</h2><button id="new-goal" class="btn secondary" type="button" aria-controls="goal-form" aria-expanded="false" disabled>新增目标</button></div>
-      <p class="goal-intro">工作台参考进行中的目标来标注阅读重点。展开「掌握证据」可回看个人观察和首次自测。</p>
+      <p class="goal-intro">在目标对话中确认计划后，选择当前阶段并记录实践。阶段完成由你确认，已读和收藏不计入掌握证据。</p>
       <form id="goal-form" class="goal-editor" hidden>
         <fieldset id="goal-fields">
           <legend id="goal-editor-title">新增目标</legend>
@@ -285,11 +299,93 @@
       <button id="reload-goals" type="button" class="text-btn" hidden>重新读取目标</button>
       <ul id="goal-list" class="tasks" aria-label="已保存的目标"></ul>
     </section>
+    <section id="knowledge" class="home-card wb-glass topic-ui" aria-labelledby="topics-title" tabindex="-1">
+      <div class="history-head"><h2 id="topics-title">知识整理</h2><button type="button" id="topics-reload">刷新</button></div>
+      <div class="topic-actions" role="group" aria-label="整理视图">
+        <button type="button" data-topic-view="topics" aria-pressed="true">我的主题</button>
+        <button type="button" data-topic-view="pending" aria-pressed="false">待核实问答</button>
+        <button type="button" data-topic-view="check" aria-pressed="false">来源检查</button>
+      </div>
+      <p id="topics-status" role="status">从笔记中的重点片段或逐字稿选择「整理到主题」。</p>
+      <div id="topics-content"></div>
+    </section>
     <section class="history home-card wb-glass" id="history" aria-labelledby="history-title" tabindex="-1">
       <div class="history-head"><h2 id="history-title">最近任务</h2><button id="refresh" class="text-btn" type="button">刷新</button></div>
+      <div class="history-toolbar">
+        <div id="task-filters" class="dashboard-controls" role="group" aria-label="筛选任务">
+          <button type="button" data-filter="all" aria-pressed="true">全部</button>
+          <button type="button" data-filter="pending" aria-pressed="false">待处理</button>
+          <button type="button" data-filter="running" aria-pressed="false">运行中</button>
+          <button type="button" data-filter="complete" aria-pressed="false">已完成</button>
+        </div>
+        <span class="dashboard-context" id="history-total"></span>
+      </div>
       <div id="history-notice" class="history-notice" role="status">正在读取任务…</div>
       <ul class="tasks" id="tasks" aria-label="投递任务"></ul>
+      <nav id="history-pages" aria-label="任务分页" hidden>
+        <button type="button" class="text-btn" id="history-prev">上一页</button>
+        <span id="history-page"></span>
+        <button type="button" class="text-btn" id="history-next">下一页</button>
+      </nav>
     </section>
+    <section class="history home-card wb-glass" id="batches" aria-labelledby="batch-title" tabindex="-1" hidden>
+      <div class="history-head"><h2 id="batch-title">收藏投递</h2><button id="batch-refresh" class="text-btn" type="button">刷新记录</button></div>
+      <form id="batch-preview">
+        <label for="batch-folder">抖音收藏夹名称</label>
+        <div class="batch-controls">
+          <input id="batch-folder" type="text" maxlength="100" placeholder="留空预览最近收藏" autocomplete="off">
+          <button class="btn secondary" type="submit">预览收藏</button>
+        </div>
+        <p class="task-meta">填入完整名称后，工作台电脑会打开抖音窗口。留空时使用本机已授权的官方 CLI。只投递你勾选的作品。</p>
+      </form>
+      <div id="batch-choice" hidden>
+        <div class="batch-controls">
+          <strong id="batch-name"></strong>
+          <button id="batch-cancel" type="button" class="text-btn">关闭预览</button>
+        </div>
+        <button id="batch-confirm" type="button" class="btn secondary" hidden>已滚动到底，读取作品</button>
+        <ul id="batch-options" class="tasks" aria-label="收藏作品"></ul>
+        <div class="batch-controls">
+          <button id="batch-more" type="button" class="text-btn" hidden>加载更多收藏</button>
+          <button id="batch-all" type="button" class="text-btn" hidden>全选</button>
+          <button id="batch-submit" type="button" class="btn primary" hidden>投递所选</button>
+        </div>
+      </div>
+      <p id="batch-notice" class="form-message" role="status" hidden></p>
+      <h3 class="task-title">批次记录</h3>
+      <p id="batch-record-notice" class="task-meta" role="status" hidden></p>
+      <div id="batch-records"></div>
+      <div class="batch-controls">
+        <button id="batch-newer" class="text-btn" type="button" hidden>较新批次</button>
+        <button id="batch-older" class="text-btn" type="button" hidden>更早批次</button>
+      </div>
+    </section>
+  </main>
+  <main id="library" aria-labelledby="library-title" tabindex="-1" hidden>
+    <header class="home-intro"><h1 id="library-title">资料库</h1><button type="button" class="text-btn" id="library-clear">清空条件</button></header>
+    <form class="home-card wb-glass" id="library-form" role="search" autocomplete="off" method="post">
+      <div class="library-search">
+        <input name="query" id="library-query" type="search" maxlength="300" aria-label="资料关键词" placeholder="搜片段、笔记、问答…">
+        <button class="btn primary" type="submit">搜索</button>
+      </div>
+      <div class="library-filters">
+        <label>目标<select name="goal"><option value="">全部目标</option></select></label>
+        <label>来源<select name="source"><option value="">全部来源</option></select></label>
+        <label>标签<select name="tag"><option value="">全部标签</option></select></label>
+        <label>阅读状态<select name="read"><option value="">不限</option><option value="read">已读</option><option value="unread">未读</option></select></label>
+        <label>归档起日<input name="from" type="date"></label>
+        <label>归档止日<input name="to" type="date"></label>
+        <label>资料类型<select name="kind"><option value="">全部类型</option></select></label>
+      </div>
+    </form>
+    <p class="form-message" id="library-status" role="status"></p>
+    <button class="text-btn" type="button" id="library-retry" hidden>重新查询</button>
+    <div id="library-results"></div>
+    <nav id="library-pages" aria-label="资料库分页" hidden>
+      <button class="btn secondary" type="button" id="library-prev">上一页</button>
+      <span id="library-page"></span>
+      <button class="btn secondary" type="button" id="library-next">下一页</button>
+    </nav>
   </main>
   <main id="agent-page" hidden tabindex="-1"></main>
   <main id="wiki" tabindex="-1" hidden>
@@ -301,6 +397,25 @@
     <p id="wiki-status" role="status" hidden></p>
     <div id="wiki-content"></div>
   </main>
+  <dialog id="batch-recovery" class="wb-glass" aria-labelledby="recovery-title">
+    <form id="recovery-form">
+      <div class="history-head">
+        <h2 id="recovery-title">补交字幕或录播</h2>
+        <button class="text-btn" type="button" id="recovery-close">取消</button>
+      </div>
+      <a class="action-link" id="recovery-original" target="_blank" rel="noopener noreferrer"></a>
+      <label for="recovery-file">UTF-8 字幕（SRT、VTT）或录播（MP4、MOV、WebM、MKV）</label>
+      <input id="recovery-file" type="file" accept=".srt,.vtt,.mp4,.mov,.m4v,.webm,.mkv" required>
+      <video id="recovery-video" playsinline controls preload="metadata" hidden></video>
+      <p id="recovery-detail" class="task-meta" hidden></p>
+      <label for="recovery-duration">原作时长（秒）</label>
+      <input id="recovery-duration" type="number" min="0.001" step="any" placeholder="请打开原作核对后填写" required>
+      <label class="batch-check"><input type="checkbox" id="recovery-confirmed" required>我已核对开头、中段和结尾，确认是同一原作，时间码一致，没有增删片段或变速。</label>
+      <p class="task-meta">录播在本机转写。时间稿会交给笔记模型整理。</p>
+      <p id="recovery-notice" class="form-message" role="status" hidden></p>
+      <button type="submit" class="btn primary" id="recovery-submit" disabled>确认补交</button>
+    </form>
+  </dialog>
   <main id="plugin-workspace" class="plugin-workspace" tabindex="-1">
     <div class="plugin-status" id="plugin-status">
       <p id="plugin-message" role="status">正在读取插件页面…</p>

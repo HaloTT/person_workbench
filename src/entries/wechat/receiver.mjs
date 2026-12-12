@@ -25,6 +25,10 @@ import { createSuolShortener } from "./suol.mjs";
 import { compactVideoResultTitle } from "./video-result-title.mjs";
 import { createWechatAgentSteps } from "./agent-steps.mjs";
 import { knowledgeReply } from "./knowledge-reply.mjs";
+import { describeWechatGoal, practiceCommand, recordWechatPractice } from "./goal-practice.mjs";
+import { createReceiverHealth } from "./health.mjs";
+import { createDeliveryJournal, notificationScope } from "./notifications.mjs";
+import { createAnswerReceipts } from "./answer-receipts.mjs";
 
 const decisions = { reply: "直接回复这条消息", answer: "依据已核对的资料作答", result: "领取指定的视频笔记",
   goals: "查询当前目标", knowledge: "查询知识库与自测依据", assistant_status: "查询助手任务进度", development: "准备开发方案",
@@ -65,6 +69,9 @@ function actions(message, commands, conversationEnabled) {
   const direct = items.length === 1 && items[0]?.type === 1 && ![message, items[0], items[0].text_item]
     .some(item => item?.ref_msg || item?.quoted_item || item?.forward_msg);
   if (direct && text === "工作台登录") return [{ kind: "workspace-login", display: text }];
+  if (direct && practiceCommand.test(text)) return [{ kind: "conversation", text: text.slice(0, 6001), direct }];
+  const receipt = direct && /^(保存问答|撤销保存)\s*#\s*(\d{1,14})[。！!]?$/u.exec(text.normalize("NFKC"));
+  if (receipt) return [{ kind: "answer-receipt", undo: receipt[1] === "撤销保存", ticket: Number(receipt[2]), display: text }];
   const job = direct ? assistantRequest(text) : null;
   if (job?.mode === "development") return [{ kind: "development-plan", text: job.text, display: text }];
   const resume = direct ? /^继续开发任务\s*#?\s*(\d{1,14})[。！!]?$/u.exec(text.normalize("NFKC")) : null;
@@ -106,6 +113,8 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
     db.exec("ALTER TABLE inbox ADD COLUMN summary_started INTEGER NOT NULL DEFAULT 0");
   }
   const { record } = createWechatActivity(db);
+  const delivery = createDeliveryJournal(db);
+  const answers = createAnswerReceipts(db, account, workbench);
   const agentSteps = createWechatAgentSteps(db);
   const development = createDevelopmentJobs(db, { ...developmentClock,
     checkpointDirectory: join(resolve(dataDirectory ?? "."), "development-checkpoints", createHash("sha256")
@@ -157,11 +166,15 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
   const setMeta = (key, value) => db.prepare("INSERT OR REPLACE INTO meta VALUES(?,?)").run(key, value);
   const resumePluginImages = db.prepare(`UPDATE outbox SET
     state=CASE WHEN state='waiting_plugin_image' THEN 'pending_image' ELSE 'pending' END, attempts=0, next_try=0
-    WHERE state IN ('waiting_plugin_text','waiting_plugin_image') AND image_resume_until>=?`);
+    WHERE state IN ('waiting_plugin_text','waiting_plugin_image') AND image_resume_until>=?
+    AND (expires_at IS NULL OR expires_at>?) RETURNING id`);
   const resumeImageCards = db.prepare(`UPDATE outbox SET attempts=0,next_try=0
     WHERE state='pending_image' AND image_card_group IN (
       SELECT substr(key,length('image-cards:')+1) FROM meta WHERE key GLOB 'image-cards:*' AND value=?
-    )`);
+    ) AND expires_at>? RETURNING id`);
+  function resumeImages(now) {
+    for (const { id } of resumePluginImages.all(now, now)) delivery(id, "resumed");
+  }
   function transaction(fn) {
     db.exec("BEGIN IMMEDIATE");
     try { const result = fn(); db.exec("COMMIT"); return result; }
@@ -194,10 +207,10 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
           record(ticket, "incoming", "收到本人微信消息", display ?? action.text, { createdAt: message.create_time_ms });
           if (typeof message.context_token === "string" && message.context_token.length <= 8192 && message.context_token.trim() &&
               !/[\u0000-\u001f\u007f]/u.test(message.context_token)) {
-            resumeImageCards.run(getMeta("context_ticket"));
+            for (const { id } of resumeImageCards.all(getMeta("context_ticket"), Date.now())) delivery(id, "resumed");
             setMeta("context", message.context_token);
             setMeta("context_ticket", String(ticket));
-            resumePluginImages.run(Date.now());
+            resumeImages(Date.now());
           }
           if (blocked) {
             const body = capabilities ? disabledCapabilityMessage(capability) : settingsUnavailable;
@@ -447,11 +460,11 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
     if (workbench.listGoals) record(ticket, "tool", "读取工作台的目标与阶段");
     const active = (await workbench.listGoals?.() ?? []).filter(goal => goal.active);
     if (!active.length) return "你目前没有启用的目标。";
-    const descriptions = active.slice(0, 5).map((goal, index) => {
-      const stages = goal.plan?.stages?.slice(0, 4).map(stage => stage.title).join(" → ");
-      return `${index + 1}. ${goal.title}${goal.plan?.outcome ? "\n预期成果  " + goal.plan.outcome : ""}${stages ? "\n确认的阶段  " + stages : ""}`;
-    });
-    return ["你现在关注的目标", ...descriptions].join("\n\n").slice(0, 2800);
+    const visible = active.slice(0, 5);
+    const limit = Math.floor(2750 / visible.length);
+    const descriptions = await Promise.all(visible.map(async (goal, index) =>
+      `${index + 1}. ${await describeWechatGoal(goal, workbench.goalProgress, limit)}`));
+    return ["你现在关注的目标", ...descriptions].join("\n\n");
   }
 
   async function runWebSearch(row, query, signal) {
@@ -574,7 +587,8 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
     const notes = task.notes ?? [];
     const links = (task.candidates ?? []).map((url, index) => `待核实首发日期的候选 ${index + 1} ${url}`);
     const unavailable = notes.filter(note => !note.note_id).map(note => [note.error, note.original].filter(Boolean).join("\n"));
-    const state = task.status === "complete" ? (notes.length && notes.every(note => note.reused) ? "已复用已有笔记。" : "已完成。") :
+    const state = task.status === "complete" && unavailable.length ? `已完成 ${notes.length - unavailable.length}/${notes.length}，可在工作台逐条补救。` :
+      task.status === "complete" ? (notes.length && notes.every(note => note.reused) ? "已复用已有笔记。" : "已完成。") :
       task.status === "failed" ? "处理失败。" : "没有找到符合条件的原作。";
     return [label + " " + state, task.error, ...unavailable, ...links,
       links.length && task.status !== "complete" ? `可回复“解析候选 1 #搜${task.id}”。` : ""].filter(Boolean).join("\n");
@@ -664,12 +678,21 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
 
   async function processOne(signal, lane = "all") {
     const kinds = { control: "AND kind IN ('query','assistant-query','help','workspace-login','development-resume')", video: "AND kind IN ('url','media')",
-      conversation: "AND kind IN ('conversation','plugin-command','development-plan','development-confirmation')", assistant: "AND kind='assistant'",
+      conversation: "AND kind IN ('conversation','plugin-command','development-plan','development-confirmation','answer-receipt')", assistant: "AND kind='assistant'",
       discovery: "AND kind='discovery'" }[lane] || "";
     const row = db.prepare(`SELECT * FROM inbox WHERE (state='new' OR (state='tracking' AND next_check<=?)) ${kinds} ORDER BY next_check,ticket LIMIT 1`).get(Date.now());
     if (!row) return false;
     if (row.kind === "discovery") { await trackDiscovery(row, signal); return true; }
     if (row.kind === "plugin-command") { await processPluginCommand(row, signal); return true; }
+    if (row.kind === "answer-receipt") {
+      const { ticket, undo } = JSON.parse(row.payload);
+      const settings = readCapabilities();
+      const result = undo ? answers.undo(ticket) : !settings ? settingsUnavailable :
+        settings.videoLookup ? answers.save(ticket) : disabledCapabilityMessage("videoLookup");
+      record(row.ticket, "decision", undo ? "撤销问答保存" : "单次保存问答", result);
+      finish(row, result);
+      return true;
+    }
     if (row.kind === "workspace-login") {
       if (!remoteWorkspace) {
         finish(row, "当前未开启外网工作台登录。", null, false);
@@ -723,6 +746,16 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
         if (body) { finish(row, body); return true; }
       }
       if (row.kind === "conversation") {
+        if (direct === true && practiceCommand.test(text)) {
+          try {
+            const body = await recordWechatPractice({ workbench, capabilities, text,
+              messageId: [account.bot, account.owner, row.message_key] });
+            finish(row, body);
+          } catch (error) {
+            finish(row, error.code ? "暂时无法记录实践，请稍后重试。" : error.message, null, false);
+          }
+          return true;
+        }
         const history = capabilities.conversationHistory ? historyBefore(row.ticket) : [];
         if (direct === true && /^(?:那|那就|那你就|就)?(?:把|将)(?:这个|那个|这项|刚才的)功能补上[。！!]?$/u.test(text)) {
           if (!capabilities.development) finish(row, disabledCapabilityMessage("development"), null, true, rememberText);
@@ -795,15 +828,15 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
         }
         if (reply.action === "knowledge") {
           try {
+            let receipt;
             const body = await knowledgeReply({ searchKnowledge: workbench.searchKnowledge, query: reply.query, urlFor,
               answerRequested: reply.answerRequested, question: text, signal, generate, sourceFor: workbench.wiki?.external,
-              rememberAnswer: rememberText && workbench.rememberKnowledgeAnswer && (answer => {
-                if (!readCapabilities()?.conversationHistory || signal?.aborted) return;
-                return workbench.rememberKnowledgeAnswer({ ...answer, question: rememberText,
-                  messageId: JSON.stringify([account.bot, account.owner, row.message_key]) });
+              rememberAnswer: direct && workbench.rememberKnowledgeAnswer && (answer => {
+                if (signal?.aborted) return;
+                receipt = answers.offer(row.ticket, answer, capabilities.wikiAutoSave && readCapabilities()?.wikiAutoSave);
               }),
             });
-            finish(row, body, null, true, rememberText);
+            finish(row, receipt ? body + "\n\n" + receipt : body, null, true, rememberText);
           } catch {
             finish(row, "这次没能读取本地知识库，请稍后再查。", null, false, rememberText);
           }
@@ -918,7 +951,8 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
   }
 
   const expireNotices = db.prepare(`UPDATE outbox SET state='expired',body='',image=NULL,image_card=NULL,image_card_batch=NULL
-    WHERE expires_at<=? AND state IN ('pending','pending_image','waiting_plugin_text','waiting_plugin_image','undelivered')`);
+    WHERE expires_at<=? AND state IN ('pending','pending_image','waiting_plugin_text','waiting_plugin_image','undelivered')
+    RETURNING id`);
   const nextDelivery = db.prepare(`SELECT id, body, note_id, result_ticket, result_text, state, attempts, image_resume_until, expires_at, image_first,
       image IS NOT NULL AS has_image, CASE WHEN state='pending_image' AND image_card_group IS NULL THEN image END AS image,
       attachment, attachment_kind, image_card_group, image_card_batch
@@ -929,7 +963,7 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
       )
     ORDER BY id GLOB 'plugin:*', rowid LIMIT 1`);
   const deliverImageCards = createWechatImageCardDelivery({
-    db, account, transport, transaction, getMeta, setMeta, render: renderImageCards,
+    db, account, transport, transaction, getMeta, setMeta, delivery, render: renderImageCards,
   });
 
   async function resultText(row, task, ownUrl, ticket, signal) {
@@ -954,7 +988,9 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
 
   async function deliverOne(signal) {
     const now = Date.now();
-    expireNotices.run(now);
+    transaction(() => {
+      for (const { id } of expireNotices.all(now)) delivery(id, "expired");
+    });
     const context = getMeta("context");
     if (!context) return false;
     try { enqueueWebUploadResult(); }
@@ -964,6 +1000,7 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
     if (!row) return false;
     if (row.image_card_group) return deliverImageCards(row, signal);
     const imagePhase = row.state === "pending_image";
+    const step = imagePhase ? "image" : row.attachment ? "attachment" : row.note_id ? "note" : "text";
     const waitingPhase = imagePhase ? "waiting_plugin_image" : "waiting_plugin_text";
     if (row.image_resume_until !== null && row.image_resume_until < Date.now()) {
       db.prepare("UPDATE outbox SET state=? WHERE id=?").run(waitingPhase, row.id);
@@ -1009,19 +1046,26 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
       } else if (row.state === "pending_image") {
         await transport.sendImage({ bytes: row.image, context, clientId, signal:deliverySignal });
         if (row.image_first) {
-          db.prepare("UPDATE outbox SET state='pending', attempts=0, next_try=0 WHERE id=?").run(row.id);
+          transaction(() => {
+            db.prepare("UPDATE outbox SET state='pending', attempts=0, next_try=0 WHERE id=?").run(row.id);
+            delivery(row.id, "confirmed", step);
+          });
           return true;
         }
       } else {
         await transport.send(row.body, context, clientId, deliverySignal);
         if (row.has_image && !row.image_first) {
-          db.prepare("UPDATE outbox SET state='pending_image', attempts=0, next_try=0 WHERE id=?").run(row.id);
+          transaction(() => {
+            db.prepare("UPDATE outbox SET state='pending_image', attempts=0, next_try=0 WHERE id=?").run(row.id);
+            delivery(row.id, "confirmed", step);
+          });
           return true;
         }
       }
       transaction(() => {
         db.prepare("UPDATE outbox SET state='sent',image=NULL,attachment=NULL,result_text=NULL,body=CASE WHEN ? THEN '' ELSE body END WHERE id=?")
           .run(Number(loginCode), row.id);
+        delivery(row.id, "confirmed", step);
         const label = loginCode ? "微信已确认发送工作台登录码" :
           developmentPaused ? "微信已确认发送开发暂停通知" :
           continuedReply ? "微信已确认发送续办结果" :
@@ -1041,19 +1085,23 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
             image_resume_until=COALESCE(image_resume_until,?) WHERE id=?`)
             .run(waitingPhase, attempts, now + 3_600_000, row.id);
           // An owner message may already have arrived while this send was in flight.
-          if (getMeta("context_ticket") !== contextTicket) resumePluginImages.run(now);
+          delivery(row.id, "paused", step, error);
+          if (getMeta("context_ticket") !== contextTicket) resumeImages(now);
         });
         const code = Number.isSafeInteger(error.apiCode) ? `，微信返回码 ${error.apiCode}` : "";
         console.warn(`插件图文提醒的${imagePhase ? "图片" : "正文"}发送未获确认（第 ${attempts} 次${code}），等待本人新会话。`);
         return true;
       }
       const code = Number.isSafeInteger(error.apiCode) ? ` 微信返回码 ${error.apiCode}。` : "";
-      record(ticket, "error", paused ? "微信发送未获确认，已暂停" : "微信发送未获确认，等待重试", `第 ${attempts} 次尝试。` + code);
-      db.prepare(`UPDATE outbox SET state=?,attempts=?,next_try=?,
-        body=CASE WHEN ? THEN '' ELSE body END,result_text=CASE WHEN ? THEN NULL ELSE result_text END,
-        attachment=CASE WHEN ? THEN NULL ELSE attachment END WHERE id=?`)
-        .run(paused ? "undelivered" : row.state, attempts, Date.now() + 5000 * 2 ** attempts,
-          Number(loginCode && paused), Number(paused), Number(paused), row.id);
+      transaction(() => {
+        record(ticket, "error", paused ? "微信发送未获确认，已暂停" : "微信发送未获确认，等待重试", `第 ${attempts} 次尝试。` + code);
+        db.prepare(`UPDATE outbox SET state=?,attempts=?,next_try=?,
+          body=CASE WHEN ? THEN '' ELSE body END,result_text=CASE WHEN ? THEN NULL ELSE result_text END,
+          attachment=CASE WHEN ? THEN NULL ELSE attachment END WHERE id=?`)
+          .run(paused ? "undelivered" : row.state, attempts, Date.now() + 5000 * 2 ** attempts,
+            Number(loginCode && paused), Number(paused), Number(paused), row.id);
+        delivery(row.id, paused ? "paused" : "retry", step, error);
+      });
       console.warn(manual ? (paused ? "工作台消息未获微信确认，已暂停发送。" : "工作台消息暂未获微信确认，稍后重试。") :
         paused ? "微信回复未获确认，可在该会话发“查结果”重新获取。" : "微信回复暂未获确认，稍后重试。");
     }
@@ -1078,6 +1126,7 @@ export async function runReceiver({ account, directory, dataDirectory, signal })
   let workbench;
   let stopPlugins;
   let stopAgentPlugins;
+  let health;
   let remoteWorkspace;
   try {
     ({ workbench } = openLocalWorkbench({ summarize: summarizeWithCodex }));
@@ -1087,10 +1136,13 @@ export async function runReceiver({ account, directory, dataDirectory, signal })
     const shortenVideoUrl = readingLinks && process.env.WORKBENCH_WECHAT_VIDEO_SHORTLINK_PROVIDER === "suol"
       ? createSuolShortener({ origin: process.env.WORKBENCH_WECHAT_PUBLIC_BASE_URL }) : undefined;
     const receiver = createReceiver({ db, account, workbench, transport, dataDirectory,
-      urlFor: readingLinks?.urlFor, remoteWorkspace, shortenVideoUrl });
+      urlFor: readingLinks && (id => readingLinks.urlFor(workbench.resolveReadingId(id))), remoteWorkspace, shortenVideoUrl });
     if (shortenVideoUrl) console.log("微信视频解析短链已启用缩连网。");
-    stopPlugins = await startConfiguredPlugins({
+    health = createReceiverHealth(db);
+    const startup = startConfiguredPlugins({
       file: process.env.WORKBENCH_PLUGINS_FILE, signal: stop,
+      onStatus: health.plugin,
+      notificationScopeFor: id => notificationScope(id, account),
       notify: receiver.notify, readArchivedNote: workbench.readArchivedNote, listArchivedNotes: workbench.listArchivedNotes,
       scoreKnowledgeRelevance: workbench.wiki?.scoreKnowledgeRelevance,
       registerWechatCommand: receiver.registerWechatCommand,
@@ -1098,9 +1150,11 @@ export async function runReceiver({ account, directory, dataDirectory, signal })
       publishReadingPage: readingLinks && process.env.WORKBENCH_WECHAT_PUBLIC_PORT
         ? (pluginId, { id, html } = {}) => publishPluginReadingPage({ dataDirectory, readingLinks, pluginId, id, html })
         : undefined,
+    }).then(dispose => {
+      stopPlugins = dispose;
+      try { stopAgentPlugins = receiver.startAgentPlugins(directory, stop); }
+      catch { console.warn("网页 Agent 工具暂不可用，微信插件继续运行。"); }
     });
-    try { stopAgentPlugins = receiver.startAgentPlugins(directory, stop); }
-    catch { console.warn("网页 Agent 工具暂不可用，微信插件继续运行。"); }
     async function poll() {
       let delay = 1000;
       let connected = false;
@@ -1108,14 +1162,21 @@ export async function runReceiver({ account, directory, dataDirectory, signal })
         let batch;
         try { batch = await transport.updates(receiver.cursor(), stop); }
         catch (error) {
-          if (error.apiCode === -14) throw new Error("微信登录已失效，请运行 login 重新绑定。");
           if (stop.aborted) return;
+          if (error.apiCode === -14) {
+            health.update("rebind", "微信登录已失效，请在本机运行 pnpm wechat login 重新绑定。");
+            throw new Error("微信登录已失效，请运行 login 重新绑定。");
+          }
+          health.update("retrying", "收件暂不可用，正在重试。");
           console.warn("微信收件暂不可用，稍后重试。");
           await sleep(delay, undefined, { signal: stop });
           delay = Math.min(60_000, delay * 2);
           continue;
         }
+        // Poll immediately, but route messages only after command registrations settle.
+        if (batch.msgs?.length) await startup;
         receiver.accept(batch);
+        health.update("connected");
         if (!connected) {
           console.log("微信收件已连通。");
           connected = true;
@@ -1125,19 +1186,21 @@ export async function runReceiver({ account, directory, dataDirectory, signal })
       }
     }
     async function drain(operation) {
+      await startup;
       while (!stop.aborted) {
         if (!await operation(stop)) await sleep(350, undefined, { signal: stop });
       }
     }
     console.log("微信接收器已启动，只处理扫码者本人的私聊投递。");
     // Slow attachment downloads must not block a fresh query or receipt delivery.
-    loops.push(poll(), drain(s => receiver.processOne(s, "control")), drain(s => receiver.processOne(s, "video")),
+    loops.push(startup, poll(), drain(s => receiver.processOne(s, "control")), drain(s => receiver.processOne(s, "video")),
       drain(s => receiver.processOne(s, "discovery")),
       drain(s => receiver.processOne(s, "conversation")), drain(s => receiver.processOne(s, "assistant")), drain(receiver.deliverOne));
     await Promise.all(loops);
   } finally {
     controller.abort();
     await Promise.allSettled(loops);
+    health?.stop();
     try {
       try { await stopAgentPlugins?.(); }
       finally { await stopPlugins?.(); }

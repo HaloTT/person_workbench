@@ -95,11 +95,12 @@ export function createReadingFeedbackStore(db) {
     SELECT task_id, note_title, question_id, topic, goal_id, goal_title, correct, answered_at, evidence
     FROM observations
     WHERE ($goalId IS NULL OR goal_id = $goalId)
+      AND ($ids IS NULL OR task_id IN (SELECT value FROM json_each($ids)))
       AND NOT EXISTS (
         SELECT 1 FROM json_each($terms) WHERE
           instr(lower(topic || ' ' || coalesce(note_title, '') || ' ' || coalesce(goal_title, '') || ' ' || quote), value) = 0
       )
-    ORDER BY answered_at DESC, sequence DESC LIMIT $limit
+    ORDER BY answered_at DESC, sequence DESC LIMIT $limit OFFSET $offset
   `);
 
   function requireArchived(taskId) {
@@ -161,13 +162,14 @@ export function createReadingFeedbackStore(db) {
     return get(taskId);
   }
 
-  function listEvidence({ goalId = null, query = "", limit = 100 } = {}) {
+  function listEvidence({ goalId = null, query = "", limit = 100, ids = null, offset = 0 } = {}) {
     const terms = Array.isArray(query) ? query : [query];
     if ((goalId !== null && !nonempty(goalId)) || terms.some(term => typeof term !== "string") ||
-        !Number.isSafeInteger(limit) || limit < 0 || limit > 250) {
+        !Number.isSafeInteger(limit) || limit < 0 || limit > 250 || !Number.isSafeInteger(offset) || offset < 0) {
       throw feedbackError(400, "请输入知识点查询词和有效的查询数量。");
     }
-    return evidenceRows.all({ goalId, terms: JSON.stringify(terms.map(term => term.trim().toLowerCase())), limit })
+    return evidenceRows.all({ goalId, ids: ids && JSON.stringify(ids), offset,
+      terms: JSON.stringify(terms.map(term => term.trim().toLowerCase())), limit })
       .map(row => ({ ...row, correct: Boolean(row.correct), evidence: JSON.parse(row.evidence) }));
   }
 

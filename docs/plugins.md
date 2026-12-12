@@ -22,14 +22,22 @@
 
 ## 插件模块
 
-本机 ES 模块导出 `start({config, workspacePath, signal, notify, readArchivedNote, listArchivedNotes, scoreKnowledgeRelevance, generateStructured, publishReadingPage, registerWechatCommand, registerWechatAgentTool})`。可在其中安排定时任务，并返回可选的清理函数。退出或停用时，主体先触发 `signal`，再等待清理完成。请让启动尽快返回，并让后台请求和等待响应 `signal`。
+本机 ES 模块导出 `start({config, workspacePath, signal, notify, notificationScope, readArchivedNote, listArchivedNotes, scoreKnowledgeRelevance, generateStructured, publishReadingPage, registerWechatCommand, registerWechatAgentTool})`。可在其中安排定时任务，并返回可选的清理函数。退出或停用时，主体先触发 `signal`，再等待清理完成。请让启动尽快返回，并让后台请求和等待响应 `signal`。
+
+0.1.0 开发版为 `start` 与 `createWebWorkspace` 增加可选字符串 `notificationScope`，用于区分插件实例和微信绑定。相同插件使用同一机器人和收件人时，重新登录后值不变。更换实例、机器人或收件人后值不同。网页未绑定、读取失败或旧版主体可能没有此属性。仅用于比较相等性，请勿作为访问凭据、写进通知正文或显示在页面上。
+
+需要把待发内容存到次日的插件，可参考[主题晨报](../plugins/topic-brief/brief.mjs)。首次保存待发记录时一并保存作用域。重启后，只有作用域一致才向该绑定补发。若旧记录无法确定原收件人，请暂停并在本人页注明原因。无需跨进程补发的插件可忽略此属性。页面可在显示状态时重新读取参数对象上的 `notificationScope` 以匹配当前绑定。
 
 0.1.0 开发版为明确配置 `"useWiki": true` 的受信插件提供可选的 `await scoreKnowledgeRelevance(["剪辑采访中的停顿"])`。传入至多 2000 段候选文章文本，每段至多 2000 字符。返回同序数字数组。命中活跃目标下待复核的知识点得 2，只有收录、阅读或自述记录得 1，其余得 0。只在本机做词语匹配，不返回个人原文。分数也能反映用户兴趣，仅对可信模块开启。输入无效、插件停用或读取失败时抛错。旧版主体或未开启时服务为空，建议保留原有排序。可参考[主题晨报](../plugins/topic-brief/brief.mjs)。
 
+0.1.0 开发版中，各实例并发启动，每个实例有独立的取消信号和 15 秒启动期限。启动抛错、模块无法加载或异步启动超时会撤销该实例的微信指令和工具，正常实例及微信收件继续运行。重复 ID 的实例都跳过，避免误用同一份事件记录。启动阶段已经入队的通知按原 ID 去重。微信浮窗的「收件状态」记录最近一次成功启动时间和失败环节，页面菜单只代表网页模块可用性。插件仍与主体共用 Node.js 进程，请勿在启动函数中同步阻塞事件循环。
+
 0.1.0 开发版开始向 `start` 提供 `workspacePath`，值与该实例页面的 `render` 收到的路径一致，形如 `/plugins/example-notice`。路径里的实例 ID 已进行 URL 编码。插件发布同站阅读页时，可在该路径后追加自己声明的页面 ID，例如 `${workspacePath}/history`，让读者打开对应的工作台页面。外网工作台的登录要求照常生效。兼容早期主体时，先检查 `workspacePath` 是否存在，再显示此入口。
 
-- `await notify({id, text, image?, imageFirst?, expiresAt?})` 接收非空的事件 ID 和正文。正文可包含完整的 HTTPS 链接。需要配图时传入 `image: {bytes, mimeType: "image/png"}`，其中 `bytes` 是最多 100 MiB 的 PNG 文件内容（`Uint8Array` 或 Node.js `Buffer`）。正文和图片一起入队，默认先发正文。传入 `imageFirst: true` 时，微信确认收到图片后再发正文。`expiresAt` 使用 Unix 毫秒时间戳，到期后丢弃待送达的正文或图片，事件 ID 继续用于去重。依赖图文顺序或到期行为的插件需要同时部署支持相应字段的主体版本。
+- `await notify({id, text, image?, imageFirst?, triggeredAt?, expiresAt?})` 接收非空的事件 ID 和正文。正文可包含完整的 HTTPS 链接。需要配图时传入 `image: {bytes, mimeType: "image/png"}`，其中 `bytes` 是最多 100 MiB 的 PNG 文件内容（`Uint8Array` 或 Node.js `Buffer`）。正文和图片一起入队，默认先发正文。传入 `imageFirst: true` 时，微信确认收到图片后再发正文。`expiresAt` 使用 Unix 毫秒时间戳，到期后丢弃待送达的正文或图片，事件 ID 继续用于去重。依赖图文顺序或到期行为的插件需要同时部署支持相应字段的主体版本。
 - 通知返回 `{id, status}`，其中 `queued` 表示已入队，`duplicate` 表示同一插件已使用过该 ID。重复提交保留首次的正文和配图。输入无效或入队失败会抛错，修正后可用原 ID 重试。未取得本人会话时，接收器保留待发内容。服务拒绝请求或同一步骤连续三次失败后，接收器暂停发送。
+- 0.1.0 开发版支持在 `notify` 中附加可选的 `triggeredAt`，传入正整数 Unix 毫秒时间戳。如有 `expiresAt`，触发时间须早于它。图卡使用已有的 `imageCard.triggeredAt`。原有调用可保持不变。事件编号会出现在本人通知记录中，请使用不含凭据或临时链接的稳定编号。对时效性消息显式传入 `expiresAt`，避免过期补发。
+- 浮窗「通知记录」按插件实例与事件编号显示触发、入队、分步发送确认、暂停、恢复和过期。缺失的历史时间显示未知。可在网页重试有失败记录且仍有效的纯文字提醒，重复操作只恢复一次。图文和合图仍遵循下述会话恢复规则。已确认的步骤不会再次发送。
 - 图片卡片提醒可传入 `imageCard: { group, title, detail, triggeredAt }`，同时提供 `image`、`text` 和 `expiresAt`。分组、标题、摘要须非空，长度上限分别为 80、120、600。触发时间是早于到期时间的 Unix 毫秒时间戳。支持该字段的主体使用本机 Chromium 给图加上标题、摘要和北京时间，微信只发送图片。同一插件同一分组中已可发送的提醒立即按触发时间合图，每张最多容纳 16 条，后续到队的提醒进入下一张。旧版主体按原有图文流程发送。
 - 微信拒发合图后，该组等待本人发来含有效会话凭证的新消息。恢复时汇总仍有效的待发提醒，到期记录直接丢弃。对微信尚未确认的发送沿用原消息编号，独立重试以免重复发送。
 - 微信的会话回复、投递回执和本人手动消息优先发送。已开始发送的插件图片或正文会完成当前步骤，再处理下一条。
@@ -51,6 +59,8 @@ const { notes, nextCursor } = await listArchivedNotes({ ...window, limit: 10 });
 图片参数在包含图片通知扩展的 0.1.0 开发版中可用。原有 `notify({id, text})` 调用和升级前已入队的文字通知可继续使用。在合成示例同时设置 `"readingPage": true` 和 `"image": true`，即可用独立的示例 ID 验证带链接的正文与 PNG 图片。
 
 ### 本人微信指令
+
+0.1.0 开发版中，本人直接发送的「记录实践｜」或「记录实践|」开头的文字由主体处理，不参与插件指令匹配。支持的视频链接和附件仍按原有投递流程处理。详见[目标进度和实践记录](goal.md)。
 
 本版微信接收器提供 `registerWechatCommand({ match, handle })`。每个插件可在启动时注册一个处理函数。`match` 使用不带 `g`、`y` 的正则，可覆盖多种自然语句。无效或重复注册会抛出错误。支持旧版主体时用可选调用 `registerWechatCommand?.(...)`。原有插件可以继续只使用通知等服务。
 
@@ -103,7 +113,16 @@ registerWechatAgentTool?.({
 
 ### 网页菜单与子页面
 
-插件可以额外导出 `createWebWorkspace({ config, dataDirectory })`，返回 `{ title, pages }`。标题是一级菜单名称。子页面按声明的顺序排列，点击一级菜单会打开第一个子页面。
+插件可以额外导出 `createWebWorkspace(api)`，返回 `{ title, pages }`。标题是一级菜单名称。子页面按声明的顺序排列，点击一级菜单会打开第一个子页面。可以从 `api` 取得 `config`、`dataDirectory`、`notificationStatus`、`notificationScope`、`readPublishedPage` 和 `scoreKnowledgeRelevance`。在 `render` 中读取 `api.notificationScope` 可反映最新的微信绑定。在入口解构这个值只会拿到启动时的绑定。
+
+0.1.0 开发版仅向配置文件中明确开启 `"useWiki": true` 的插件页面提供可选的 `scoreKnowledgeRelevance`，参数、权限和降级方式与上文后台服务相同。可用它让页面试跑与后台出刊使用相同排序。表单提交不能授予这项权限。
+
+0.1.0 开发版增加两个只读服务，均按插件实例隔离。旧版主体上用可选调用兼容，原有插件不需要修改。请在页面渲染时读取最新状态。
+
+- `notificationStatus(id)` 同步查询本插件传给 `notify` 的事件编号，返回 `{ status, queuedAt, sentAt }`。状态为 `queued`、`paused`、`sent`、`expired` 或 `unknown`。时间使用 Unix 毫秒，无记录时为 `null`。绑定不可用、编号无效、找不到事件或查询失败时状态为 `unknown`。`sent` 表示微信已确认全部发送步骤，无法据此判断本人是否阅读。
+- `await readPublishedPage(id)` 按本插件传给 `publishReadingPage` 的原页面 ID 读取首次成功归档的 HTML。文件不存在返回 `null`，无效 ID 或其他读取错误会抛错。它不签发或延长公开链接。请在原有本人工作台访问限制内显示旧刊。归档与通知分别判定，同一 ID 的页面存在也不能推断微信发送成功。
+
+合成示例的「通知状态」页面演示如何在同一实例中分别检查原稿与通知。
 
 每个页面声明 `{ id, title, render }`。页面 ID 只用小写英文字母、数字和连接号。调用 `render({ searchParams, workspacePath })` 返回单文件 HTML，可异步。日期等筛选参数通过 `URLSearchParams` 读取。插件可使用 GET 表单以及指向 `workspacePath` 下其他页面的链接。页面在受限框架里显示，可使用内联 CSS，站点结构、导航与访问限制由主体管理。历史数据和业务查询由插件负责。没有提供子页面的已安装插件仍出现在菜单中。
 
@@ -112,6 +131,8 @@ registerWechatAgentTool?.({
 需要接收文件的页面可在支持文件表单的 0.1.0 开发版中声明 `multipartForm: true`。使用 `enctype="multipart/form-data"` 提交时，`submit` 收到移除 token 的 `FormData`，可从中读取 `File`。请求体上限为 8 MiB 加 64,000 字节表单开销，超限返回 413。插件应校验文件个数、类型、大小与内容。该页面仍可接收普通表单，普通提交继续使用 `URLSearchParams`。在插件配置中把单独的文件表单示例添加为一个条目，即可运行网页测试。 [local-file-form-plugin.mjs](../examples/local-file-form-plugin.mjs)
 
 外网插件页默认只读，`formAction` 为空。有 `submit` 的页面可单独声明 `remoteForm: true`，允许已登录的本人通过工作台菜单提交该页表单。主体将凭据绑定到当前登录会话和页面，每次提交都校验会话。此时页面使用允许同源表单的无脚本框架，表单只能提交到该页的 `formAction.path`。只读框架链接和微信分享的阅读页沿用原有权限。
+
+0.1.0 开发版在本机网页和已登录的本人表单中为 `render` 和 `submit` 提供可选的 `await listGoals()`。按工作台顺序取得本人目标的 `{ id, title, active }` 数组，含暂停的目标。该服务只读，查询失败会抛错。外网只读框架和旧主体不提供此服务。先检查函数是否存在，缺失或失败时停用依赖目标的操作。插件保存关联前应在提交时重新核对目标编号和可用状态。[主题晨报](../plugins/topic-brief/workspace.mjs) 使用该服务按目标收藏原文，关联记录保留在插件内。
 
 例如，一个插件可以只为设置页声明远程编辑。渲染函数收到 `formAction` 时显示表单，其他情况下显示已保存的设置。
 

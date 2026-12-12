@@ -1,0 +1,48 @@
+.goal-progress, .goal-progress fieldset {
+  grid-column: 1 / -1; padding: 0; margin: 0; border: 0; min-width: 0;
+  font-size: .9rem; overflow-wrap: anywhere;
+}
+.goal-progress fieldset { display: grid; grid-template-columns: minmax(0, 1fr); gap: .8rem; }
+.goal-progress .practice-actions, .goal-progress .practice-stages {
+  display: flex; align-items: center; flex-wrap: wrap; gap: .45rem .7rem;
+}
+.goal-progress [hidden] { display: none; }
+.goal-progress .btn { max-width: 100%; padding-inline: .85rem; font-size: .88rem; }
+.goal-progress .practice-stages .btn { text-align: start; font-weight: 550; }
+.goal-progress .practice-stages [aria-pressed="true"] {
+  color: var(--wb-accent); background: var(--ui-wash); border-color: currentColor; font-weight: 700;
+}
+.goal-progress .practice-summary, .goal-progress .practice-context {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr)); gap: .85rem 1.2rem;
+}
+.goal-progress .practice-summary { padding: .8rem 1rem; border-radius: .65rem; background: var(--wb-glass-overlay); }
+.goal-progress h4 { font-size: .88rem; margin: 0; }
+.goal-progress .practice-summary h4 { color: var(--muted); font-size: .8rem; margin-bottom: .2rem; }
+.goal-progress ul { list-style: none; margin: 0; padding: 0; }
+.goal-progress li { min-width: 0; }
+.goal-progress li + li { margin-top: .4rem; }
+.goal-progress .action-link { text-align: start; padding-inline: 0 .4rem; }
+.goal-progress .practice-review { margin-top: .4rem; font-size: .86rem; }
+.goal-progress .practice-review p { white-space: pre-wrap; }
+.goal-progress summary { min-height: 44px; padding-block: .65rem; cursor: pointer; color: var(--wb-accent); }
+.goal-progress .practice-form {
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: .65rem;
+  background: var(--wb-glass-overlay); padding: clamp(.65rem, 2vw, 1.2rem); border-radius: .75rem;
+}
+.goal-progress label { display: grid; gap: .25rem; min-width: 0; font-size: .86rem; font-weight: 600; }
+.goal-evidence-search { display: flex; gap: .5rem; flex-wrap: wrap; margin-bottom: .7rem; }
+.goal-evidence-search input { flex: 1 1 12rem; }
+.goal-progress input, .goal-progress textarea, .goal-evidence-search input {
+  display: block; width: 100%; min-width: 0; padding: .6rem .75rem; font-size: 1rem; font-weight: 400;
+  min-height: 44px; color: var(--wb-text); background: var(--ui-input); border: 1px solid var(--line); border-radius: .55rem;
+}
+.goal-progress textarea { min-height: 6rem; }
+.goal-progress .practice-search, .goal-progress .practice-clips li {
+  display: flex; gap: .5rem; flex-wrap: wrap; align-items: end; justify-content: space-between;
+}
+.goal-progress .practice-search label { flex: 1 1 12rem; }
+.goal-progress .practice-clips li { align-items: center; }
+.goal-progress .practice-clips li > :first-child { flex: 1; min-width: 0; justify-content: flex-start; }
+.goal-progress .practice-clips:empty { display: none; }
+.goal-progress .form-message { scroll-margin-block: 6rem; }
+.goal-progress :is(input,textarea,button,a,summary) { scroll-margin: 6rem 0 calc(1rem + env(safe-area-inset-bottom)); }

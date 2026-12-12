@@ -6,6 +6,8 @@ import { openStore } from "./submissions/store.mjs";
 import { createWorkbench } from "./submissions/workbench.mjs";
 import { makeUploadRendition } from "./submissions/upload-rendition.mjs";
 import { createKnowledgeWiki } from "./knowledge/wiki.mjs";
+import { createTopicOrganizer } from "./knowledge/topics.mjs";
+import { createLibrary } from "./knowledge/library.mjs";
 import { createWikiService } from "./knowledge/wiki-service.mjs";
 import { searchWechatWeb } from "./entries/wechat/web-search.mjs";
 import { createKnowledgeSearch } from "./knowledge/search.mjs";
@@ -33,12 +35,14 @@ export function openLocalWorkbench(options = {}) {
     store, dataDirectory, personalizationContext: createPersonalizationContext({ goals: store.goals, wiki, store }),
     goalInterviews: createGoalInterviewService({ goals: store.goals, generateTurn: generateGoalInterviewTurn }),
     readingFeedback: createReadingFeedbackService({ store }), searchKnowledge, wiki: wikiService,
-    rememberKnowledgeAnswer: wiki.rememberAnswer,
+    library: createLibrary({ wiki, store }),
+    rememberKnowledgeAnswer: wiki.rememberAnswer, forgetKnowledgeAnswer: wiki.forgetAnswer,
     recommend: recommendWithCodex,
     extractShareUrl: extractPublicVideoUrl, resolveSource: resolvePublicVideo, transcribe: transcribePublicVideo,
     enableDiscovery: true, makeUploadRendition, ...options
   });
   workbench.sharedAgentMemories = () => sharedAgentMemories(dataDirectory);
   workbench.agentWikiPage = name => wiki.read(name);
+  workbench.topics = createTopicOrganizer({ wiki, store });
   return { workbench, dataDirectory };
 }

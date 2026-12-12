@@ -70,6 +70,7 @@ async function fixture(t) {
     { ticket: 22, text: "合成问题", reply: "合成答案", state: "replied", replyState: "sent" }
   ];
   const wechatConversation = {
+    health: () => ({ available: true, health: { status: "connected", plugins: [], success: Date.now() } }),
     read: () => ({ available: true, unread: 0, entries }),
     send: message => sent.push(message)
   };

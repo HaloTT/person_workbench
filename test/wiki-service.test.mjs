@@ -48,6 +48,22 @@ function fixture(t, { worker = false } = {}) {
   return { archive, service, wiki, store, action, calls, file, dataDirectory, goal, propose: item => { override = item; } };
 }
 
+test("undo does not bring back a citation to a removed video or change other pages", async t => {
+  const { archive, wiki, store } = fixture(t);
+  const id = await archive();
+  const create = name => wiki.save({ name, points: [{ text: claim, refs: [{ task_id: id, start: 1.5, end: 3 }] }] });
+  const a = create("校对实例");
+  const b = create("字幕方法");
+  const record = wiki.commit([a, b].map(page => ({ name: page.name, remove: true, base_revision: page.revision })));
+  const find = store.findById;
+  store.findById = key => key === id ? undefined : find(key);
+  assert.throws(() => wiki.undo(record), /历史出处无法核对/);
+  assert.deepEqual(wiki.names(), []);
+  store.findById = find;
+  wiki.undo(record);
+  assert.equal(wiki.names().length, 2);
+});
+
 test("a finished note triggers automatic Wiki ingestion independently of the reading page", async t => {
   const { service, archive, wiki, action, dataDirectory, propose, calls, goal } = fixture(t, { worker: true });
   const a = await archive();

@@ -132,14 +132,16 @@ export function createKnowledgeWiki({ dataDirectory, store, transfer = createWik
     return matches;
   }
 
-  const journal = createWikiJournal({ directory, dataDirectory, names, read, pageName, revision, atomic: store.wikiState?.atomic });
+  const atomic = store.wikiState?.atomic ?? (fn => fn());
+  const journal = createWikiJournal({ directory, dataDirectory, names, read, pageName, revision, atomic });
 
   function commit(changes, action = "保存") {
-    return journal.commit(changes.map(input => {
+    // Keep reference verification and the write in one transaction with archive cleanup.
+    return atomic(() => journal.commit(changes.map(input => {
       if (input.remove) return { name: pageName(input.name), base: input.base_revision, markdown: null };
       const { page, sourceTitle } = verifiedPage(input);
       return { name: page.name, base: input.base_revision, markdown: renderPage(page, sourceTitle) };
-    }), action);
+    }), action));
   }
 
   function save(input, action) {
@@ -147,19 +149,28 @@ export function createKnowledgeWiki({ dataDirectory, store, transfer = createWik
     return { ...read(input.name), changed: Boolean(changed) };
   }
 
+  function answerName(messageId, channel) {
+    if (typeof messageId !== "string" || !messageId) throw new Error("留存问答需要消息标识。");
+    return (channel === "agent" ? "Agent问答-" : "微信问答-") + createHash("sha256").update(messageId).digest("hex").slice(0, 32);
+  }
+
   function rememberAnswer({ messageId, question, answer, refs, related, channel }) {
-    if (typeof messageId !== "string" || !messageId || !Array.isArray(refs) || !refs.length) {
-      throw new Error("留存问答需要消息标识和原片出处。");
-    }
-    const name = (channel === "agent" ? "Agent问答-" : "微信问答-") + createHash("sha256").update(messageId).digest("hex").slice(0, 32);
-    const file = join(directory, name + ".md");
-    if (existsSync(file)) return read(name).questions[0];
-    try {
-      return save({ name, kind: "qa", questions: [{ question, answer, refs }], related }).questions[0];
-    } catch (error) {
-      if (existsSync(file)) return read(name).questions[0];
-      throw error;
-    }
+    if (!Array.isArray(refs) || !refs.length) throw new Error("留存问答需要原片出处。");
+    const page = save({ name: answerName(messageId, channel), kind: "qa", questions: [{ question, answer, refs }], related },
+      channel === "agent" ? "Agent 问答保存" : "微信问答保存");
+    return { ...page.questions[0], revision: page.revision };
+  }
+
+  function forgetAnswer({ messageId, revision }) {
+    const name = answerName(messageId);
+    atomic(() => {
+      if (!existsSync(join(directory, name + ".md"))) return;
+      const page = read(name);
+      if (page.kind !== "qa" || page.questions.length !== 1 || page.points.length || page.revision !== revision) {
+        throw new Error("这条问答已被修改，请在 Wiki 中核对。");
+      }
+      commit([{ name, remove: true, base_revision: revision }], "微信问答撤销");
+    });
   }
 
   function check() {
@@ -186,6 +197,14 @@ export function createKnowledgeWiki({ dataDirectory, store, transfer = createWik
     for (const name of all) if (!connected.has(name)) warnings.push(`${name} 尚未与其他 Wiki 页面关联。`);
     return { ok: !errors.length, errors, warnings };
   }
-  return { source, verify, list, names, candidates, read, save, commit, rememberAnswer, check, transfer,
-    history: journal.history, undo: journal.undo, rebuild: journal.rebuild };
+  function undo(id) {
+    // A source may have been deleted since the last citation was removed.
+    return atomic(() => journal.undo(id, markdown => {
+      const page = parsePage(markdown);
+      try { verify([...page.points, ...page.questions].flatMap(item => item.refs)); }
+      catch (error) { throw new Error(`「${page.name}」的历史出处无法核对，未撤回。请先恢复原始资料。${error.message}`); }
+    }));
+  }
+  return { source, verify, list, names, candidates, read, save, commit, rememberAnswer, forgetAnswer, check, transfer,
+    history: journal.history, undo, rebuild: journal.rebuild };
 }

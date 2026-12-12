@@ -5,7 +5,7 @@ import { runInNewContext } from "node:vm";
 
 const source = readFileSync(new URL("../src/player.js", import.meta.url), "utf8");
 
-function player(transcriptRanges = [], { uploadPlayback = false } = {}) {
+function player(transcriptRanges = [], { uploadPlayback = false, hash = "" } = {}) {
   function element() {
     const target = new EventTarget();
     return Object.assign(target, { hidden: false, textContent: "", classList: { toggle() {} },
@@ -25,6 +25,7 @@ function player(transcriptRanges = [], { uploadPlayback = false } = {}) {
   nodes.followTranscript.checked = true;
   nodes.player.getBoundingClientRect = () => ({ left: 0, right: 350, height: 225 });
   const rows = transcriptRanges.map(([start, end], index) => Object.assign(element(), {
+    play: element(), querySelector() { return this.play; }, focus() { this.focused = true; }, scrollIntoView() {},
     dataset: { start, end }, getBoundingClientRect: () => ({ left: 0, right: 350, top: 360 + index * 30, height: 30 })
   }));
   if (rows.length) nodes.transcript = { open: false, querySelectorAll: () => rows };
@@ -56,13 +57,14 @@ function player(transcriptRanges = [], { uploadPlayback = false } = {}) {
   const segments = [1, 60, 120].map(start => Object.assign(element(), { dataset: { start, end: start + 5, title: "段" + start } }));
   const timers = new Map();
   let nextId = 0;
+  const window = Object.assign(element(), { innerHeight: 700, location: { hash }, scrollBy: (_, amount) => scrolls.push(amount) });
   runInNewContext(source, { document: { readyState: "complete", getElementById: key => nodes[key],
     createElement: () => media(element()),
     documentElement: { classList: { add() {} } },
     querySelectorAll: selector => selector === "button.segment" ? segments : [],
     querySelector: () => ({ querySelector: () => element() }) },
     HTMLMediaElement: { HAVE_METADATA: 1, HAVE_CURRENT_DATA: 2, HAVE_FUTURE_DATA: 3 },
-    getComputedStyle: () => ({ top: "0px" }), window: { innerHeight: 700, scrollBy: (_, amount) => scrolls.push(amount) },
+    getComputedStyle: () => ({ top: "0px" }), window,
     requestAnimationFrame: () => 1, cancelAnimationFrame() {},
     setTimeout: (fn, delay) => { timers.set(++nextId, { fn, delay }); return nextId; },
     clearTimeout: id => timers.delete(id) });
@@ -87,8 +89,86 @@ function player(transcriptRanges = [], { uploadPlayback = false } = {}) {
     });
     nodes.videoGestures.dispatchEvent(event);
   }
-  return { ...nodes, video, videos, segments, rows, scrolls, passWatchdog, passHold, pointer };
+  return { ...nodes, video, videos, segments, rows, scrolls, passWatchdog, passHold, pointer, window };
 }
+
+test("a reference opens the exact overlapping row, cues without autoplay and tracks the next fragment", () => {
+  const { rows, transcript, window, video, fullMode } = player([[1, 6], [2.25, 4.75], [60, 65]], { hash: "#t=2.25,4.75" });
+  assert.equal(transcript.open, true);
+  assert.equal(rows[0]["data-referenced"], undefined);
+  assert.equal(rows[1]["data-referenced"], "");
+  assert.equal(rows[1].focused, true);
+  assert.equal(video.paused, true);
+  assert.equal(video.currentTime, 2.25);
+  assert.equal(fullMode["aria-pressed"], "true");
+  rows[1].play.fire("click");
+  assert.equal(video.paused, false);
+  window.location.hash = "#t=60,65";
+  window.fire("hashchange");
+  assert.equal(rows[1]["data-referenced"], undefined);
+  assert.equal(rows[2]["data-referenced"], "");
+  assert.equal(video.paused, true);
+  assert.equal(video.currentTime, 60);
+  window.location.hash = "#t=65,5";
+  window.fire("hashchange");
+  assert.equal(rows[2]["data-referenced"], undefined);
+  assert.equal(video.currentTime, 60);
+});
+
+test("single Wiki timestamps and ranged references can replace each other, including gaps and zero", () => {
+  const { rows, transcript, window, video, fullMode } = player([[1, 6], [2, 3], [60, 65]], { hash: "#t=2.25" });
+  assert.equal(transcript.open, true);
+  assert.equal(rows[1]["data-referenced"], "");
+  assert.equal(rows[1]["aria-current"], "true");
+  assert.equal(video.paused, true);
+  assert.equal(video.currentTime, 2.25);
+  assert.equal(fullMode["aria-pressed"], "true");
+  function visit(hash) {
+    window.location.hash = hash;
+    window.fire("hashchange");
+  }
+  visit("#t=60,65");
+  assert.equal(video.currentTime, 60);
+  assert.equal(rows[1]["data-referenced"], undefined);
+  assert.equal(rows[2]["data-referenced"], "");
+  visit("#t=3");
+  assert.equal(rows[0]["data-referenced"], "");
+  assert.equal(video.currentTime, 3);
+  visit("#t=34.125");
+  assert.equal(video.currentTime, 34.125);
+  assert.ok(rows.every(row => row["data-referenced"] === undefined));
+  for (const invalid of ["#t=864000", "#t=-1", "#t=23,", "#t=3.5,2", "#other"]) visit(invalid);
+  assert.equal(video.currentTime, 34.125);
+  visit("#t=0");
+  assert.equal(video.currentTime, 0);
+  assert.equal(video.plays, 0);
+});
+
+test("single Wiki timestamps seek old highlight-only notes without a transcript", () => {
+  const { video, fullMode } = player([], { hash: "#t=42.5" });
+  assert.equal(fullMode["aria-pressed"], "true");
+  assert.equal(video.currentTime, 42.5);
+  assert.equal(video.paused, true);
+});
+
+test("text-only legacy rows can be cited without any video or interactive controls", () => {
+  const window = Object.assign(new EventTarget(), { location: { hash: "#t=11.2" } });
+  const rows = [2, 10].map(start => ({
+    dataset: { start, end: start + 2 }, focus() {}, scrollIntoView() { this.scrolled = true; },
+    setAttribute(name, value) { this[name] = value; }, removeAttribute(name) { delete this[name]; },
+  }));
+  const transcript = { open: false, querySelectorAll: () => rows };
+  const document = { readyState: "complete", getElementById: id => id === "transcript" ? transcript : null,
+    querySelectorAll: () => [] };
+  runInNewContext(source, { document, window });
+  assert.equal(transcript.open, true);
+  assert.equal(rows[1]["data-referenced"], "");
+  assert.equal(rows[1].scrolled, true);
+  window.location.hash = "#t=2,4";
+  window.dispatchEvent(new Event("hashchange"));
+  assert.equal(rows[1]["data-referenced"], undefined);
+  assert.equal(rows[0]["data-referenced"], "");
+});
 
 test("a seek that never receives media shows retry, and another highlight reloads inside the user's click", () => {
   const { video, segments, retry, status, passWatchdog } = player();

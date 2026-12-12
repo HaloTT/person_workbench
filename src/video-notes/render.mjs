@@ -2,12 +2,15 @@ import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
+import { comparisonLabels } from "../knowledge/personalization.mjs";
 import { addAppearance } from "../appearance.mjs";
+import { noteReference } from "./note-reference.js";
 import { exactPhrases, transcriptEmphasis } from "./transcript-emphasis.mjs";
 
 const readingCss = readFileSync(new URL("./reading-appearance.css", import.meta.url), "utf8");
 const sourceLabel = { douyin: "抖音原作", bilibili: "B 站原作", youtube: "YouTube 原作" };
-const coverageLabel = { covered: "资料库已有相关内容", additional: "对已有资料有新补充", unknown: "待和已有资料对照" };
+const coverageLabel = { ...comparisonLabels, covered: comparisonLabels.covered + " · 资料库已有相关内容",
+  additional: comparisonLabels.additional + " · 对已有资料有新补充" };
 const idPattern = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
 
 function escapeHtml(value) {
@@ -146,16 +149,17 @@ function renderSegment(segment, index) {
 }
 
 function nativeSegment(segment, videoUrl, source) {
+  const row = `<li class="native-segment" data-start="${segment.start}" data-end="${segment.end}">`;
   const title = escapeHtml(segment.title);
   const times = clock(segment.start, true) + "–" + clock(segment.end, true);
   const heading = `<span class="time">${times}</span><strong>${title}</strong>`;
   const description = `<p>${escapeHtml(segment.summary)}</p>`;
   if (!videoUrl) {
     const link = source && publicTimestamp(source, segment.start);
-    return `<li class="native-segment">${heading}${description}${link ? `<a href="${escapeHtml(link)}" target="_blank" rel="noopener noreferrer">从 ${clock(segment.start, true)} 回看</a>` : ""}</li>`;
+    return `${row}${heading}${description}${link ? `<a href="${escapeHtml(link)}" target="_blank" rel="noopener noreferrer">从 ${clock(segment.start, true)} 回看</a>` : ""}</li>`;
   }
   const fragment = escapeHtml(videoUrl.split("#", 1)[0] + "#t=" + segment.start + "," + segment.end);
-  return `<li class="native-segment">${heading}${description}<video class="native-clip" src="${fragment}" controls playsinline webkit-playsinline preload="none" aria-label="播放片段：${title}"></video><a href="${fragment}" target="_blank" rel="noopener noreferrer">单独打开此片段</a></li>`;
+  return `${row}${heading}${description}<video class="native-clip" src="${fragment}" controls playsinline webkit-playsinline preload="none" aria-label="播放片段：${title}"></video><a href="${fragment}" target="_blank" rel="noopener noreferrer">单独打开此片段</a></li>`;
 }
 
 function publicTimestamp(source, seconds) {
@@ -165,14 +169,20 @@ function publicTimestamp(source, seconds) {
   return url.href;
 }
 
-function renderPersonalPoints(points, videoUrl, embeddedVideo) {
+function renderPersonalPoints(points, videoUrl, embeddedVideo, online) {
   if (!points?.length) return "";
   const rows = points.map(({ start, end, title, goal_title, reason, coverage, comparison }) => {
     const times = `${clock(start, true)}–${clock(end, true)}`;
-    const action = videoUrl
-      ? `<a class="time" data-personal-start="${start}" href="${escapeHtml(videoUrl.split("#", 1)[0] + `#t=${start},${end}`)}" target="_blank" rel="noopener noreferrer" aria-label="从 ${times} 开始播放">▶ ${times}</a>`
-      : `<span class="time">${times}</span>${embeddedVideo ? ` <button class="time personal-play" type="button" data-personal-start="${start}" hidden>从这里播放</button>` : ""}`;
-    const prior = comparison ? `<p class="comparison">参照${comparison.type === "wiki" ? "主题" : "视频"}《${escapeHtml(comparison.title)}》 · ${clock(comparison.start, true)}–${clock(comparison.end, true)}</p>` : "";
+    const fragment = noteReference({ start, end }, "");
+    let action = `<span class="time">${times}</span>`;
+    if (videoUrl) {
+      const link = online ? fragment : noteReference({ start, end }, videoUrl);
+      action = `<a class="time" data-personal-start="${start}" href="${escapeHtml(link)}" target="_blank" rel="noopener noreferrer" aria-label="从 ${times} 开始播放">▶ ${times}</a>`;
+    } else if (embeddedVideo) {
+      action += ` <button class="time personal-play" type="button" data-personal-start="${start}" hidden>从这里播放</button>`;
+    } else if (online) action = `<a class="time" href="${fragment}">${times}</a>`;
+    const label = comparison && `参照${comparison.type === "wiki" ? "主题" : "视频"}《${escapeHtml(comparison.title)}》 · ${clock(comparison.start, true)}–${clock(comparison.end, true)}`;
+    const prior = comparison ? `<p class="comparison">${online ? `<a href="${escapeHtml(noteReference(comparison))}">${label}</a>` : label}</p>` : "";
     return `<li><div class="personal-meta">${action}<span>${escapeHtml(goal_title)} · ${coverageLabel[coverage]}</span></div><h3>${escapeHtml(title)}</h3><p>${escapeHtml(reason)}</p>${prior}</li>`;
   });
   return `<section class="personal" id="personalPoints" aria-labelledby="personalTitle"><h2 id="personalTitle">对你值得看</h2><ol>${rows.join("")}</ol></section>`;
@@ -196,11 +206,36 @@ function renderTranscript(sections, note) {
     + paragraphs.join("\n        ") + "\n      </details>";
 }
 
-function renderCleanedTranscript(rows, note) {
+function readingRows(cleaned = [], original = []) {
+  // Search can match a row omitted or reworded during cleanup. The source transcript
+  // is supplied only on the owner's page, including when following a signed link.
+  if (!original.length) return cleaned;
+  const raw = new Map();
+  for (const { start, end, text } of original) {
+    if (Number.isFinite(start) && start >= 0 && Number.isFinite(end) && end > start && typeof text === "string" && text.trim()) {
+      raw.set(start + "/" + end, { start, end, text, original: true });
+    }
+  }
+  const rows = cleaned.map(row => {
+    const key = row.start + "/" + row.end;
+    const source = raw.get(key);
+    raw.delete(key);
+    return source && source.text.trim() !== row.text.trim() ? { ...row, originalText: source.text } : row;
+  });
+  return raw.size ? [...rows, ...raw.values()].sort((a, b) => a.start - b.start) : rows;
+}
+
+function renderCleanedTranscript(rows, note, playable) {
   if (!rows?.length) return "";
   const marks = transcriptEmphasis(rows, note);
-  const paragraphs = rows.map(({ start, end, text, translation, speaker }, i) =>
-    `<p class="transcript-line" data-start="${start}" data-end="${end}"><span class="time">${clock(start, true)}–${clock(end, true)}</span> ${speaker ? `<strong>${escapeHtml(speaker)} </strong>` : ""}${highlightedText(text, marks[i])}${translation ? `<br><span lang="zh-CN">${escapeHtml(translation)}</span>` : ""}</p>`);
+  const paragraphs = rows.map(({ start, end, text, translation, speaker, original, originalText }, i) => {
+    const times = clock(start, true) + "–" + clock(end, true);
+    const time = playable
+      ? `<button class="time" type="button" data-transcript-play aria-label="播放逐字稿 ${times}">▶ ${times}</button>`
+      : `<span class="time">${times}</span>`;
+    const source = originalText ? `<span class="reference-original">原始时间稿 · ${escapeHtml(originalText)}</span>` : "";
+    return `<p class="transcript-line" data-start="${start}" data-end="${end}"${original ? " data-original-row" : ""}>${time} ${speaker ? `<strong>${escapeHtml(speaker)} </strong>` : ""}${highlightedText(text, marks[i])}${translation ? `<br><span lang="zh-CN">${escapeHtml(translation)}</span>` : ""}${source}</p>`;
+  });
   return '<details id="transcript"><summary>逐字稿</summary>\n        '
     + paragraphs.join("\n        ") + "\n      </details>";
 }
@@ -210,13 +245,13 @@ export function applyReadingAppearance(html, { online = false } = {}) {
   return addAppearance(html, { css: readingCss, interactive: online || !readingOnly });
 }
 
-export async function renderVideoNote(note, { output, video, poster, embeddedVideo, uploadVideoUrl, online = false }) {
+export async function renderVideoNote(note, { output, video, poster, embeddedVideo, uploadVideoUrl, online = false, originalRows }) {
   validateVideoNote(note);
   const onlineUpload = online && note.source.platform === "upload" && uploadVideoUrl;
   const readingOnly = note.source.platform === "upload" && !video && !embeddedVideo && !onlineUpload;
   const [template, player] = await Promise.all([
     readFile(new URL("../note.html", import.meta.url), "utf8"),
-    readingOnly ? "" : readFile(new URL("../player.js", import.meta.url), "utf8")
+    readingOnly && !online ? "" : readFile(new URL("../player.js", import.meta.url), "utf8")
   ]);
   const total = note.highlights.reduce((seconds, segment) => seconds + segment.end - segment.start, 0);
   const label = Object.hasOwn(sourceLabel, note.source.platform) ? sourceLabel[note.source.platform] : "查看原作";
@@ -258,12 +293,14 @@ export async function renderVideoNote(note, { output, video, poster, embeddedVid
     NATIVE_LIST_ID: readingOnly ? "" : ' id="nativeSegments"',
     SEGMENTS: note.highlights.map(renderSegment).join("\n        "),
     NATIVE_SEGMENTS: note.highlights.map(segment => nativeSegment(segment, onlineUpload ? "" : videoUrl, note.source)).join("\n        "),
-    PERSONAL_POINTS: renderPersonalPoints(note.personal_points, videoUrl, embeddedVideo),
-    TRANSCRIPT: [renderCleanedTranscript(note.cleaned_transcript, note), renderTranscript(note.transcript, note)].filter(Boolean).join("\n"),
+    PERSONAL_POINTS: renderPersonalPoints(note.personal_points, videoUrl, embeddedVideo, online),
+    TRANSCRIPT: [renderCleanedTranscript(readingRows(note.cleaned_transcript, originalRows), note, playable),
+      renderTranscript(note.transcript, note)].filter(Boolean).join("\n"),
     PLAYER_SCRIPT: player.replace(/<\/script/gi, "<\\/script")
   };
-  const page = template.replace(/^ *\{\{#(PLAYBACK|READING_ONLY)\}\}\r?\n([\s\S]*?)^ *\{\{\/\1\}\}\r?\n/gm,
-    (_, block, content) => readingOnly === (block === "READING_ONLY") ? content : "");
+  const blocks = { PLAYBACK: !readingOnly, READING_ONLY: readingOnly, SCRIPT: Boolean(player) };
+  const page = template.replace(/^ *\{\{#(PLAYBACK|READING_ONLY|SCRIPT)\}\}\r?\n([\s\S]*?)^ *\{\{\/\1\}\}\r?\n/gm,
+    (_, block, content) => blocks[block] ? content : "");
   const html = page.replace(/\{\{([A-Z_]+)\}\}/g, (_, name) => {
     if (!Object.hasOwn(substitutions, name)) throw new Error("未知模板字段 " + name);
     return substitutions[name];

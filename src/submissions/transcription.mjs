@@ -60,7 +60,7 @@ with wave.open(audio_file, "rb") as audio:
 json.dump(segments, sys.stdout, ensure_ascii=True)
 `;
 
-function validTranscript(rows, duration) {
+export function validTranscript(rows, duration) {
   if (!Array.isArray(rows) || !rows.length) return null;
   const transcript = [];
   for (const row of rows) {

@@ -82,12 +82,14 @@ test("signed notes contain owner feedback controls without exposing or accepting
     const publicPage = await request(signed.pathname + signed.search);
     assert.equal(publicPage.status, 200);
     const html = await publicPage.text();
-    assert.match(html, /reading-feedback\.js/);
+    assert.doesNotMatch(html, /reading-feedback\.js/);
+    assert.match(await (await request(signed.pathname + signed.search, { headers: { Cookie: cookie } })).text(), /reading-feedback\.js/);
     assert.doesNotMatch(html, /<video\b|导出之前需要先保存剪辑项目|学习剪辑/);
     const downloaded = await request(signed.pathname + signed.search + "&download=html");
     assert.equal(downloaded.status, 200);
     assert.doesNotMatch(await downloaded.text(), /reading-feedback\.js/);
-    assert.equal((await request("/reading-feedback.js")).status, 200);
+    assert.equal((await request("/reading-feedback.js")).status, 401);
+    assert.equal((await request("/reading-feedback.js", { headers: { Cookie: cookie } })).status, 200);
     assert.equal((await request(taskApi + signed.search)).status, 401);
     assert.equal((await post({ action: "read", read: true }, { Origin: origin })).status, 401);
     assert.equal((await post({ action: "read", read: true }, { Origin: "https://unrelated.example", Cookie: cookie })).status, 403);

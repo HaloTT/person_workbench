@@ -1,4 +1,5 @@
 import { answerKnowledge } from "../../knowledge/cited-answer.mjs";
+import { noteReference } from "../../video-notes/note-reference.js";
 
 function excerpt(text, limit = 120) {
   return String(text ?? "").replace(/\s+/gu, " ").trim().slice(0, limit);
@@ -13,6 +14,13 @@ function observationLines(records, references) {
   const labels = { self_report: "自述", explanation: "解释", application: "实际应用" };
   return records.map(item => {
     const refs = item.refs.length ? references(item.refs) : "";
+    if (item.practice) {
+      const date = new Intl.DateTimeFormat("zh-CN", { timeZone: "Asia/Shanghai", dateStyle: "medium", timeStyle: "short" });
+      const origin = item.practice.channel === "wechat" ? "微信" : "网页";
+      const quote = item.text.length <= 240 ? item.text : item.text.slice(0, 240) + "…（全文见我的目标）";
+      return [date.format(new Date(item.observed_at)), origin, "实际应用", excerpt(item.practice.stage_title, 60),
+        excerpt(item.topic, 60)].join(" · ") + "\n" + quote + (refs ? "（" + refs + "）" : "");
+    }
     const date = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Shanghai" }).format(new Date(item.observed_at));
     return `${date} · ${labels[item.kind]} · ${excerpt(item.topic, 60)}\n${excerpt(item.text)}${refs ? "（" + refs + "）" : ""}`;
   });
@@ -24,10 +32,13 @@ export async function knowledgeReply({ searchKnowledge, query, question, urlFor,
     : await searchKnowledge(query, { limit: 2 });
   const { clips, points, questions, feedback, observations = [] } = result;
   const sources = new Map();
-  function cite({ task_id: id, start, end }) {
-    if (!sources.has(id)) sources.set(id, sources.size + 1);
-    if (id.startsWith("ext-")) return "[" + sources.get(id) + "] 字符 " + start + "–" + end;
-    return `[${sources.get(id)}] ${time(start)}–${time(end)}`;
+  function cite({ task_id, start, end }) {
+    const ref = { task_id, start, end };
+    const external = task_id.startsWith("ext-");
+    const key = external ? task_id : noteReference(ref);
+    if (!sources.has(key)) sources.set(key, { ref, number: sources.size + 1 });
+    if (external) return `[${sources.get(key).number}] 字符 ${start}–${end}`;
+    return `[${sources.get(key).number}] ${time(start)}–${time(end)}`;
   }
   function references(refs) {
     if (!refs.length) return "出处待核实";
@@ -63,7 +74,8 @@ export async function knowledgeReply({ searchKnowledge, query, question, urlFor,
     if (answerRequested && sections.length) sections.unshift("目前找到以下相关记录，尚无足够的原始出处直接回答。");
   }
   if (!sections.length) return `知识库中还没有找到与「${query}」匹配的资料。`;
-  const links = await Promise.all([...sources].map(async ([id, number]) => {
+  const links = await Promise.all([...sources.values()].map(async ({ ref, number }) => {
+    const id = ref.task_id;
     if (id.startsWith("ext-")) {
       let title = clips.find(item => item.task_id === id)?.title;
       try { title ??= sourceFor?.(id)?.title; } catch { /* The source may have been removed since lookup. */ }
@@ -71,7 +83,7 @@ export async function knowledgeReply({ searchKnowledge, query, question, urlFor,
     }
     let link;
     try { link = await urlFor?.(id); } catch { /* Keep the task reference if the reading link is unavailable. */ }
-    return `[${number}] ${link || "笔记 " + id}`;
+    return `[${number}] ${link ? noteReference(ref, link) : "笔记 " + id}`;
   }));
   if (links.length) sections.push(links.join("\n"));
   return sections.join("\n\n");

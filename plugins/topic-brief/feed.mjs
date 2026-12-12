@@ -1,4 +1,6 @@
-import { isIP } from "node:net";
+import { BlockList, isIP } from "node:net";
+import { lookup } from "node:dns";
+import https from "node:https";
 import { SaxesParser } from "saxes";
 
 const atom = "http://www.w3.org/2005/Atom";
@@ -26,7 +28,7 @@ function plain(value) {
   return (value ?? "").replace(/<[^>]*>/gu, " ").replace(/[\s\p{Cc}]+/gu, " ").trim();
 }
 
-export function parseFeed(xml, source) {
+export function parseFeed(xml, source, onInvalid) {
   const parser = new SaxesParser({ xmlns: true });
   const stack = [];
   const entries = [];
@@ -75,7 +77,7 @@ export function parseFeed(xml, source) {
       if (item.title && item.url && Number.isFinite(time)) {
         entries.push({ title: item.title.slice(0, 180), summary: (item.summary ?? item.description ?? "").slice(0, 1500),
           source: source.name, url: item.url, key: articleKey(item.url), time });
-      }
+      } else onInvalid?.();
       item = undefined;
     }
     stack.pop();
@@ -84,20 +86,62 @@ export function parseFeed(xml, source) {
   return entries;
 }
 
-export async function readFeed(source, signal) {
+// Check the actual connection address, including DNS answers for web-entered hosts.
+const excluded = new BlockList();
+for (const [base, bits] of [["0.0.0.0", 8], ["10.0.0.0", 8], ["100.64.0.0", 10], ["127.0.0.0", 8],
+  ["169.254.0.0", 16], ["172.16.0.0", 12], ["192.0.0.0", 24], ["192.168.0.0", 16], ["198.18.0.0", 15],
+  ["224.0.0.0", 3]]) excluded.addSubnet(base, bits);
+const globalV6 = new BlockList();
+globalV6.addSubnet("2000::", 3, "ipv6");
+excluded.addSubnet("2002::", 16, "ipv6");
+
+export function publicAddress({ address, family }) {
+  return family === 4 ? !excluded.check(address) :
+    globalV6.check(address, "ipv6") && !excluded.check(address, "ipv6");
+}
+
+function publicLookup(host, options, done) {
+  lookup(host, { ...options, all: true }, (error, addresses) => {
+    if (error) return done(error);
+    const allowed = addresses.filter(publicAddress);
+    if (!allowed.length) return done(new Error("订阅地址不公开。"));
+    if (options.all) done(null, allowed);
+    else done(null, allowed[0].address, allowed[0].family);
+  });
+}
+
+export async function readFeed(source, signal, onInvalid) {
   const request = AbortSignal.any([signal, AbortSignal.timeout(15_000)]);
-  const response = await fetch(source.url, { signal: request, redirect: "error",
-    headers: { accept: "application/atom+xml, application/rss+xml, application/xml, text/xml" } });
-  if (!response.ok || Number(response.headers.get("content-length")) > maxBytes || !response.body) {
-    await response.body?.cancel();
-    throw new Error("订阅源暂不可读或超过 1 MiB。");
+  const url = publicLink(source.url);
+  if (!url) throw new Error("需要公开 HTTPS 订阅源。");
+  try {
+    const response = await new Promise((resolve, reject) => {
+      https.get(url, { signal: request, agent: false, lookup: publicLookup,
+        headers: { accept: "application/atom+xml, application/rss+xml, application/xml, text/xml" } }, resolve)
+        .on("error", reject);
+    });
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      response.destroy();
+      throw new Error("订阅源暂不可读。");
+    }
+    if (Number(response.headers?.["content-length"]) > maxBytes) {
+      response.destroy();
+      throw Object.assign(new Error("订阅源超过 1 MiB。"), { code: "LARGE_FEED" });
+    }
+    const chunks = [];
+    let size = 0;
+    for await (const chunk of response) {
+      size += chunk.byteLength;
+      if (size > maxBytes) throw Object.assign(new Error("订阅源超过 1 MiB。"), { code: "LARGE_FEED" });
+      chunks.push(chunk);
+    }
+    try {
+      return parseFeed(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks)), source, onInvalid);
+    } catch (cause) {
+      throw Object.assign(new Error("订阅源格式无效。", { cause }), { code: "INVALID_FEED" });
+    }
+  } catch (error) {
+    request.throwIfAborted();
+    throw error;
   }
-  const chunks = [];
-  let size = 0;
-  for await (const chunk of response.body) {
-    size += chunk.byteLength;
-    if (size > maxBytes) throw new Error("订阅源超过 1 MiB。");
-    chunks.push(chunk);
-  }
-  return parseFeed(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks)), source);
 }

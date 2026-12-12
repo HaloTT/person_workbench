@@ -1,6 +1,45 @@
 (() => {
   "use strict";
 
+  function bindReferences(transcript, rows, clips, cue) {
+    let marked = [];
+    function locate(hash, autoplay = false) {
+      for (const element of marked) element.removeAttribute("data-referenced");
+      marked = [];
+      const match = /^#t=(\d+(?:\.\d+)?)(?:,(\d+(?:\.\d+)?))?$/.exec(hash);
+      if (!match) return;
+      const start = Number(match[1]), end = match[2] === undefined ? null : Number(match[2]);
+      if (!Number.isFinite(start) || start >= 864000 || (end !== null && (!Number.isFinite(end) || end <= start))) return;
+      // Wiki links can point into a row or into a gap outside every highlight. Use
+      // the same overlap rule as playback, preferring an exact range when supplied.
+      const covers = (from, to) => end === null ? from <= start && start < to : from === start && to === end;
+      const exact = rows.findLast(row => covers(row.start, row.end));
+      const matches = exact ? [exact] : end === null ? [] : rows.filter(row => row.start < end && row.end > start);
+      if (matches.length) {
+        transcript.open = true;
+        marked = matches.map(row => row.element);
+      } else {
+        const clip = clips.find(item => covers(item.start, item.end));
+        if (clip) marked = [clip.button];
+        else {
+          const native = Array.from(document.querySelectorAll(".native-segment[data-start]"))
+            .find(item => covers(Number(item.dataset.start), Number(item.dataset.end)));
+          if (native) marked = [native];
+        }
+      }
+      cue?.(start, autoplay);
+      if (!marked.length) return;
+      for (const element of marked) element.setAttribute("data-referenced", "");
+      const first = marked[0];
+      if (first.tagName !== "BUTTON") first.tabIndex = -1;
+      first.focus({ preventScroll: true });
+      first.scrollIntoView({ block: "center" });
+    }
+    window.addEventListener("hashchange", () => locate(window.location.hash));
+    locate(window.location.hash);
+    return locate;
+  }
+
   function init() {
     let video = document.getElementById("video");
     const gestures = document.getElementById("videoGestures");
@@ -31,14 +70,7 @@
       total += end - start;
       return segment;
     });
-    const anchor = /^#t=(\d+(?:\.\d+)?)$/.exec(globalThis.location?.hash ?? "");
-    const citedTime = anchor ? Number(anchor[1]) : NaN;
-    const citedLine = lines.find(line => line.start <= citedTime && line.end > citedTime);
-    if (citedLine) {
-      transcript.open = true;
-      citedLine.element.scrollIntoView({ block: "center" });
-    }
-    if (!video) return;
+    if (!video) return bindReferences(transcript, lines, []);
     const source = video.getAttribute("src");
     if (!source?.trim()) {
       status.textContent = "阅读模式 · 尚未提供可播放的视频。";
@@ -50,7 +82,7 @@
         button.removeAttribute("aria-current");
       }
       progress.textContent = "";
-      return;
+      return bindReferences(transcript, lines, []);
     }
     const screen = video.parentElement;
     const uploadPlayback = video.getAttribute("data-upload-playback") === "";
@@ -539,21 +571,37 @@
         }
       });
     }
+    function cueOriginal(time, autoplay = true) {
+      if (!Number.isFinite(time) || time < 0) return;
+      cancelGesture();
+      if (!autoplay && (!video.paused || playRequested)) pause();
+      highlights = false;
+      finished = false;
+      releaseStandby();
+      if (video.error || recovery === "failed") {
+        if (autoplay) reloadAt(time);
+        else queuedTime = lastPosition = time;
+        return;
+      }
+      seek(time);
+      if (autoplay) play();
+      else {
+        compactOptions();
+        render();
+      }
+    }
+    for (const { element, start } of lines) {
+      element.querySelector("[data-transcript-play]")?.addEventListener("click", () => cueOriginal(start));
+    }
+    player.addEventListener("play-original", event => cueOriginal(event.detail));
     const personalPoints = document.getElementById("personalPoints");
     for (const action of personalPoints?.querySelectorAll("[data-personal-start]") ?? []) {
       action.hidden = false;
       action.addEventListener("click", (event) => {
         if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
         event.preventDefault();
-        cancelGesture();
-        const time = Number(action.dataset.personalStart);
-        highlights = false;
-        finished = false;
-        if (video.error || recovery === "failed") reloadAt(time);
-        else {
-          seek(time);
-          play();
-        }
+        if (action.getAttribute("href")?.startsWith("#t=")) locateReference(action.hash, true);
+        else cueOriginal(Number(action.dataset.personalStart));
       });
     }
     fullMode.addEventListener("click", () => {
@@ -662,10 +710,6 @@
       frame = 0;
       showRecovery(uploadPlayback ? "录播暂时无法继续播放。" : "原片读取失败，播放地址可能已失效。");
     }
-    if (Number.isFinite(citedTime) && citedTime < 864000) {
-      highlights = false;
-      queuedTime = lastPosition = citedTime;
-    }
     bindVideo(video);
     retry.addEventListener("click", () => reloadAt(queuedTime ?? lastPosition));
     if (!video.error) metadataReady();
@@ -678,6 +722,7 @@
     document.getElementById("nativeHint").hidden = true;
     document.getElementById("nativeSegments").hidden = true;
     if (video.error) mediaError();
+    const locateReference = bindReferences(transcript, lines, segments, cueOriginal);
   }
 
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", init, { once: true });

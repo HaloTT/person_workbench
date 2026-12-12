@@ -6,7 +6,9 @@ import { pathToFileURL } from "node:url";
 import { readGoalEvidence } from "../knowledge/goals.mjs";
 import { renderVideoNote, validatePersonalPoints, validateVideoNote } from "../video-notes/render.mjs";
 import { createVideoDiscovery } from "./video-discoveries.mjs";
+import { verifyDuration, subtitleSource } from "./video-recovery.mjs";
 import { archivedNoteView } from "./archived-notes.mjs";
+import { createNoteRevisions } from "./note-revisions.mjs";
 import { createUploadArchive } from "./upload-archive.mjs";
 import { dayMs, defaultRetentionDays } from "./upload-media-store.mjs";
 
@@ -41,7 +43,9 @@ async function writeArtifact(path, content) {
 }
 
 export function createWorkbench({ store, dataDirectory, extractShareUrl, resolveSource, transcribe, summarize,
-  autoSummarizeUploads = false, personalizationContext, recommend, goalInterviews, readingFeedback, searchKnowledge, rememberKnowledgeAnswer, discoverySearch,
+  library,
+  autoSummarizeUploads = false, personalizationContext, recommend, goalInterviews, readingFeedback, searchKnowledge,
+  rememberKnowledgeAnswer, forgetKnowledgeAnswer, discoverySearch,
   enableDiscovery = false, makeUploadRendition, wiki, now = Date.now }) {
   const activeJobs = new Map();
   const playbackSources = new Map();
@@ -73,7 +77,7 @@ export function createWorkbench({ store, dataDirectory, extractShareUrl, resolve
     return notePath;
   }
 
-  async function renderReadingPage(taskId, { online = false, refreshPlayback = false, signedUploadUrl } = {}) {
+  async function renderReadingPage(taskId, { online = false, ownerAccess = false, refreshPlayback = false, signedUploadUrl } = {}) {
     const task = store.findById(taskId);
     if (task?.status !== "complete" || !task.note) return null;
     let freshVideo = playbackSources.get(task.id);
@@ -85,8 +89,12 @@ export function createWorkbench({ store, dataDirectory, extractShareUrl, resolve
     }
     const uploadVideoUrl = online && task.source.platform === "upload" && await getUpload(task.source.id)
       ? signedUploadUrl ?? `/uploads/${task.source.id}` : undefined;
-    return renderVideoNote(task.note, { output: join(noteDirectory(task), "index.html"), video: freshVideo,
-      uploadVideoUrl, online });
+    // Project before rendering. Even transcript emphasis can depend on personal recommendations.
+    const { title, summary, source, duration_seconds, published_at, discovery, highlights, transcript, cleaned_transcript } = task.note;
+    const note = online && ownerAccess ? task.note :
+      { title, summary, source, duration_seconds, published_at, discovery, highlights, transcript, cleaned_transcript };
+    return renderVideoNote(note, { output: join(noteDirectory(task), "index.html"), video: freshVideo,
+      uploadVideoUrl, online, originalRows: online && ownerAccess ? task.transcript : undefined });
   }
 
   async function exportReadingPage(result, { refreshPlayback = false } = {}) {
@@ -164,6 +172,26 @@ export function createWorkbench({ store, dataDirectory, extractShareUrl, resolve
   }
 
   async function submitVideo(shareText, options) { return submitSharedVideo(shareText, undefined, options); }
+
+  async function submitRecovery(recovery, discovery) {
+    if (closing) throw new Error("工作台正在关闭，请重新连接后投递。");
+    const { original, title } = discovery;
+    const fallback = subtitleSource(original);
+    const known = store.findByShareUrl(fallback.url);
+    if (known?.status === "complete") return taskView(known);
+    const source = known?.source ?? fallback;
+    verifyDuration(source.duration_seconds, recovery.duration_seconds);
+    if (recovery.recording) {
+      const prior = store.findBySource("upload", recovery.recording.id)?.source.discovery?.original;
+      if (prior && prior !== original) throw new Error("这份录播已关联另一条原作，请重新核对。");
+      return submitUpload({ ...recovery.recording, discovery });
+    }
+    const task = store.registerSource(fallback.url, { ...source, discovery, title: source.title || title,
+      duration_seconds: recovery.duration_seconds });
+    const token = store.claimTranscription(task.id, { replaceFailedSummary: true });
+    if (token) store.markTranscriptReady(task.id, token, recovery.transcript);
+    return taskView(store.findById(task.id));
+  }
 
   async function submitSharedVideo(shareText, retryId, { signal, evidenceUrl, discovery } = {}) {
     if (closing) throw new Error("工作台正在关闭，请重新连接后投递。");
@@ -253,6 +281,15 @@ export function createWorkbench({ store, dataDirectory, extractShareUrl, resolve
 
   async function listTasks({ exportNote = true } = {}) {
     return Promise.all(store.listRecent().map((task) => taskView(task, undefined, { exportNote })));
+  }
+
+  function taskBoard() {
+    return {
+      submissions: store.taskBoard.heads(),
+      discoveries: videoDiscovery ? store.taskBoard.searches() : undefined,
+      activity: store.taskBoard.recent(now()),
+      details: ids => Promise.all(store.taskBoard.details(ids).map(task => taskView(task, undefined, { exportNote: false }))),
+    };
   }
 
   function listReadingNotes(limit, offset) {
@@ -419,13 +456,20 @@ export function createWorkbench({ store, dataDirectory, extractShareUrl, resolve
     void archiveInitialization.then(() => { if (!closing) void processArchives(); });
   }
   const videoDiscovery = enableDiscovery && summarize ? createVideoDiscovery({ store: store.discovery,
-    submitVideo, getVideoTask, summarizeTask, resolveSource, search: discoverySearch }) : null;
+    submitVideo, submitRecovery, linkRecoveredRecording: store.linkRecoveredRecording,
+    getVideoTask, summarizeTask, resolveSource, search: discoverySearch }) : null;
 
-  return { wiki, submitVideo, submitUpload, getVideoTask, saveVideoNote, renameVideoNote, renderReadingPage, exportReadingPage,
+  return { wiki, submitVideo, submitUpload, getVideoTask, saveVideoNote, renameVideoNote, renderReadingPage, exportReadingPage, taskBoard,
     nextWechatUploadResult: store.nextWechatUploadResult, markWechatUploadResultQueued: store.markWechatUploadResultQueued,
-    readArchivedNote, listArchivedNotes: store.listArchivedNotes, searchKnowledge, rememberKnowledgeAnswer, listTasks, listReadingNotes, retryTask, summarizeTask, deleteTask,
+    noteRevisions: createNoteRevisions({ store, dataDirectory }),
+    readArchivedNote, listArchivedNotes: store.listArchivedNotes, searchKnowledge, rememberKnowledgeAnswer, forgetKnowledgeAnswer,
+    listTasks, listReadingNotes, retryTask, summarizeTask, deleteTask,
     getTranscript, getUpload, pruneExpiredUploads, videoStorage: store.uploadMedia.settings,
     saveVideoStorage: store.uploadMedia.saveSettings, listGoals: store.goals.list, saveGoal: store.goals.save,
-    getGoalEvidence: goalId => readGoalEvidence(store, goalId),
+    getGoalEvidence: (goalId, query) => readGoalEvidence(store, goalId, query),
+    goalProgress: store.goalProgress,
+    library,
+    readingPlayback: store.readingPlayback,
+    resolveReadingId: store.resolveReadingId,
     getGoalInterview: goalInterviews?.get, advanceGoalInterview: goalInterviews?.advance, readingFeedback, videoDiscovery, close };
 }

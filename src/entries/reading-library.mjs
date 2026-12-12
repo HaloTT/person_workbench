@@ -5,7 +5,8 @@ function escape(value) {
 }
 
 export function renderReadingLibrary(notes, readingLinks, { page, pageSize, remoteWorkspace }) {
-  const entries = notes.slice(0, pageSize).map(({ task_id, title }) =>
+  const entries = notes.slice(0, pageSize).filter(({ task_id }) => readingLinks.listed?.(task_id) !== false)
+    .map(({ task_id, title }) =>
     `<li><a href="${escape(readingLinks.urlFor(task_id))}">${escape(title || "未命名视频笔记")}</a></li>`).join("");
   const previous = page > 1 ? `<a rel="prev" href="${escape(readingLinks.libraryUrl(page - 1))}">上一页</a>` : "";
   const next = notes.length > pageSize ? `<a rel="next" href="${escape(readingLinks.libraryUrl(page + 1))}">下一页</a>` : "";

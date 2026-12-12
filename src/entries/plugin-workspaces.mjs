@@ -1,16 +1,24 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { readConfiguredPlugins } from "./local-plugins.mjs";
+import { currentNotificationScope, pluginNotificationStatus } from "./wechat/notifications.mjs";
+import { readPublishedPage } from "./plugin-reading.mjs";
 
 const pageId = /^[a-z0-9]+(?:-[a-z0-9]+)*$/u;
 
-export async function loadPluginWorkspaces({ file, dataDirectory }) {
-  const plugins = await readConfiguredPlugins(file);
+export async function loadPluginWorkspaces({ file, dataDirectory, scoreKnowledgeRelevance, startupTimeout = 15_000 }) {
+  const plugins = await readConfiguredPlugins(file, (id, reason) => console.warn(id, reason));
   return Promise.all(plugins.map(async entry => {
     const path = entry.workspacePath;
+    let timer;
+    const timeout = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("页面启动超时。")), startupTimeout); });
     try {
-      const { createWebWorkspace } = await import(entry.url);
+      const { createWebWorkspace } = await Promise.race([import(entry.url), timeout]);
       if (createWebWorkspace === undefined) return { id: entry.id, title: entry.id, path, pages: [] };
-      const workspace = await createWebWorkspace({ config: entry.config ?? {}, dataDirectory });
+      const workspace = await Promise.race([createWebWorkspace({ config: entry.config ?? {}, dataDirectory,
+        scoreKnowledgeRelevance: entry.config?.useWiki === true ? scoreKnowledgeRelevance : undefined,
+        readPublishedPage: id => readPublishedPage(dataDirectory, entry.id, id),
+        get notificationScope() { return currentNotificationScope(dataDirectory, entry.id); },
+        notificationStatus: id => pluginNotificationStatus(dataDirectory, entry.id, id) }), timeout]);
       if (typeof workspace?.title !== "string" || !workspace.title.trim() || !Array.isArray(workspace.pages)) {
         throw new Error("工作台需要标题与页面列表。");
       }
@@ -33,10 +41,10 @@ export async function loadPluginWorkspaces({ file, dataDirectory }) {
         ids.add(page.id);
       }
       return { id: entry.id, title: workspace.title, path, pages: workspace.pages };
-    } catch (error) {
-      console.error("无法加载插件页面", entry.id, error.message);
+    } catch {
+      console.error("无法加载插件页面", entry.id);
       return { id: entry.id, title: entry.id, path, pages: [], unavailable: true };
-    }
+    } finally { clearTimeout(timer); }
   }));
 }
 

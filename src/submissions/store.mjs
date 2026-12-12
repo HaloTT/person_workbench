@@ -3,12 +3,17 @@ import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { createGoalStore } from "../knowledge/goals.mjs";
+import { createGoalProgressStore } from "../knowledge/goal-progress.mjs";
 import { createWikiState } from "../knowledge/wiki-state.mjs";
 import { createMasteryStore } from "../knowledge/mastery.mjs";
+import { createLibraryStore } from "../knowledge/library-store.mjs";
 import { createReadingFeedbackStore } from "../knowledge/reading-feedback.mjs";
+import { createReadingPlaybackStore } from "../knowledge/reading-playback.mjs";
 import { openVideoDiscoveryStore } from "./video-discoveries.mjs";
 import { createUploadMediaStore } from "./upload-media-store.mjs";
+import { createNoteRevisionStore } from "./note-revision-store.mjs";
 import { createArchivedNoteQuery } from "./archived-notes.mjs";
+import { createTaskBoardStore } from "./task-board.mjs";
 
 const leaseDuration = 60 * 1000;
 
@@ -104,10 +109,15 @@ export function openStore(path) {
     SELECT task.* FROM submissions lookup
     JOIN submissions task ON task.id = COALESCE(lookup.merged_into, lookup.id)
     WHERE lookup.id = ?`);
+  // Resolve an old receipt without loading a long transcript for each media range.
+  const readingId = db.prepare("SELECT coalesce(merged_into, id) AS id FROM submissions WHERE id = ?");
+  function resolveReadingId(id) { return readingId.get(id)?.id ?? id; }
   const byUrl = db.prepare(`
     SELECT task.* FROM share_urls url
     JOIN submissions task ON task.id = url.submission_id WHERE url.url = ?`);
-  const bySource = db.prepare("SELECT * FROM submissions WHERE platform = ? AND source_id = ?");
+  const bySource = db.prepare(`SELECT task.* FROM submissions lookup
+    JOIN submissions task ON task.id = COALESCE(lookup.merged_into, lookup.id)
+    WHERE lookup.platform = ? AND lookup.source_id = ?`);
   const linkUrl = db.prepare(`
     INSERT INTO share_urls(url, submission_id) VALUES (?, ?)
     ON CONFLICT(url) DO UPDATE SET submission_id = excluded.submission_id`);
@@ -147,6 +157,14 @@ export function openStore(path) {
     return archivedSources.all(title.trim(), limit, offset);
   }
 
+  const content = db.prepare(`SELECT id, note, transcript FROM submissions
+    WHERE status = 'complete' AND merged_into IS NULL AND id <> ? ORDER BY rowid DESC`);
+  function* archivedContent(exceptId = "") {
+    for (const row of content.iterate(exceptId)) {
+      yield { id: row.id, note: JSON.parse(row.note), transcript: JSON.parse(row.transcript) };
+    }
+  }
+
   const archivedClips = db.prepare(`
     WITH clips AS (
       SELECT s.rowid AS sequence, s.id AS task_id, json_extract(s.note, '$.title') AS title,
@@ -166,9 +184,10 @@ export function openStore(path) {
     ), matches AS (
       SELECT sequence, task_id, title, clip ->> '$.start' AS start, clip ->> '$.end' AS end, text, priority,
         (SELECT count(*) FROM json_each($terms) WHERE instr(lower(text), value) > 0) AS hits
-      FROM clips WHERE text <> '' AND NOT EXISTS (
-        SELECT 1 FROM json_each($terms) WHERE instr(lower(coalesce(title, '') || ' ' || text), value) = 0
-      )
+      FROM clips WHERE text <> '' AND ($ids IS NULL OR task_id IN (SELECT value FROM json_each($ids)))
+        AND NOT EXISTS (
+          SELECT 1 FROM json_each($terms) WHERE instr(lower(coalesce(title, '') || ' ' || text), value) = 0
+        )
     ), ranges AS (
       SELECT *, row_number() OVER (PARTITION BY task_id, start, end ORDER BY hits DESC, priority) AS copy
       FROM matches WHERE typeof(start) IN ('integer','real') AND typeof(end) IN ('integer','real')
@@ -178,10 +197,10 @@ export function openStore(path) {
       FROM ranges WHERE copy = 1
     )
     SELECT task_id, title, start, end, text FROM ranked
-    ORDER BY hits DESC, position, sequence DESC LIMIT $limit
+    ORDER BY hits DESC, position, sequence DESC LIMIT $limit OFFSET $offset
   `);
-  function searchArchivedClips(terms, limit) {
-    return archivedClips.all({ terms: JSON.stringify(terms), limit });
+  function searchArchivedClips(terms, limit, { ids = null, offset = 0 } = {}) {
+    return archivedClips.all({ terms: JSON.stringify(terms), limit, ids: ids && JSON.stringify(ids), offset });
   }
 
   function transaction(action) {
@@ -214,6 +233,20 @@ export function openStore(path) {
 
   function restoreArchivedTask(id) {
     db.prepare("UPDATE submissions SET deleted_at = NULL WHERE id = ? AND status = 'complete' AND deleted_at IS NOT NULL").run(id);
+  }
+
+  // Only a completed, timeline-checked replacement can settle the failed receipt.
+  // Keep its original source and error in storage, as for merged share links.
+  function linkRecoveredRecording(original, noteId) {
+    transaction(() => {
+      const replacement = findById(noteId);
+      if (replacement?.status !== "complete" || replacement.source.platform !== "upload") return;
+      const prior = findByShareUrl(original);
+      if (!prior || (prior.status !== "failed" && !(prior.status === "ready" && prior.error))) return;
+      if (prior.source && prior.source.discovery?.original !== original) return;
+      db.prepare("UPDATE share_urls SET submission_id=? WHERE submission_id=?").run(noteId, prior.id);
+      db.prepare("UPDATE submissions SET merged_into=? WHERE id=? OR merged_into=?").run(noteId, prior.id, prior.id);
+    });
   }
 
   function recordResolutionFailure(shareUrl, error) {
@@ -285,13 +318,14 @@ export function openStore(path) {
     });
   }
 
-  function claimTranscription(id) {
+  function claimTranscription(id, { replaceFailedSummary = false } = {}) {
     const token = randomUUID();
     const now = Date.now();
     const result = db.prepare(`UPDATE submissions SET status = 'transcribing', lease_token = ?, lease_until = ?
       WHERE id = (SELECT COALESCE(merged_into, id) FROM submissions WHERE id = ?) AND deleted_at IS NULL AND source IS NOT NULL AND
-        (status IN ('queued', 'failed') OR (status = 'transcribing' AND lease_until <= ?))`)
-      .run(token, now + leaseDuration, id, now);
+        (status IN ('queued', 'failed') OR (status = 'transcribing' AND lease_until <= ?)
+          OR (? AND status = 'ready' AND error IS NOT NULL AND (lease_token IS NULL OR lease_until <= ?)))`)
+      .run(token, now + leaseDuration, id, now, Number(replaceFailedSummary), now);
     return result.changes ? token : null;
   }
 
@@ -382,15 +416,23 @@ export function openStore(path) {
 
   function renameNote(id, title) { return Boolean(updateNoteTitle.run(title, id).changes); }
 
+  const goals = createGoalStore(db);
+  const mastery = createMasteryStore(db, findById, transaction);
+  const readingFeedback = createReadingFeedbackStore(db);
   return {
     listArchivedNotes: createArchivedNoteQuery(db),
     wikiState: createWikiState(db, transaction),
     uploadMedia: createUploadMediaStore(db, transaction),
     discovery: openVideoDiscoveryStore(db),
-    goals: createGoalStore(db),
-    mastery: createMasteryStore(db, findById, transaction),
-    readingFeedback: createReadingFeedbackStore(db),
-    findByShareUrl, findById, findBySource, listRecent, findPendingUploadSummary,
+    taskBoard: createTaskBoardStore(db, fromRow),
+    goals, mastery, readingFeedback,
+    goalProgress: createGoalProgressStore(db, { goals, mastery, readingFeedback, transaction, searchArchivedClips }),
+    library: createLibraryStore(db, transaction, findById),
+    archivedContent,
+    readingPlayback: createReadingPlaybackStore(db),
+    resolveReadingId,
+    noteRevisions: createNoteRevisionStore(db, transaction),
+    findByShareUrl, findById, findBySource, listRecent, findPendingUploadSummary, linkRecoveredRecording,
     nextWechatUploadResult: () => pendingWechatUploadResult.get(),
     markWechatUploadResultQueued: id => queuedWechatUploadResult.run(id),
     listArchivedSources, searchArchivedClips, recordResolutionFailure, registerSource, deleteTask, restoreArchivedTask,

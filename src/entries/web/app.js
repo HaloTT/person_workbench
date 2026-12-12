@@ -1,7 +1,8 @@
 import { $, message, api, element, localLink, activityTimestamp, openWorkspaceRoute, setupWechatPanel } from "./navigation.js";
 import { goalEvidencePanel } from "./goal-evidence.js";
+import { goalProgressPanel } from "./goal-progress.js";
 import { setupWorkspaceShortcuts } from "./workspace-shortcuts.js";
-import { buildTaskHistory } from "./task-history.js";
+import { setupBatches, discoveryProgress } from "./batches.js";
 import { setupUploadPreparation } from "./upload-preparation.js";
 import { formatRemaining, trackProgressTime } from "./progress-time.js";
 import { createResumableUploader } from "./resumable-upload.js";
@@ -25,6 +26,9 @@ const recoverBySelection = new Set();
 const resumable = createResumableUploader();
 let postingLink = false;
 let tasks = [];
+let board;
+let historyFilter = "all";
+let historyPage = 1;
 let lastList = "";
 let timer;
 let refreshSequence = 0;
@@ -55,7 +59,9 @@ function controls() {
   $("new-goal").disabled = !goalsLoaded || savingGoal || goalEditorOpen;
   $("goal-fields").disabled = savingGoal;
   $("reload-goals").disabled = savingGoal;
-  for (const button of $("goal-list").querySelectorAll("button")) button.disabled = savingGoal || goalEditorOpen;
+  for (const control of $("goal-list").querySelectorAll("button:not(.goal-progress button), fieldset.goal-progress")) {
+    control.disabled = savingGoal || goalEditorOpen;
+  }
   $("interview-text").readOnly = interviewBusy;
   for (const button of $("interview-form").querySelectorAll("button")) button.disabled = interviewBusy;
   $("reload-interview").disabled = interviewBusy;
@@ -144,7 +150,7 @@ async function submitVideoFile(file, options) {
   message($("upload-message"), "");
   try {
     await resumable.upload(file, { ...options, ...progress, signal: uploadController.signal });
-    rememberActivity("已接收本地视频", file.name);
+    resetTaskFilter();
     progress.onProgress(file.size);
     progress.onStatus("已上传");
     message($("upload-message"), "视频已接收，将自动转录并生成阅读笔记。可在最近任务中查看进度。");
@@ -236,6 +242,7 @@ async function editVideoStorage(method, retentionDays) {
     });
     days.value = result.retention_days;
     message(notice, method === "PATCH" ? "已保存原片保留期限。" : "");
+    if (method === "PATCH" && location.hash === "#storage") document.dispatchEvent(new Event("workbench:storage"));
   } catch (error) {
     message(notice, error.message, true);
   } finally {
@@ -304,7 +311,7 @@ $("link-form").addEventListener("submit", async (event) => {
       sources.hidden = !sources.children.length;
       return;
     }
-    rememberActivity(result.discovery ? "已接收视频搜索" : "已接收视频链接", "网页投递");
+    resetTaskFilter();
     if ($("share-text").value.trim() === shareText) $("share-text").value = "";
     message($("link-message"), result.discovery ? `视频任务 #搜${result.discovery.id} 已受理。` : "链接已接收，可在最近任务中查看。");
     if (result.discovery) {
@@ -321,14 +328,16 @@ $("link-form").addEventListener("submit", async (event) => {
   }
 });
 
-let discoveries = [];
 let currentDiscovery;
+let pendingSearchFocus;
 const discoveryDrafts = new Map();
 const pendingDiscoveryActions = new Set();
 const discoveryLabels = { running: "正在搜索或生成笔记", clarification: "等待确认", complete: "部分来源未能处理", failed: "处理失败", no_match: "暂无符合条件的视频" };
 const discoveryStages = { search: "正在搜索公开发言", source: "正在核对视频来源", transcript: "正在取得时间稿", summary: "正在整理阅读笔记" };
+const batches = setupBatches(refreshTasks);
 
 function syncDiscoveryAvailability(available) {
+  batches.setEnabled(available === true);
   $("link-form").querySelector("label").textContent = available ? "一句话请求或视频链接" : "抖音分享链接或文案";
   $("share-text").placeholder = available ? "例如：找某位嘉宾最近的公开访谈，整理成阅读笔记给我。" : "粘贴抖音分享文案或原作链接。";
 }
@@ -366,14 +375,7 @@ function renderDiscoveryTask(task) {
     extra.append(element("p", "task-meta", task.question), input);
     actions.append(discoveryButton(task.id, "answer", "继续解析"));
   }
-  for (const note of task.notes ?? []) {
-    if (note.original) {
-      const link = discoveryLink(note.original, `原作 · ${note.title}`);
-      link.className = "action-link";
-      extra.append(link);
-    }
-    if (note.error) extra.append(element("p", "task-error", note.error));
-  }
+  batches.renderItems(extra, task);
   for (const [index, url] of (task.candidates ?? []).entries()) {
     const link = discoveryLink(url, `待核实首发日期的候选 ${index + 1}`);
     link.className = "action-link";
@@ -386,9 +388,13 @@ function renderDiscoveryTask(task) {
   }
   if (task.error) extra.append(element("p", "task-error", task.error));
   if (extra.childElementCount) details.append(extra);
-  if (task.status === "failed") actions.append(discoveryButton(task.id, "retry", "重试"));
-  const color = task.status === "running" ? "is-active" : task.status === "failed" ? "is-failed" : "";
-  row.append(details, element("span", `status ${color}`, discoveryStages[task.stage] || discoveryLabels[task.status]), actions);
+  const failed = task.notes?.filter(note => note.error).length || 0;
+  if (task.status === "failed" && !failed) actions.append(discoveryButton(task.id, "retry", "重试"));
+  if (task.status !== "running" && failed > 1) actions.append(discoveryButton(task.id, "retry", "重试全部失败项"));
+  const color = task.status === "running" ? "is-active" : task.status === "failed" || failed ? "is-failed" :
+    task.status === "complete" ? "is-done" : "";
+  const label = discoveryProgress(task) || discoveryStages[task.stage] || discoveryLabels[task.status];
+  row.append(details, element("span", `status ${color}`, label), actions);
   return row;
 }
 
@@ -458,7 +464,10 @@ function renderGoals() {
       actions.append(button);
     }
     actions.append(askAgent("goal", goal.id, goal.title));
-    row.append(details, state, actions, goalEvidencePanel(goal.id, expanded.has(goal.id)));
+    row.append(details, state, actions);
+    const evidence = goalEvidencePanel(goal.id, expanded.has(goal.id));
+    if (goal.plan) row.append(goalProgressPanel(goal, evidence));
+    row.append(evidence);
     return row;
   }));
   message($("goals-notice"), goals.length ? "" : "还没有目标，可以先记下一个想持续关注的方向。");
@@ -567,7 +576,7 @@ async function runInterview(action) {
       receiveInterview(await advance(action));
       if (sendsText) { input.value = ""; rememberDraft(); }
     }
-    const status = interview.status === "confirmed" ? "计划已确认并保存。" : "";
+    const status = interview.status === "confirmed" ? "计划已确认并保存。关闭对话后可在目标下选择当前阶段。" : "";
     message($("interview-status"), status);
   } catch (error) {
     let notice = error.message;
@@ -749,17 +758,13 @@ function isTaskRunning(task) {
     ["pending", "processing"].includes(task.video_archive?.state);
 }
 
-function isTaskPending(task) {
-  return task.status === "failed" || task.video_archive?.state === "failed" ||
-    (task.status === "ready" && !awaitingUploadNote(task));
-}
-
 function taskTitle(task) {
   return task.note_title || task.source?.title || task.label || (task.source?.platform === "upload" ? "上传的视频" : "视频投递");
 }
 
 function renderTask(task, scope, upgradeId) {
   const row = element("li", "task");
+  row.dataset.noteTask = task.task_id;
   const details = element("div", "task-details");
   details.append(element("h3", "task-title", taskTitle(task)));
   const meta = taskMeta(task);
@@ -784,8 +789,10 @@ function renderTask(task, scope, upgradeId) {
   for (const link of [localLink(task.transcript_url, "查看时间稿"), localLink(task.reading_url, "阅读笔记")]) {
     if (link) actions.append(link);
   }
-  if (scope === "history") actions.append(askAgent("task", task.task_id, taskTitle(task)));
-  if (upgradeId) actions.append(discoveryButton(upgradeId, "upgrade", "用完整版重做"));
+  if (scope === "history") {
+    actions.append(askAgent("task", task.task_id, taskTitle(task)));
+    if (upgradeId) actions.append(discoveryButton(upgradeId, "upgrade", "用完整版重做"));
+  }
   if (canSummarize || task.status === "failed" || archive?.state === "failed") {
     const button = element("button", "text-btn",
       canSummarize ? (summaryFailure ? "重新生成笔记" : "生成笔记") : archive?.state === "failed" ? "重试成片处理" : "重试");
@@ -803,11 +810,11 @@ function renderTask(task, scope, upgradeId) {
       else homePrivacy = privacy;
     }
   }
-  const remove = element("button", "text-btn task-delete", "删除");
+  const remove = element("button", "text-btn task-delete", "移出任务");
   remove.type = "button";
   remove.dataset.task = task.task_id;
   remove.dataset.action = "delete";
-  remove.setAttribute("aria-label", "删除任务：" + taskTitle(task));
+  remove.setAttribute("aria-label", "移出任务：" + taskTitle(task));
   remove.disabled = pendingActions.has(task.task_id);
   actions.append(remove);
   row.append(details, state, actions);
@@ -825,13 +832,13 @@ function renderTodayActivity() {
   const now = new Date();
   $("home-date").textContent = homeDate.format(now);
   const today = homeDay.format(now);
-  const activity = [...recentActions, ...(wechatActivity || [])].flatMap(event => {
+  const activity = [...recentActions, ...(board?.activity || []), ...(wechatActivity || [])].flatMap(event => {
     const time = activityTimestamp(event.time);
     return time && homeDay.format(time) === today ? [{ ...event, time }] : [];
   }).sort((a, b) => b.time - a.time).slice(0, 6);
   $("today-activity").replaceChildren(...activity.map(event => {
     const item = element("li", "home-activity-entry");
-    const marker = element("span", "home-activity-icon", "✓");
+    const marker = element("span", "home-activity-icon", "•");
     marker.setAttribute("aria-hidden", "true");
     const detail = element("div", "home-activity-text");
     detail.append(element("strong", "", event.title), element("small", "", event.detail));
@@ -856,10 +863,10 @@ function updateWechatActivity(data) {
 }
 
 function renderDashboard() {
-  const total = tasks.length;
-  const pending = tasks.filter(isTaskPending).length;
-  const running = tasks.filter(isTaskRunning).length;
-  const done = tasks.filter(task => task.status === "complete").length;
+  if (!board) return;
+  const { total, pending, running, complete: done, douyin, upload, other, archiveRunning, archiveFailed } = board.stats;
+  message($("archive-metrics"), archiveRunning || archiveFailed ?
+    `成片另计 · ${archiveRunning} 条处理中，${archiveFailed} 条需要重试` : "");
   const metrics = [["投递", total], ["待处理", pending], ["正在运行", running], ["已完成", done]];
   $("dashboard-content").hidden = !total;
   message($("dashboard-notice"), total ? "" : "收到投递后，会在这里显示任务统计。");
@@ -869,10 +876,8 @@ function renderDashboard() {
     return card;
   }));
   const counts = chartMode === "sources" ? [
-    ["抖音原作", tasks.filter(task => task.source?.platform === "douyin").length],
-    ["本地视频", tasks.filter(task => task.source?.platform === "upload").length],
-    ["其他或待识别", tasks.filter(task => !["douyin", "upload"].includes(task.source?.platform)).length],
-  ] : [["待处理", pending], ["正在运行", running], ["已完成", done], ["其他状态", total - pending - running - done]];
+    ["抖音原作", douyin], ["本地视频", upload], ["其他或待识别", other],
+  ] : [["待处理", pending], ["正在运行", running], ["已完成", done]];
   $("dashboard-bars").replaceChildren(...counts.map(([label, value]) => {
     const item = element("li", "dashboard-bar");
     const bar = element("meter", "", "");
@@ -885,14 +890,41 @@ function renderDashboard() {
   }));
 }
 
-function renderQueue(id, rows, empty, restoreFocus, upgrades) {
+function inboxRow(item) {
+  const { wechat, discovery } = item;
+  const row = element("li", "task task-inbox");
+  const details = element("div", "task-details");
+  const title = wechat ? wechat.title : discovery.query;
+  const detail = wechat ? wechat.detail : discovery.question || discovery.error || "视频搜索 #搜" + discovery.id;
+  details.append(element("h3", "task-title", title), element("p", "task-meta", detail));
+  const actions = element("div", "task-actions");
+  const button = element("button", "text-btn", wechat ? "查看详情" : discovery.question ? "去回答" : "查看搜索");
+  button.type = "button";
+  button.setAttribute("aria-label", button.textContent + " · " + title);
+  button.addEventListener("click", async () => {
+    if (wechat) {
+      const { openWechatTasks } = await import("./navigation.js");
+      openWechatTasks(wechat.kind, wechat.id);
+    } else {
+      await showTaskPage(discovery.status === "running" ? "running" : "pending", 1, discovery.id);
+    }
+  });
+  actions.append(button);
+  const label = wechat ? "微信待办" : discoveryLabels[discovery.status] || "待处理";
+  row.append(details, element("span", "status", label), actions);
+  return row;
+}
+
+function renderQueue(id, rows, empty, restoreFocus) {
   const list = $(id);
-  const visibleRows = id === "tasks" ? rows : rows.slice(0, 3);
-  list.replaceChildren(...visibleRows.map(task => task.discovery ? renderDiscoveryTask(task.discovery) :
-    renderTask(task, taskQueues[id], upgrades?.get(task.task_id))));
+  list.replaceChildren(...rows.map(task => {
+    if (task.wechat || (task.discovery && id !== "tasks")) return inboxRow(task);
+    if (task.discovery) return renderDiscoveryTask(task.discovery);
+    return renderTask(task, taskQueues[id], task.upgradeId);
+  }));
   if (id !== "tasks") {
     const scope = taskQueues[id];
-    $(scope + "-count").textContent = rows.length;
+    $(scope + "-count").textContent = board[scope + "Count"];
     message($(scope + "-notice"), rows.length ? "" : empty);
   }
   if (restoreFocus?.id === id) {
@@ -904,11 +936,14 @@ function renderQueue(id, rows, empty, restoreFocus, upgrades) {
 }
 
 function renderTasks() {
-  const signature = JSON.stringify([tasks, discoveries, [...pendingActions], [...pendingDiscoveryActions], homeDay.format(new Date())]);
+  if (!board) return;
+  const signature = JSON.stringify([board, [...pendingActions], [...pendingDiscoveryActions], homeDay.format(new Date())]);
   if (signature === lastList) return;
   lastList = signature;
   const active = document.activeElement;
   const activeDraft = active?.dataset?.discoveryDraft;
+  const focusedRow = active?.dataset?.discoveryRow;
+  const focusedNote = active?.dataset?.noteTask;
   const activeDiscovery = active?.dataset?.discovery;
   const discoveryAction = active?.dataset?.discoveryAction;
   const selection = activeDraft && [active.selectionStart, active.selectionEnd];
@@ -917,14 +952,31 @@ function renderTasks() {
     id: focusedAction.closest("ul")?.id, task: focusedAction.dataset.task,
     action: focusedAction.dataset.action, pending: pendingActions.has(focusedAction.dataset.task),
   };
-  renderQueue("pending-tasks", tasks.filter(isTaskPending), "当前没有待处理的任务。", focusKey);
-  renderQueue("running-tasks", tasks.filter(isTaskRunning), "当前没有正在运行的任务。", focusKey);
-  const { rows, upgrades } = buildTaskHistory(tasks, discoveries);
-  renderQueue("tasks", rows, "", focusKey, upgrades);
+  renderQueue("pending-tasks", board.pending, "当前没有待处理的任务。", focusKey);
+  renderQueue("running-tasks", board.running, "当前没有正在运行的任务。", focusKey);
+  renderQueue("tasks", board.history, "", focusKey);
+  for (const button of $("task-filters").querySelectorAll("button")) {
+    button.setAttribute("aria-pressed", String(button.dataset.filter === board.filter));
+  }
+  $("history-total").textContent = "共 " + board.total + " 项";
+  $("history-pages").hidden = board.pages < 2;
+  $("history-page").textContent = `第 ${board.page} / ${board.pages} 页`;
+  $("history-prev").disabled = board.page === 1;
+  $("history-next").disabled = board.page === board.pages;
   if (activeDraft) {
     const input = $("tasks").querySelector(`textarea[data-discovery-draft="${activeDraft}"]`);
     input?.focus({ preventScroll: true });
     if (selection) input?.setSelectionRange(...selection);
+  } else if (focusedRow || focusedNote) {
+    const row = [...$("tasks").children].find(item => focusedRow
+      ? item.dataset.discoveryRow === focusedRow : item.dataset.noteTask === focusedNote);
+    if (row) {
+      row.tabIndex = -1;
+      row.focus({ preventScroll: true });
+    }
+  } else if (active?.dataset?.batchKey && active.closest("[data-discovery-row]")) {
+    const button = [...$("tasks").querySelectorAll("button[data-batch-key]")].find(control => control.dataset.batchKey === active.dataset.batchKey);
+    button?.focus({ preventScroll: true });
   } else if (discoveryAction) {
     const button = [...$("tasks").querySelectorAll("button[data-discovery-action]")].find(control =>
       control.dataset.discovery === activeDiscovery && control.dataset.discoveryAction === discoveryAction &&
@@ -937,16 +989,18 @@ function renderTasks() {
 
 function showHistoryNotice() {
   const notice = $("history-notice");
-  const completion = discoveries.find(task => task.id === currentDiscovery && task.status === "complete");
+  const completion = board.current?.status === "complete" ? board.current : null;
   const results = completion?.notes?.filter(note => note.note_id) ?? [];
   if (!results.length) {
-    message(notice, $("tasks").childElementCount ? "" : "还没有投递记录。新建投递后，任务会显示在这里。");
+    message(notice, $("tasks").childElementCount ? "" : board.filter === "all" ?
+      "还没有投递记录。新建投递后，任务会显示在这里。" : "当前筛选下没有任务。");
     return;
   }
-  const label = results.every(note => note.reused) ? "已复用已有笔记。" : "视频笔记已完成。";
+  const label = completion.notes.some(note => note.error) ? discoveryProgress(completion) + "，可逐条补救。" :
+    results.every(note => note.reused) ? "已复用已有笔记。" : "视频笔记已完成。";
   message(notice, `#搜${completion.id} ${label}`);
   for (const note of results) {
-    if (tasks.some(task => task.task_id === note.note_id)) continue;
+    if (board.history.some(task => task.task_id === note.note_id)) continue;
     const link = localLink(`/notes/${note.note_id}/`, note.title || "阅读笔记");
     if (link) notice.append(" ", link);
   }
@@ -963,9 +1017,9 @@ async function runTaskAction(event) {
   const title = taskTitle(task || {});
   const deleting = action === "delete";
   if (deleting) {
-    const detail = isTaskRunning(task || {}) ? "正在进行的解析会停止，原视频会保留。"
-      : task?.status === "complete" ? "已生成的笔记和原视频会保留。" : "原视频会保留。";
-    if (!window.confirm(`删除「${title}」的解析任务？\n${detail}`)) return;
+    const detail = isTaskRunning(task || {}) ? "正在进行的解析会停止。已上传的原片仍按保留期限清理。"
+      : task?.status === "complete" ? "笔记、反馈和视频会保留，仍可从「设置 → 管理存储与备份」查看。" : "已上传的原片仍按保留期限清理。";
+    if (!window.confirm(`将「${title}」移出任务？\n${detail}`)) return;
   }
   message(notice, "");
   pendingActions.add(id);
@@ -974,12 +1028,10 @@ async function runTaskAction(event) {
     const path = `/api/tasks/${encodeURIComponent(id)}`;
     if (deleting) {
       await api(path, { method: "DELETE" });
-      tasks = tasks.filter(item => item.task_id !== id);
-      renderTasks();
     } else {
       await api(path + "/" + action, { method: "POST" });
     }
-    rememberActivity(deleting ? "已删除解析任务" : action === "retry" ? "已重试投递" : "已请求生成笔记", title);
+    rememberActivity(deleting ? "已移出解析任务" : action === "retry" ? "已重试投递" : "已请求生成笔记", title);
     await refreshTasks();
   } catch (error) {
     message(notice, error.message, true);
@@ -1001,25 +1053,91 @@ $("dashboard").addEventListener("click", event => {
 function scheduleRefresh() {
   clearTimeout(timer);
   if (document.hidden || $("top").hidden || document.body.classList.contains("plugin-shell")) return;
-  const active = tasks.some(isTaskRunning) || discoveries.some(task => task.status === "running");
+  const active = board?.runningCount || board?.stats?.running || board?.stats?.archiveRunning;
   timer = setTimeout(refreshTasks, active ? 2400 : 16000);
 }
+
+function resetTaskFilter() {
+  pendingSearchFocus = undefined;
+  historyFilter = "all";
+  historyPage = 1;
+  currentDiscovery = undefined;
+}
+
+function taskLocation() {
+  const params = new URLSearchParams(location.pathname === "/" ? location.search : "");
+  params.delete("tasks");
+  params.delete("page");
+  if (historyFilter !== "all") params.set("tasks", historyFilter);
+  if (historyPage > 1) params.set("page", historyPage);
+  return "/" + (params.size ? "?" + params : "") + "#history";
+}
+
+async function showTaskPage(filter, page, focus) {
+  historyFilter = filter;
+  historyPage = page;
+  pendingSearchFocus = currentDiscovery = focus;
+  openWorkspaceRoute(taskLocation());
+  await refreshTasks();
+}
+
+function focusSearchResult(focus) {
+  const note = board.current?.notes?.[0]?.note_id;
+  const row = $("tasks").querySelector(`[data-discovery-row="${focus}"]`)
+    || (note && [...$("tasks").children].find(item => item.dataset.noteTask === note));
+  if (row) {
+    row.tabIndex = -1;
+    (row.querySelector("textarea") || row).focus();
+  } else {
+    $("history").scrollIntoView();
+  }
+}
+
+for (const link of document.querySelectorAll(".home-queues .home-all")) {
+  const filter = link.closest(".home-card").querySelector(".tasks").id.split("-")[0];
+  link.href = "/?tasks=" + filter + "#history";
+  link.addEventListener("click", event => {
+    if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    showTaskPage(filter, 1);
+  });
+}
+$("task-filters").addEventListener("click", event => {
+  const filter = event.target.closest("button")?.dataset.filter;
+  if (filter) showTaskPage(filter, 1);
+});
+$("history-prev").addEventListener("click", () => showTaskPage(board.filter, board.page - 1));
+$("history-next").addEventListener("click", () => showTaskPage(board.filter, board.page + 1));
+document.addEventListener("workbench:wechat-tasks-changed", () => refreshTasks());
 
 async function refreshTasks() {
   clearTimeout(timer);
   const sequence = ++refreshSequence;
+  const focus = pendingSearchFocus;
   $("refresh").disabled = true;
   try {
-    const data = await api("/api/tasks");
+    const params = new URLSearchParams({ filter: historyFilter, page: historyPage });
+    if (Number.isSafeInteger(focus)) params.set("search", focus);
+    if (currentDiscovery) params.set("current", currentDiscovery);
+    const data = await api("/api/task-board?" + params);
     if (sequence !== refreshSequence) return;
-    if (!Array.isArray(data?.tasks)) throw new Error("任务列表暂时无法读取，请刷新重试。");
-    tasks = data.tasks;
-    const discoveryAvailable = Array.isArray(data.discoveries);
-    discoveries = discoveryAvailable ? data.discoveries : [];
-    syncDiscoveryAvailability(discoveryAvailable);
+    if (!Array.isArray(data?.history)) throw new Error("任务列表暂时无法读取，请刷新重试。");
+    board = data;
+    historyFilter = board.filter;
+    historyPage = board.page;
+    tasks = [...data.history, ...data.pending, ...data.running].filter(task => task.task_id);
+    if (location.pathname === "/" && location.hash === "#history") {
+      history.replaceState(history.state, "", taskLocation());
+    }
+    syncDiscoveryAvailability(data.searchEnabled);
     renderTasks();
-    message($("overview-status"), "");
+    message($("overview-status"), data.wechatError ? "暂时无法读取微信待办，已显示其他任务。" : "", data.wechatError);
     showHistoryNotice();
+    if (focus) {
+      pendingSearchFocus = undefined;
+      if (location.pathname === "/" && location.hash === "#history") focusSearchResult(focus);
+    }
+    return true;
   } catch (error) {
     if (sequence === refreshSequence) {
       message($("history-notice"), error.message, true);
@@ -1042,6 +1160,19 @@ function refreshHome() {
 }
 document.addEventListener("visibilitychange", refreshHome);
 document.addEventListener("workbench:home", refreshHome);
+function restoreTaskPage() {
+  pendingSearchFocus = undefined;
+  if (location.pathname !== "/" || location.hash !== "#history") return;
+  const params = new URLSearchParams(location.search);
+  const filter = params.get("tasks");
+  historyFilter = ["pending", "running", "complete"].includes(filter) ? filter : "all";
+  historyPage = /^[1-9]\d{0,8}$/.test(params.get("page")) ? Number(params.get("page")) : 1;
+}
+restoreTaskPage();
+window.addEventListener("popstate", () => {
+  restoreTaskPage();
+  if (location.hash === "#history") refreshTasks();
+});
 refreshHome();
 renderTodayActivity();
 setupWechatPanel({

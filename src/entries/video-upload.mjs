@@ -78,7 +78,7 @@ export async function finalizeVideoUpload(partial, directory, name, size) {
   return publishVideo(partial, directory, info, size, hash.digest("hex"));
 }
 
-export async function receiveVideo(request, { name, directory, maxBytes = maxVideoUploadBytes, onProgress }) {
+export async function receiveVideo(request, { name, directory, maxBytes = maxVideoUploadBytes, onProgress, beforePublish }) {
   if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0) throw new RangeError("上传大小上限无效。");
   const { title, mediaType } = videoName(name);
   const headers = request.headers;
@@ -124,6 +124,7 @@ export async function receiveVideo(request, { name, directory, maxBytes = maxVid
       throw inputError(400, "视频上传不完整，请重新选择文件。");
     }
     if (size < header.length) throw inputError(400, "视频文件为空或不完整。");
+    await beforePublish?.(partial);
     return await publishVideo(partial, root, { title, mediaType }, size, hash.digest("hex"));
   } catch (error) {
     if (request.aborted || ["ECONNRESET", "ERR_STREAM_PREMATURE_CLOSE", "ABORT_ERR"].includes(error.code)) {
