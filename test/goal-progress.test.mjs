@@ -195,6 +195,86 @@ test("only an explicit owner WeChat message records a practice, deduplicated eve
   assert.deepEqual(store.goalProgress.get(id).completed_at, [null, null]);
 });
 
+test("WeChat goal status follows the chosen stage without inferring completion or disclosing practice", async t => {
+  const { id, store, workbench, dataDirectory } = await fixture(t);
+  const db = new DatabaseSync(":memory:");
+  t.after(() => db.close());
+  const sent = [];
+  const receiver = createReceiver({ db, dataDirectory, workbench, account: { owner: "owner", bot: "bot" },
+    transport: { send: async body => sent.push(body) },
+    generate: async () => ({ action: "goals", text: "虚构的阶段", ticket: 0, facts: [], continue: false }) });
+  let sequence = 0;
+  async function ask() {
+    receiver.accept({ msgs: [{ message_id: ++sequence, message_type: 1, from_user_id: "owner", context_token: "synthetic",
+      item_list: [{ type: 1, text_item: { text: "我的目标目前在哪个阶段？" } }] }] });
+    assert.equal(await receiver.processOne(undefined, "conversation"), true);
+    while (await receiver.deliverOne()) {}
+    assert.equal(sent.length, 1);
+    const body = sent.pop();
+    assert.doesNotMatch(body, /虚构的阶段|私密实践|私密疑问|已暂停的目标/);
+    return body;
+  }
+  store.goals.save({ title: "已暂停的目标", active: false });
+  const legacy = await ask();
+  assert.ok(legacy.includes(plan.title));
+  assert.doesNotMatch(legacy, /当前阶段|完成条件/);
+  confirm(store, id, plan);
+  const initial = await ask();
+  assert.match(initial, /当前阶段.*未选择/);
+  assert.match(initial, /试听录音 → 测试降噪/);
+  assert.doesNotMatch(initial, /完成条件/);
+  const update = (action, stage, fields = {}) => store.goalProgress.update(id, {
+    revision: store.goalProgress.get(id).revision, action, stage, ...fields
+  });
+  update("select", 1);
+  update("record", 1, { topic: "合成", text: "私密实践", review: "私密疑问", request_id: "wx-status-1" });
+  const selected = await ask();
+  assert.match(selected, /当前阶段.*测试降噪/);
+  assert.match(selected, /完成条件.*比较两次的听感/);
+  assert.match(selected, /下一步.*在安静房间录制两次/);
+  assert.doesNotMatch(selected, /完成条件.*列出三处噪音/);
+  update("complete", 1);
+  const completed = await ask();
+  assert.match(completed, /当前阶段.*测试降噪.*已完成/);
+  assert.match(completed, /下一步.*选择.*试听录音/);
+  assert.equal(store.goalProgress.get(id).stage, 1);
+  update("select", 0);
+  assert.match(await ask(), /完成条件.*列出三处噪音/);
+  update("complete", 0);
+  assert.match(await ask(), /下一步.*全部阶段.*完成/);
+  update("reopen", 0);
+  assert.match(await ask(), /下一步.*分别用两种设备试听/);
+
+  for (let i = 1; i <= 4; i++) {
+    const title = "合成目标" + i;
+    const other = store.goals.save({ title });
+    const longText = "试听🎧".repeat(200);
+    confirm(store, other.id, { ...plan, title, outcome: longText, stages: [
+      { title: "录音" + i + longText, approach: "行动" + i + longText, done_when: "条件" + i + longText }
+    ] });
+    store.goalProgress.update(other.id, { action: "select", stage: 0, revision: store.goalProgress.get(other.id).revision });
+  }
+  const multiple = await ask();
+  assert.ok(multiple.length <= 2800 && multiple.isWellFormed());
+  assert.equal(multiple.match(/下一步/g)?.length, 5);
+  for (let i = 1; i <= 4; i++) {
+    assert.ok(multiple.includes("条件" + i) && multiple.includes("行动" + i));
+  }
+  let reads = 0;
+  const read = workbench.goalProgress.stageStatus;
+  workbench.goalProgress.stageStatus = goalId => {
+    reads++;
+    if (goalId === id) throw new Error("私密疑问");
+    return read(goalId);
+  };
+  const partial = await ask();
+  assert.match(partial, /当前阶段.*暂时无法读取/);
+  assert.match(partial, /下一步.*行动1/);
+  await saveWechatCapabilities(dataDirectory, { goalLookup: false });
+  assert.match(await ask(), /工作台目标查询已关闭/);
+  assert.equal(reads, 5);
+});
+
 test("existing observations remain intact and long practices outlive unrelated observations", async t => {
   const dataDirectory = await mkdtemp(join(tmpdir(), "workbench-old-goals-"));
   const path = join(dataDirectory, "legacy.sqlite");

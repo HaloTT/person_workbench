@@ -132,5 +132,11 @@ export function createGoalProgressStore(db, { goals, mastery, readingFeedback, t
     return get(id);
   }
 
-  return { get, update, clips, forPlan: goal => state(goal.id, goal) };
+  // A stage query needs neither private observations nor a scan of the video archive.
+  function stageStatus(id, goal) {
+    const { stages, stage, completed_at } = state(id, goal);
+    return { stages, stage, completed_at };
+  }
+
+  return { get, update, clips, stageStatus };
 }

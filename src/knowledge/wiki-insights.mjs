@@ -63,7 +63,7 @@ function suggestionFor(goal, topics, progress) {
   const collected = topics.find(topic => topic.status === "collected");
   if (collected) return "先阅读「" + collected.name + "」的原始资料，记录适用条件。";
   if (topics.length) return "为「" + topics[0].name + "」补充一次新的应用案例，记录结果和限制。";
-  const current = goal.plan && progress?.forPlan?.(goal);
+  const current = goal.plan && progress?.stageStatus?.(goal.id, goal);
   if (current?.stage != null && current.completed_at[current.stage]) {
     return current.completed_at.every(Boolean) ? "计划阶段已全部确认完成，可回顾实践结果。"
       : "当前阶段已完成，可在「我的目标」选择下一个阶段。";

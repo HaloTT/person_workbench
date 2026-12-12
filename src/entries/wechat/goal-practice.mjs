@@ -2,6 +2,42 @@ import { createHash } from "node:crypto";
 import { disabledCapabilityMessage } from "./conversation.mjs";
 
 export const practiceCommand = /^记录实践\s*[|｜]/u;
+
+function fit(text, limit) {
+  return text.length <= limit ? text : text.slice(0, limit - 1).replace(/[\uD800-\uDBFF]$/u, "") + "…";
+}
+
+function describeStage(stages, { stage, completed_at: done = [] }, limit) {
+  const current = stages[stage];
+  if (!current) return ["当前阶段  尚未选择", "下一步  在「我的目标」中选择当前阶段。"];
+  const title = fit(current.title, Math.floor(limit / 3));
+  const heading = `当前阶段  第 ${stage + 1} 阶段 · ${title}${done[stage] ? "（已完成）" : ""}`;
+  const room = Math.floor((limit - heading.length - 20) / 2);
+  let action = current.approach;
+  if (done[stage]) {
+    const next = stages.find((_, i) => !done[i]);
+    action = next ? `在「我的目标」选择未完成的阶段，例如「${fit(next.title, room - 30)}」。` : "全部阶段已确认完成。";
+  }
+  return [heading, "完成条件  " + fit(current.done_when, room), "下一步  " + fit(action, room)];
+}
+
+export async function describeWechatGoal(goal, progress, limit) {
+  const lines = [goal.title];
+  let stages = goal.plan?.stages ?? [];
+  if (stages.length && goal.id && (progress?.stageStatus || progress?.get)) {
+    try {
+      const state = progress.stageStatus ? await progress.stageStatus(goal.id) : await progress.get(goal.id);
+      stages = state.stages ?? stages;
+      lines.push(...describeStage(stages, state, limit - goal.title.length - 1));
+    } catch {
+      lines.push("当前阶段  暂时无法读取，请稍后再查。");
+    }
+  }
+  if (goal.plan?.outcome) lines.push("预期成果  " + goal.plan.outcome);
+  if (stages.length) lines.push("确认的阶段  " + stages.slice(0, 4).map(stage => stage.title).join(" → "));
+  return fit(lines.join("\n"), limit);
+}
+
 const usage = "请发「记录实践｜目标全名｜知识点｜我怎样试了、结果如何」。可在末尾另起一行写「待复核：疑问」或「片段：/notes/任务编号/#t=起秒,止秒」。";
 
 function parse(text) {

@@ -24,7 +24,7 @@ import { createSuolShortener } from "./suol.mjs";
 import { compactVideoResultTitle } from "./video-result-title.mjs";
 import { createWechatAgentSteps } from "./agent-steps.mjs";
 import { knowledgeReply } from "./knowledge-reply.mjs";
-import { practiceCommand, recordWechatPractice } from "./goal-practice.mjs";
+import { describeWechatGoal, practiceCommand, recordWechatPractice } from "./goal-practice.mjs";
 import { createReceiverHealth } from "./health.mjs";
 import { createDeliveryJournal } from "./notifications.mjs";
 import { createAnswerReceipts } from "./answer-receipts.mjs";
@@ -457,11 +457,11 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
     if (workbench.listGoals) record(ticket, "tool", "读取工作台的目标与阶段");
     const active = (await workbench.listGoals?.() ?? []).filter(goal => goal.active);
     if (!active.length) return "你目前没有启用的目标。";
-    const descriptions = active.slice(0, 5).map((goal, index) => {
-      const stages = goal.plan?.stages?.slice(0, 4).map(stage => stage.title).join(" → ");
-      return `${index + 1}. ${goal.title}${goal.plan?.outcome ? "\n预期成果  " + goal.plan.outcome : ""}${stages ? "\n确认的阶段  " + stages : ""}`;
-    });
-    return ["你现在关注的目标", ...descriptions].join("\n\n").slice(0, 2800);
+    const visible = active.slice(0, 5);
+    const limit = Math.floor(2750 / visible.length);
+    const descriptions = await Promise.all(visible.map(async (goal, index) =>
+      `${index + 1}. ${await describeWechatGoal(goal, workbench.goalProgress, limit)}`));
+    return ["你现在关注的目标", ...descriptions].join("\n\n");
   }
 
   async function runWebSearch(row, query, signal) {
