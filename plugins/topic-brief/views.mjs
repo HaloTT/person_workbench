@@ -14,8 +14,8 @@ const form = ({ formAction }, content, className = "row") => formAction ?
   `<form class="${className}" method="post" action="${escape(formAction.path)}">
     ${hidden("_workbench_form", formAction.token)}${content}</form>` : "";
 
-function layout({ workspacePath, result }, id, title, content) {
-  const nav = [["history", "出刊历史"], ["subscription", "订阅与试跑"], ["saved", "目标收藏"]];
+function layout({ workspacePath, result = {} }, id, title, content) {
+  const nav = workspacePath ? [["history", "出刊历史"], ["subscription", "订阅与试跑"], ["saved", "目标收藏"]] : [];
   return addAppearance(`<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -25,6 +25,12 @@ function layout({ workspacePath, result }, id, title, content) {
 ${result.error ? `<p class="notice" role="alert">${escape(result.error)}</p>` : ""}
 ${result.message ? `<p class="notice" role="status">${escape(result.message)}</p>` : ""}
 ${content}</main></body></html>`, { interactive: false, css });
+}
+
+export function renderAccessNotice() {
+  return layout({}, null, "查看晨报", `<section class="wb-glass"><h2>请从本人工作台打开</h2>
+    <p>此只读页面不显示个人晨报。请打开工作台，按提示登录后从菜单选择「主题晨报」。</p>
+    <nav class="row"><a target="_top" href="/">打开工作台</a></nav></section>`);
 }
 
 function preferenceList(preferences, context, day) {
@@ -148,7 +154,7 @@ function sourceFields(sources) {
 }
 
 export function renderSettings(context, settings, preferences, useWiki) {
-  const { result, formAction } = context;
+  const { result } = context;
   const config = result.draft ?? settings.config ?? { topic: "", keywords: [], sources: [], time: "08:00", limit: 3 };
   const preview = result.preview;
   const fields = `${hidden("revision", result.revision ?? settings.revision)}
@@ -163,7 +169,7 @@ export function renderSettings(context, settings, preferences, useWiki) {
       <p>${timestamp(result.now)} 北京时间 · 草稿未保存。本次不出刊、不入队。</p>
       <nav class="row shortcuts">${sourceSummary(preview)}<a href="#edit">回到草稿</a></nav></section>${articles(context, preview)}` : ""}
     <section id="edit" class="wb-glass"><h2>${result.draft ? "订阅草稿" : "每日订阅"}</h2>
-    ${formAction ? form(context, fields, "stack") : "<p>请在本人工作台编辑订阅。</p>"}</section></div>
+    ${form(context, fields, "stack")}</section></div>
     <aside class="stack">${preview ? sourcesPanel(preview) : ""}<section class="wb-glass">
     <h2>筛选规则</h2><p>选取近七天内标题或摘要命中任一关键词的新文章。依次按多看偏好、${useWiki ? "Wiki 评分、" : ""}命中词数量和时间排序。空刊不发送。</p>
     ${useWiki ? "<p>已启用本机 Wiki 辅助筛选。待复核知识加 2 分，适合补充的知识加 1 分。</p>" : ""}
