@@ -105,7 +105,7 @@ function setupRecovery(onChange) {
   });
   form.addEventListener("submit", async event => {
     event.preventDefault();
-    if (submit.disabled || !selected) return;
+    if (submit.disabled || !selected || !dialog.open) return;
     const timeline = { original: target.note.original, confirmed: confirmed.checked, duration_seconds: Number(duration.value) };
     const request = controller = new AbortController();
     fileInput.disabled = confirmed.disabled = duration.disabled = true;
@@ -121,6 +121,7 @@ function setupRecovery(onChange) {
           signal: request.signal, body: selected
         });
       }
+      if (!dialog.open || request.signal.aborted) return;
       dialog.close();
       onChange();
     } catch (error) {
@@ -146,7 +147,9 @@ function setupRecovery(onChange) {
 }
 
 export function setupBatches(refreshTasks) {
-  let session, timer, next, sequence = 0, signature;
+  let access, observer, session, timer, next, sequence = 0, signature;
+  const section = $("batches");
+  const status = $("batch-record-notice");
   const cursors = [null];
   const options = $("batch-options");
   const records = $("batch-records");
@@ -160,7 +163,6 @@ export function setupBatches(refreshTasks) {
   const more = $("batch-more");
   const confirm = $("batch-confirm");
   const selected = () => [...options.querySelectorAll("input:checked")].map(box => box.value);
-  const request = (action, data) => post("/api/favorite-batches/" + action, { preview: session, ...data });
   const changed = () => { void refreshTasks(); void refresh(); };
   const supply = setupRecovery(changed);
 
@@ -181,7 +183,8 @@ export function setupBatches(refreshTasks) {
       if (note.error) {
         const failure = element("p", "task-error", (stages[note.failure_stage] || "处理") + "失败 · " + note.error);
         row.append(failure);
-        if (task.status !== "running" && note.original) {
+        if (access && task.status !== "running" && note.original) {
+          const { signal } = access;
           const path = "/api/video-discoveries/" + task.id + "/items/" + (index + 1);
           const actions = element("div", "batch-controls");
           const retry = element("button", "text-btn", "重试此项");
@@ -191,11 +194,14 @@ export function setupBatches(refreshTasks) {
           add.dataset.batchKey = path + "/supply";
           retry.addEventListener("click", async () => {
             retry.disabled = add.disabled = true;
-            try { await post(path + "/retry", {}); changed(); }
-            catch (error) { failure.textContent = error.message; }
-            finally { retry.disabled = add.disabled = false; }
-          });
-          add.addEventListener("click", () => supply(path, note));
+            try {
+              await post(path + "/retry", {}, signal);
+              if (!signal.aborted) changed();
+            } catch (error) {
+              if (!signal.aborted) failure.textContent = error.message;
+            } finally { retry.disabled = add.disabled = false; }
+          }, { signal });
+          add.addEventListener("click", () => supply(path, note), { signal });
           actions.append(retry, add);
           row.append(actions);
         }
@@ -246,15 +252,27 @@ export function setupBatches(refreshTasks) {
     message(notice, "");
   }
 
-  async function perform(label, action) {
-    const pending = [...document.querySelectorAll("#batch-preview button, #batch-choice button, #batch-choice input")];
-    pending.forEach(control => { control.disabled = true; });
+  function setBusy(busy) {
+    for (const control of section.querySelectorAll("#batch-preview button, #batch-choice button, #batch-choice input")) {
+      control.disabled = busy;
+    }
+    if (!busy) syncChoice();
+  }
+
+  async function perform(action, label, data, accept = showPreview) {
+    if (!access) return;
+    const { signal } = access;
+    setBusy(true);
     message(notice, label);
-    try { await action(); }
-    catch (error) { message(notice, error.message, true); }
-    finally {
-      pending.forEach(control => { control.disabled = false; });
-      syncChoice();
+    try {
+      const result = await post("/api/favorite-batches/" + action, { preview: session, ...data }, signal);
+      if (!signal.aborted) accept(result);
+    } catch (error) {
+      if (signal.aborted) return;
+      if (action === "confirm" || action === "cancel") reset();
+      message(notice, error.message, true);
+    } finally {
+      if (!signal.aborted) setBusy(false);
     }
   }
 
@@ -267,20 +285,12 @@ export function setupBatches(refreshTasks) {
   });
   preview.addEventListener("submit", event => {
     event.preventDefault();
-    void perform("正在准备预览…", async () => {
-      showPreview(await request("preview", { folder: $("batch-folder").value.trim() }));
-    });
+    void perform("preview", "正在准备预览…", { folder: $("batch-folder").value.trim() });
   });
-  confirm.addEventListener("click", () => perform("正在核对收藏夹和分页…", async () => {
-    try { showPreview(await request("confirm")); }
-    catch (error) { reset(); throw error; }
-  }));
-  more.addEventListener("click", () => perform("正在读取下一页…", async () => showPreview(await request("more"))));
-  $("batch-cancel").addEventListener("click", () => perform("关闭预览…", async () => {
-    try { await request("cancel"); } finally { reset(); }
-  }));
-  submit.addEventListener("click", () => perform("正在投递所选作品…", async () => {
-    const task = await request("submit", { ids: selected() });
+  confirm.addEventListener("click", () => perform("confirm", "正在核对收藏夹和分页…"));
+  more.addEventListener("click", () => perform("more", "正在读取下一页…"));
+  $("batch-cancel").addEventListener("click", () => perform("cancel", "关闭预览…", {}, reset));
+  submit.addEventListener("click", () => perform("submit", "正在投递所选作品…", { ids: selected() }, task => {
     reset();
     cursors.splice(1);
     message(notice, "批次 #搜" + task.id + " 已受理，共 " + task.notes.length + " 条。");
@@ -288,14 +298,14 @@ export function setupBatches(refreshTasks) {
   }));
 
   async function refresh() {
+    if (!access) return;
     clearTimeout(timer);
     const current = ++sequence;
     const before = cursors.at(-1);
     older.disabled = newer.disabled = true;
-    const status = $("batch-record-notice");
     if (!signature) message(status, "正在读取批次…");
     try {
-      const data = await api("/api/favorite-batches" + (before ? "?before=" + before : ""));
+      const data = await api("/api/favorite-batches" + (before ? "?before=" + before : ""), { signal: access.signal });
       if (sequence !== current) return;
       next = data.next;
       older.hidden = !next;
@@ -328,16 +338,48 @@ export function setupBatches(refreshTasks) {
     }
   }
 
-  $("batch-refresh").addEventListener("click", refresh);
-  older.addEventListener("click", () => { cursors.push(next); void refresh(); });
-  newer.addEventListener("click", () => { cursors.pop(); void refresh(); });
-  document.addEventListener("visibilitychange", () => { if (!document.hidden && signature) void refresh(); });
-  const observer = new IntersectionObserver(([entry]) => {
-    if (entry.isIntersecting) {
+  function setEnabled(available) {
+    const enabled = available === true;
+    if (enabled === Boolean(access)) return;
+    section.hidden = $("batch-link").hidden = !enabled;
+    if (!enabled) {
       observer.disconnect();
-      void refresh();
+      clearTimeout(timer);
+      ++sequence;
+      access.abort();
+      access = undefined;
+      $("batch-recovery").close();
+      reset();
+      preview.reset();
+      setBusy(false);
+      cursors.splice(1);
+      next = signature = undefined;
+      records.replaceChildren();
+      older.hidden = newer.hidden = true;
+      message(status, "");
+      return;
     }
-  });
-  observer.observe($("batches"));
-  return { renderItems };
+
+    access = new AbortController();
+    const { signal } = access;
+    $("batch-refresh").addEventListener("click", refresh, { signal });
+    older.addEventListener("click", () => { cursors.push(next); void refresh(); }, { signal });
+    newer.addEventListener("click", () => { cursors.pop(); void refresh(); }, { signal });
+    document.addEventListener("visibilitychange", () => { if (!document.hidden && signature) void refresh(); }, { signal });
+    observer = new IntersectionObserver(([entry]) => {
+      if (!signal.aborted && entry.isIntersecting) {
+        observer.disconnect();
+        void refresh();
+      }
+    });
+    observer.observe(section);
+    // Resolve a direct link after the task list above this hidden section has rendered.
+    queueMicrotask(() => {
+      if (signal.aborted || location.pathname !== "/" || location.hash !== "#batches") return;
+      section.scrollIntoView();
+      if (document.activeElement === document.body) section.focus({ preventScroll: true });
+    });
+  }
+
+  return { renderItems, setEnabled };
 }
