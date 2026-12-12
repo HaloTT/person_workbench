@@ -131,6 +131,7 @@
       <p class="meta">{{META}}</p>
       <h1 id="title">{{TITLE}}</h1>
       <!-- READING_TITLE_EDITOR -->
+      <!-- READING_SHARE -->
     </section>
     {{#PLAYBACK}}
     <section class="player{{PLAYER_CLASS}}" id="player" aria-label="视频播放器">
@@ -179,10 +180,10 @@
   </div>
   <!-- READING_FEEDBACK -->
 </main>
-{{#PLAYBACK}}
+{{#SCRIPT}}
 <script>
 {{PLAYER_SCRIPT}}
 </script>
-{{/PLAYBACK}}
+{{/SCRIPT}}
 </body>
 </html>

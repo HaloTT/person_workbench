@@ -1,4 +1,5 @@
 import { api, element, localLink, message } from "./navigation.js";
+import { noteReference } from "../../video-notes/note-reference.js";
 
 const kindLabels = { self_report: "自述", explanation: "解释", application: "实际应用" };
 const observationTime = new Intl.DateTimeFormat("zh-CN", { timeZone: "Asia/Shanghai", dateStyle: "medium", timeStyle: "short" });
@@ -8,7 +9,7 @@ function quizAttempt(row) {
   const item = element("li", "goal-evidence-attempt");
   const date = new Date(row.answered_at).toLocaleDateString("zh-CN");
   item.append(element("p", "goal-evidence-count", `${row.correct ? "答对" : "待复习"} · 原片 ${start}–${end} 秒 · ${date}`),
-    localLink(`/notes/${encodeURIComponent(row.task_id)}/#reading-feedback`, row.note_title),
+    localLink(noteReference({ task_id: row.task_id, start, end }), row.note_title),
     element("blockquote", "", quote));
   return item;
 }
@@ -18,7 +19,7 @@ function observation(row) {
   item.append(element("p", "goal-evidence-count", `${kindLabels[row.kind]} · ${observationTime.format(new Date(row.observed_at))}`),
     element("blockquote", "", row.text));
   for (const ref of row.refs) {
-    item.append(localLink(`/notes/${encodeURIComponent(ref.task_id)}/`, `原片 ${ref.start}–${ref.end} 秒`));
+    item.append(localLink(noteReference(ref), `原片 ${ref.start}–${ref.end} 秒`));
   }
   return item;
 }

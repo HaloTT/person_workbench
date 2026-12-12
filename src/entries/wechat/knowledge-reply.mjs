@@ -1,4 +1,5 @@
 import { selectCitedAnswer } from "../../knowledge/cited-answer.mjs";
+import { noteReference } from "../../video-notes/note-reference.js";
 
 function excerpt(text, limit = 120) {
   return String(text ?? "").replace(/\s+/gu, " ").trim().slice(0, limit);
@@ -22,9 +23,11 @@ export async function knowledgeReply({ searchKnowledge, query, urlFor, answerReq
   const result = await searchKnowledge(query, { limit: 2 });
   const { clips, points, questions, feedback, observations = [] } = result;
   const sources = new Map();
-  function cite({ task_id: id, start, end }) {
-    if (!sources.has(id)) sources.set(id, sources.size + 1);
-    return `[${sources.get(id)}] ${time(start)}–${time(end)}`;
+  function cite({ task_id, start, end }) {
+    const ref = { task_id, start, end };
+    const key = noteReference(ref);
+    if (!sources.has(key)) sources.set(key, { ref, number: sources.size + 1 });
+    return `[${sources.get(key).number}] ${time(start)}–${time(end)}`;
   }
   function references(refs) {
     if (!refs.length) return "出处待核实";
@@ -53,10 +56,11 @@ export async function knowledgeReply({ searchKnowledge, query, urlFor, answerReq
     if (answerRequested && sections.length) sections.unshift("目前找到以下相关记录，原片中尚未找到能直接回答的摘录。");
   }
   if (!sections.length) return `知识库中还没有找到与「${query}」匹配的资料。`;
-  const links = await Promise.all([...sources].map(async ([id, number]) => {
+  const links = await Promise.all([...sources.values()].map(async ({ ref, number }) => {
+    const id = ref.task_id;
     let link;
     try { link = await urlFor?.(id); } catch { /* Keep the task reference if the reading link is unavailable. */ }
-    return `[${number}] ${link || "笔记 " + id}`;
+    return `[${number}] ${link ? noteReference(ref, link) : "笔记 " + id}`;
   }));
   if (links.length) sections.push(links.join("\n"));
   return sections.join("\n\n");

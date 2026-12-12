@@ -1,4 +1,5 @@
 import { workspaceFetch } from "./workspace-request.js";
+import { noteReference } from "../../video-notes/note-reference.js";
 
 const feedbackPanel = document.getElementById("reading-feedback");
 const findFeedback = name => feedbackPanel.querySelector("[data-feedback-" + name + "]");
@@ -75,10 +76,9 @@ function sourceJump(start, end) {
   const button = element("button", "定位逐字稿");
   button.type = "button";
   button.addEventListener("click", () => {
-    transcript.open = true;
-    row.tabIndex = -1;
-    row.focus({ preventScroll: true });
-    row.scrollIntoView({ block: "center" });
+    const hash = noteReference({ start, end }, "");
+    if (location.hash === hash) window.dispatchEvent(new Event("hashchange"));
+    else location.hash = hash;
   });
   return button;
 }

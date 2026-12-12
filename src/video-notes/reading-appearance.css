@@ -121,6 +121,20 @@ details:last-child { border-bottom: 0; }
 
 .reading-only .intro { margin-bottom: .9rem; }
 
+.transcript-line button.time {
+  background: var(--note-overlay);
+  padding: .48rem .55rem;
+  min-height: 2.65rem;
+  border: 1px solid var(--line);
+  border-radius: .5rem;
+}
+
+[data-referenced] {
+  outline: 2px solid var(--green);
+  outline-offset: 2px;
+  background: var(--wash);
+}
+
 @media (min-width: 47.01rem) {
   .spread:has(> .player:not(.is-playable)) {
     max-width: 48rem;
@@ -131,6 +145,7 @@ details:last-child { border-bottom: 0; }
 }
 
 @media (max-width: 47rem) {
+  .spread:has(.player.is-playable) [data-referenced] { scroll-margin-block-start: 40vh; }
   header {
     align-items: center;
     min-height: 3.25rem;
