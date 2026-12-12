@@ -87,7 +87,7 @@ const { notes, nextCursor } = await listArchivedNotes({ ...window, limit: 10 });
 
 ### 网页菜单与子页面
 
-插件可以额外导出 `createWebWorkspace({ config, dataDirectory, notificationStatus, notificationScope, readPublishedPage, scoreKnowledgeRelevance })`，返回 `{ title, pages }`。标题是一级菜单名称。子页面按声明的顺序排列，点击一级菜单会打开第一个子页面。
+插件可以额外导出 `createWebWorkspace(api)`，返回 `{ title, pages }`。标题是一级菜单名称。子页面按声明的顺序排列，点击一级菜单会打开第一个子页面。可以从 `api` 取得 `config`、`dataDirectory`、`notificationStatus`、`notificationScope`、`readPublishedPage` 和 `scoreKnowledgeRelevance`。在 `render` 中读取 `api.notificationScope` 可反映最新的微信绑定。在入口解构这个值只会拿到启动时的绑定。
 
 0.1.0 开发版仅向配置文件中明确开启 `"useWiki": true` 的插件页面提供可选的 `scoreKnowledgeRelevance`，参数、权限和降级方式与上文后台服务相同。可用它让页面试跑与后台出刊使用相同排序。表单提交不能授予这项权限。
 

@@ -286,7 +286,8 @@ test("the daily brief uses the same authorized scores for web preview and WeChat
     const form = new URLSearchParams({ action: "preview", topic: config.topic, keywords: "制作", time: config.time,
       limit: "1", sourceName: source.name, sourceUrl: source.url, useWiki: "true" });
     const searchParams = await page.submit({ form });
-    const html = await page.render({ searchParams, formAction: "synthetic" });
+    const html = await page.render({ searchParams,
+      formAction: { path: "/plugins/brief/subscription", token: "synthetic" } });
     const selected = html.split("未入选")[0];
     assert.ok(selected.includes(titles[index]), "preview should select " + titles[index]);
     assert.ok(!selected.includes(titles[1 - index]));
