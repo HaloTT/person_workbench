@@ -2,6 +2,8 @@
 
 微信收件进程每天按北京时间读取指定主题的公开订阅源。有匹配的新条目时，晨报列出标题、来源、原文链接、来源时间和命中的关键词。
 
+网页工作台的「主题晨报」提供订阅与试跑、出刊历史和目标收藏。可先在 `config` 中只设置 `stateFile`，再通过网页配置订阅。首次网页保存后，以同一状态文件内的订阅为准。[操作说明与状态含义](../../docs/brief.md)
+
 ## 配置
 
 将下面的条目加入工作台 `.workbench/plugins.json` 的 `plugins` 数组，换成你关注的来源和关键词。示例域名用于演示。将 `WORKBENCH_PLUGINS_FILE=.workbench/plugins.json` 写入 `.workbench/local.env`，从仓库根目录运行或重启 `pnpm wechat run`。使用微信接收晨报前需绑定本人会话。[微信绑定与插件接入](../../docs/plugins.md)

@@ -1,5 +1,6 @@
 import { setTimeout as wait } from "node:timers/promises";
 import { openTopicBrief } from "./brief.mjs";
+export { createWebWorkspace } from "./workspace.mjs";
 
 export function start({ config, signal, notify, registerWechatCommand, registerWechatAgentTool }) {
   const brief = openTopicBrief(config, { notify });

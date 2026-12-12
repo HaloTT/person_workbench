@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import https from "node:https";
+import { Readable } from "node:stream";
+import { EventEmitter } from "node:events";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -133,7 +136,11 @@ test("configured plugin queues into the receiver, accepts bound-owner feedback a
   const { promise: queued, resolve: received } = Promise.withResolvers();
   const { promise: requested, resolve: started } = Promise.withResolvers();
   let cancelled = false;
-  const mockFetch = t.mock.method(globalThis, "fetch", async () => new Response(rss([article("test", "剪辑试验", Date.now() - 2000)])));
+  const mockGet = t.mock.method(https, "get", (_url, _options, resolve) => {
+    const xml = rss([article("test", "剪辑试验", Date.now() - 2000)]);
+    resolve(Object.assign(Readable.from([Buffer.from(xml)]), { statusCode: 200 }));
+    return new EventEmitter();
+  });
   const options = { file, registerWechatCommand: receiver.registerWechatCommand,
     notify(...args) { const result = receiver.notify(...args); received(); return result; } };
   let stop;
@@ -151,12 +158,33 @@ test("configured plugin queues into the receiver, accepts bound-owner feedback a
   await stop();
   settings.stateFile = join(dir, "next.sqlite");
   await configure();
-  mockFetch.mock.mockImplementation(async (_url, { signal }) => {
+  mockGet.mock.mockImplementation((_url, { signal }) => {
     started();
-    return new Promise((_resolve, reject) => signal.addEventListener("abort", () => { cancelled = true; reject(signal.reason); }, { once: true }));
+    const request = new EventEmitter();
+    signal.addEventListener("abort", () => { cancelled = true; request.emit("error", signal.reason); }, { once: true });
+    return request;
   });
   stop = await startConfiguredPlugins(options);
   await requested;
   await stop();
   assert.equal(cancelled, true);
+});
+
+test("an offline preview diagnoses malformed and oversized feeds and refuses redirects", async t => {
+  const sources = ["格式", "过大", "跳转"].map((name, index) => ({ name, url: source.url + index }));
+  const calls = [];
+  t.mock.method(https, "get", (url, options, resolve) => {
+    calls.push(url);
+    assert.equal(typeof options.lookup, "function");
+    const index = sources.findIndex(entry => entry.url === url);
+    const body = index === 1 ? Buffer.alloc(1024 * 1024 + 1) : Buffer.from("<html/>");
+    resolve(Object.assign(Readable.from([body]), { statusCode: index === 2 ? 302 : 200, headers: {} }));
+    return new EventEmitter();
+  });
+  const brief = openTopicBrief(config);
+  t.after(brief.close);
+  const preview = await brief.preview({ ...config, sources }, at(10), signal);
+  assert.deepEqual(calls, sources.map(entry => entry.url));
+  assert.deepEqual(preview.sources.map(item => item.reason), ["格式无效", "超过 1 MiB", "读取失败"]);
+  assert.deepEqual(brief.days(), []);
 });
