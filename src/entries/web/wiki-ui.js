@@ -73,7 +73,7 @@ export function chooser(label, choices, value) {
 export function date(value) {
   const moment = new Date(value);
   return !value || Number.isNaN(moment.getTime()) ? "" : moment.toLocaleString("zh-CN", {
-    year: "numeric", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23"
+    timeZone: "Asia/Shanghai", year: "numeric", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23"
   });
 }
 

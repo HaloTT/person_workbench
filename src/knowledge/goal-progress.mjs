@@ -46,8 +46,7 @@ export function createGoalProgressStore(db, { goals, mastery, readingFeedback, t
       AND NOT EXISTS (SELECT 1 FROM goal_reviews r WHERE r.goal_id=o.goal_id AND r.item='observation:'||o.id)
     ORDER BY o.observed_at DESC, o.rowid DESC LIMIT 20`);
 
-  function state(id) {
-    const goal = goals.get(id);
+  function state(id, goal = goals.get(id)) {
     if (!goal) fail("找不到这个目标。", 404);
     if (!goal.plan) fail("请先在目标对话里确认计划。", 409);
     const key = createHash("sha256").update(JSON.stringify(goal.plan)).digest("hex");
@@ -133,5 +132,5 @@ export function createGoalProgressStore(db, { goals, mastery, readingFeedback, t
     return get(id);
   }
 
-  return { get, update, clips };
+  return { get, update, clips, forPlan: goal => state(goal.id, goal) };
 }

@@ -206,7 +206,8 @@ function answerView({ query, result, saved }) {
       element("p", "", entry.evidence.quote), citations([{ task_id: entry.task_id, ...entry.evidence }], data.sources))),
     ...(matches?.observations || []).map(entry => line(
       element("strong", "", entry.topic + (entry.practice ? " · 实践记录" : " · 个人观察")),
-      hint([date(entry.observed_at), entry.practice?.stage_title].filter(Boolean).join(" · ")),
+      hint([date(entry.observed_at), entry.practice && (entry.practice.channel === "wechat" ? "微信" : "网页"),
+        entry.practice?.stage_title].filter(Boolean).join(" · ")),
       element("p", "wk-copy", entry.text),
       entry.practice?.review ? hint("待复核 · " + entry.practice.review) : null,
       entry.refs?.length ? citations(entry.refs, data.sources) : null))

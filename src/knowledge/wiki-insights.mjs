@@ -54,7 +54,7 @@ function relatesToGoal(page, goal, description, keywords) {
   return shared >= 2 || (shared === 1 && page.words.size === 1);
 }
 
-function suggestionFor(goal, topics) {
+function suggestionFor(goal, topics, progress) {
   if (!goal.active) return "目标已暂停，保留历史记录。";
   const gaps = topics.filter(topic => topic.status === "review");
   if (gaps.length) return "先复核「" + gaps[0].name + "」的自测依据，找一个新例子验证判断条件。";
@@ -63,7 +63,12 @@ function suggestionFor(goal, topics) {
   const collected = topics.find(topic => topic.status === "collected");
   if (collected) return "先阅读「" + collected.name + "」的原始资料，记录适用条件。";
   if (topics.length) return "为「" + topics[0].name + "」补充一次新的应用案例，记录结果和限制。";
-  return "可围绕「" + (goal.plan?.stages?.[0]?.title ?? goal.title) + "」补充一份具体案例。";
+  const current = goal.plan && progress?.forPlan?.(goal);
+  if (current?.stage != null && current.completed_at[current.stage]) {
+    return current.completed_at.every(Boolean) ? "计划阶段已全部确认完成，可回顾实践结果。"
+      : "当前阶段已完成，可在「我的目标」选择下一个阶段。";
+  }
+  return "可围绕「" + (goal.plan?.stages?.[current?.stage ?? 0]?.title ?? goal.title) + "」补充一份具体案例。";
 }
 
 export function wikiInsights({ store, pages, now = Date.now() }) {
@@ -118,7 +123,7 @@ export function wikiInsights({ store, pages, now = Date.now() }) {
         reason: wrong ? item.reason : "上次相关证据已有 30 天，可挑一个新场景复习。", refs: item.refs });
     }
     return { id: goal.id, title: goal.title, active: goal.active, pages: linked,
-      topics: items, suggestion: suggestionFor(goal, items) };
+      topics: items, suggestion: suggestionFor(goal, items, store.goalProgress) };
   });
   return { goals, reviews, edges: graphLinks(pages) };
 }

@@ -196,6 +196,14 @@ export function createKnowledgeWiki({ dataDirectory, store, transfer = createWik
     for (const name of all) if (!connected.has(name)) warnings.push(`${name} 尚未与其他 Wiki 页面关联。`);
     return { ok: !errors.length, errors, warnings };
   }
+  function undo(id) {
+    // A source may have been deleted since the last citation was removed.
+    return atomic(() => journal.undo(id, markdown => {
+      const page = parsePage(markdown);
+      try { verify([...page.points, ...page.questions].flatMap(item => item.refs)); }
+      catch (error) { throw new Error(`「${page.name}」的历史出处无法核对，未撤回。请先恢复原始资料。${error.message}`); }
+    }));
+  }
   return { source, verify, list, names, candidates, read, save, commit, rememberAnswer, forgetAnswer, check, transfer,
-    history: journal.history, undo: journal.undo, rebuild: journal.rebuild };
+    history: journal.history, undo, rebuild: journal.rebuild };
 }

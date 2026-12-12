@@ -126,12 +126,13 @@ export function createWikiJournal({ directory, dataDirectory, names, read, pageN
     }
     return result;
   }
-  function undo(id) {
+  function undo(id, validate) {
     const record = current(recordPath(id));
     if (!record) throw new Error("找不到这次更新。");
     const { changes } = JSON.parse(record);
     return commit(changes.map(({ name, before, after }) => {
       if (current(path(name)) !== after) throw conflict();
+      if (before !== null) validate?.(before);
       return { name: pageName(name), base: after === null ? null : revision(after), markdown: before };
     }), "撤回更新");
   }
