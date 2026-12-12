@@ -428,5 +428,6 @@ export function createWorkbench({ store, dataDirectory, extractShareUrl, resolve
     saveVideoStorage: store.uploadMedia.saveSettings, listGoals: store.goals.list, saveGoal: store.goals.save,
     getGoalEvidence: goalId => readGoalEvidence(store, goalId),
     readingPlayback: store.readingPlayback,
+    resolveReadingId: store.resolveReadingId,
     getGoalInterview: goalInterviews?.get, advanceGoalInterview: goalInterviews?.advance, readingFeedback, videoDiscovery, close };
 }

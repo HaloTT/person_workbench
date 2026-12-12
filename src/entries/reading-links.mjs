@@ -154,8 +154,12 @@ export function createReadingLinks({ secret, baseUrl, permanent = false, now = D
     return signedUrl(`/results/${id}/`, noteScope(id), id);
   }
 
-  function verify(taskId, params) {
-    return taskIdPattern.test(taskId) && validSignature(noteScope(taskId), taskId, params);
+  function verify(taskId, params, readingId = taskId) {
+    // An existing signature covers its original path. Once the actual note is
+    // revoked, no historical alias may grant access, including to the video.
+    return taskIdPattern.test(taskId) && taskIdPattern.test(readingId) &&
+      validSignature(noteScope(taskId), taskId, params) &&
+      (taskId === readingId || !generation(readingId));
   }
 
   function libraryUrl(page = 1) {

@@ -104,6 +104,9 @@ export function openStore(path) {
     SELECT task.* FROM submissions lookup
     JOIN submissions task ON task.id = COALESCE(lookup.merged_into, lookup.id)
     WHERE lookup.id = ?`);
+  // Resolve an old receipt without loading a long transcript for each media range.
+  const readingId = db.prepare("SELECT coalesce(merged_into, id) AS id FROM submissions WHERE id = ?");
+  function resolveReadingId(id) { return readingId.get(id)?.id ?? id; }
   const byUrl = db.prepare(`
     SELECT task.* FROM share_urls url
     JOIN submissions task ON task.id = url.submission_id WHERE url.url = ?`);
@@ -390,6 +393,7 @@ export function openStore(path) {
     mastery: createMasteryStore(db, findById, transaction),
     readingFeedback: createReadingFeedbackStore(db),
     readingPlayback: createReadingPlaybackStore(db),
+    resolveReadingId,
     findByShareUrl, findById, findBySource, listRecent, findPendingUploadSummary,
     nextWechatUploadResult: () => pendingWechatUploadResult.get(),
     markWechatUploadResultQueued: id => queuedWechatUploadResult.run(id),

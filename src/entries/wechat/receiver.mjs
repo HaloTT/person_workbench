@@ -1081,7 +1081,7 @@ export async function runReceiver({ account, directory, dataDirectory, signal })
     const shortenVideoUrl = readingLinks && process.env.WORKBENCH_WECHAT_VIDEO_SHORTLINK_PROVIDER === "suol"
       ? createSuolShortener({ origin: process.env.WORKBENCH_WECHAT_PUBLIC_BASE_URL }) : undefined;
     const receiver = createReceiver({ db, account, workbench, transport, dataDirectory,
-      urlFor: readingLinks?.urlFor, remoteWorkspace, shortenVideoUrl });
+      urlFor: readingLinks && (id => readingLinks.urlFor(workbench.resolveReadingId(id))), remoteWorkspace, shortenVideoUrl });
     if (shortenVideoUrl) console.log("微信视频解析短链已启用缩连网。");
     stopPlugins = await startConfiguredPlugins({
       file: process.env.WORKBENCH_PLUGINS_FILE, signal: stop,
