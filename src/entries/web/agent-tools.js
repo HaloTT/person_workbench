@@ -3,7 +3,7 @@ import { renderAgentMarkdown, agentCopyButton } from "./agent-markdown.js";
 
 const states = { done: "已完成", pending: "等待确认", executing: "执行中", cancelled: "已取消", failed: "未完成", expired: "已过期",
   queued: "已排队", running: "正在处理", stopped: "已停止", paused: "已暂停", no_draft: "未生成草案" };
-const kinds = { assistant: "后台文字任务", development: "开发任务" };
+const kinds = { video: "视频笔记与片段核对", assistant: "后台文字任务", development: "开发任务" };
 
 function button(text, handler, style = "") {
   const item = element("button", style, text);
@@ -169,8 +169,7 @@ export function setupAgentTools({ ui, change, selectChat, popover }) {
   }
 
   function decorate(row, actions, turn, archived) {
-    const card = turn.card;
-    if (card) {
+    for (const card of turn.card ? [turn.card, ...(turn.card.others ?? [])] : []) {
       const box = element("section", "ag-confirm");
       const job = data.jobs.find(item => item.id === card.id);
       box.append(element("strong", "", card.title), element("span", "ag-state", job ? "已确认" : states[card.state]),
@@ -183,7 +182,7 @@ export function setupAgentTools({ ui, change, selectChat, popover }) {
       if (job) box.append(renderJob(job, false));
       row.append(box);
     }
-    if (!turn.answer || archived || card || turn.wechat) return;
+    if (!turn.answer || archived || turn.card || turn.wechat) return;
     actions.append(button("记住", () => showMemory(turn.answer)));
     if (turn.sources.some(s => /^\/(?:notes\/[^/]+\/#t=|#wiki\/source\/)/.test(s.href))) {
       if (turn.saved) actions.append(element("span", "", "已保存到知识库"));

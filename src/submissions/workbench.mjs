@@ -463,7 +463,7 @@ export function createWorkbench({ store, dataDirectory, extractShareUrl, resolve
     nextWechatUploadResult: store.nextWechatUploadResult, markWechatUploadResultQueued: store.markWechatUploadResultQueued,
     noteRevisions: createNoteRevisions({ store, dataDirectory }),
     readArchivedNote, listArchivedNotes: store.listArchivedNotes, searchKnowledge, rememberKnowledgeAnswer, forgetKnowledgeAnswer,
-    listTasks, listReadingNotes, retryTask, summarizeTask, deleteTask,
+    findAgentNotes: store.findAgentNotes, listTasks, listReadingNotes, retryTask, summarizeTask, deleteTask,
     getTranscript, getUpload, pruneExpiredUploads, videoStorage: store.uploadMedia.settings,
     saveVideoStorage: store.uploadMedia.saveSettings, listGoals: store.goals.list, saveGoal: store.goals.save,
     getGoalEvidence: (goalId, query) => readGoalEvidence(store, goalId, query),

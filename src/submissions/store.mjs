@@ -148,6 +148,16 @@ export function openStore(path) {
     ORDER BY result.rowid LIMIT 1`);
   const queuedWechatUploadResult = db.prepare("UPDATE web_upload_wechat_results SET queued = 1 WHERE submission_id = ?");
 
+  const agentNotes = db.prepare(`SELECT id AS task_id, archived_at, json_extract(note, '$.title') AS title,
+    json_extract(note, '$.summary') AS summary FROM submissions
+    WHERE status='complete' AND merged_into IS NULL AND archived_at >= ? AND archived_at < ?
+      AND instr(lower(coalesce(json_extract(note, '$.title'), '') || ' ' ||
+        coalesce(json_extract(note, '$.summary'), '') || ' ' || coalesce(json_extract(note, '$.tags'), '')), lower(?)) > 0
+    ORDER BY archived_at DESC, id DESC LIMIT 16`);
+  function findAgentNotes({ query = "", after = 0, before = Number.MAX_SAFE_INTEGER }) {
+    return agentNotes.all(after, before, query);
+  }
+
   const archivedSources = db.prepare(`SELECT id AS task_id, platform, source_id,
     json_extract(note, '$.title') AS title FROM submissions
     WHERE status = 'complete' AND merged_into IS NULL
@@ -435,7 +445,7 @@ export function openStore(path) {
     findByShareUrl, findById, findBySource, listRecent, findPendingUploadSummary, linkRecoveredRecording,
     nextWechatUploadResult: () => pendingWechatUploadResult.get(),
     markWechatUploadResultQueued: id => queuedWechatUploadResult.run(id),
-    listArchivedSources, searchArchivedClips, recordResolutionFailure, registerSource, deleteTask, restoreArchivedTask,
+    listArchivedSources, findAgentNotes, searchArchivedClips, recordResolutionFailure, registerSource, deleteTask, restoreArchivedTask,
     claimTranscription, renewTranscription, markTranscriptReady, markTranscriptionFailed,
     claimSummary, renewSummary, markSummaryFailed, saveNote, renameNote,
     close: () => db.close()

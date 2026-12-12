@@ -68,8 +68,12 @@ const wechatMarkup = `
           <input id="wechat-conversation" name="conversation" type="checkbox" role="switch" aria-labelledby="wechat-conversation-label" aria-describedby="wechat-conversation-description">
         </label>
         <label class="wechat-capability" for="wechat-conversation-history">
-          <span><strong id="wechat-conversation-history-label">近期对话记忆</strong><small id="wechat-conversation-history-description">在新消息中参考最近几轮微信对话。</small></span>
+          <span><strong id="wechat-conversation-history-label">近期对话记忆</strong><small id="wechat-conversation-history-description">参考近期微信对话和已共享偏好。可说「接着网页对话《标题》聊」。</small></span>
           <input id="wechat-conversation-history" name="conversationHistory" type="checkbox" role="switch" aria-labelledby="wechat-conversation-history-label" aria-describedby="wechat-conversation-history-description">
+        </label>
+        <label class="wechat-capability" for="wechat-plugin-tools">
+          <span><strong id="wechat-plugin-tools-label">插件工具</strong><small id="wechat-plugin-tools-description">允许微信助手查询插件，或按本人明确要求办理。网页授权单独管理。</small></span>
+          <input id="wechat-plugin-tools" name="pluginTools" type="checkbox" role="switch" aria-labelledby="wechat-plugin-tools-label" aria-describedby="wechat-plugin-tools-description">
         </label>
         <label class="wechat-capability" for="wechat-wiki-auto-save">
           <span><strong id="wechat-wiki-label">自动保存有出处的问答到 Wiki</strong><small id="wechat-wiki-description">默认关闭。仍可在本人微信回复「保存问答 #编号」或「撤销保存 #编号」。</small></span>

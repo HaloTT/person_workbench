@@ -54,7 +54,7 @@ export function openAgentChat({ dataDirectory, workbench, answer = answerAgent, 
   const memory = createAgentMemory(db);
   const attachments = createAgentAttachments({ db, generate });
   const context = createAgentContext({ db, workbench, plugins });
-  const jobs = createAgentJobs({ db, dataDirectory, workbench, runAssistant });
+  const jobs = createAgentJobs({ db, dataDirectory, workbench, briefGenerate: generate, runAssistant });
   const operations = createOperations({ db, workbench, jobs, memory, plugins: context.authorized });
 
   function snapshot(id, query) {
