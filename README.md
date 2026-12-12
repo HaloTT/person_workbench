@@ -217,6 +217,24 @@ node scripts/build-note.mjs my-note.json dist/index.html --video "https://media.
 
 `--video` 也接受本地视频文件路径。可加 `--poster` 指定封面。省略视频参数时，HTML 仍可以阅读摘要、时间码和文字稿。提供有效的 HTTPS 视频源时，浏览器直接访问该地址。公开视频源如有时效，生成 HTML 时应传入当前可用的地址。
 
+## 本地联动验收
+
+在开发工作树中使用 Node.js 24、项目依赖、`playwright-core` 以及本机的 Chrome 或 Edge。设定 `WORKBENCH_BROWSER_PATH` 可指定可执行文件。以下命令使用合成数据和临时目录，分别检查主体回归、修订和批次，以及各入口之间的联动。浏览器脚本建议逐个运行。
+
+```sh
+node --test --test-concurrency=3 "test/**/*.test.mjs"
+node --test --test-concurrency=1 "test/*.browser.mjs"
+node scripts/check-daily-workflow.mjs
+node scripts/check-reading.mjs
+node scripts/check-task-board.mjs
+node scripts/check-wechat-task-board.mjs
+node scripts/check-wechat-wiki.mjs
+node scripts/check-goal-integration.mjs . --browser
+node scripts/check-topic-workflow.mjs
+```
+
+首次可先运行 `check-daily-workflow.mjs`，它用同一份资料检查检索、定位、修订、整理、摘记与分享。微信相关脚本使用模拟收发，不会授权执行开发计划。合成验收无法替代微信实机、实际收藏夹或长期订阅检查。
+
 ## 项目目录
 
 ### 代码和文档

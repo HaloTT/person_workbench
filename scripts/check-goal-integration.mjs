@@ -66,8 +66,8 @@ async function message(createReceiver, key, text, query = null, action = "knowle
 }
 
 async function inspectBrowser(ref, time) {
-  const { chromium } = await import("playwright-core");
-  const browser = await chromium.launch({ channel: "msedge", headless: true, args: ["--disable-background-networking"] });
+  const { launchLocalChromium } = await load("submissions/local-chromium.mjs");
+  const browser = await launchLocalChromium({ args: ["--disable-background-networking"] });
   const expected = `/notes/${ref.task_id}/#t=12.5,18.5`;
   try {
     for (const width of [1280, 360]) {

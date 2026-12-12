@@ -20,7 +20,7 @@ function executablePath(chromium) {
   return candidates.find(existsSync) ?? chromium.executablePath();
 }
 
-export function launchLocalChromium({ headless = true } = {}) {
+export function launchLocalChromium({ headless = true, browserPath, args } = {}) {
   const { chromium } = require(process.env.WORKBENCH_PLAYWRIGHT_PATH || "playwright-core");
-  return chromium.launch({ executablePath: executablePath(chromium), headless, timeout: 10_000 });
+  return chromium.launch({ executablePath: browserPath || executablePath(chromium), headless, args, timeout: 10_000 });
 }

@@ -4,7 +4,7 @@ import { once } from "node:events";
 import { mkdtempDisposable } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import test from "node:test";
-import { chromium } from "playwright-core";
+import { launchLocalChromium } from "../src/submissions/local-chromium.mjs";
 import { createWebServer } from "../src/entries/web-server.mjs";
 import { createReadingFeedbackService } from "../src/knowledge/reading-exercises.mjs";
 import { openStore } from "../src/submissions/store.mjs";
@@ -27,7 +27,7 @@ test("revision and rollback keep interleaved originals, time buttons, topic acti
     store.saveNote(id, { source, title: "合成原片", summary: "旧摘要",
       cleaned_transcript: [{ ...rows[1], emphasis: ["光全"] }, { ...rows[3], text: "快门", speaker: "甲", translation: "译文" }],
       highlights: [{ start: 1, end: 4, title: "曝光", summary: "原片演示" }] });
-    browser = await chromium.launch({ channel: "chrome", headless: true });
+    browser = await launchLocalChromium();
     for (const width of [1280, 360]) {
       const mobile = width === 360;
       const page = await browser.newPage({ viewport: { width, height: 760 }, isMobile: mobile, hasTouch: mobile });

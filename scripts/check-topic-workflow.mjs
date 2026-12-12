@@ -2,22 +2,15 @@
 // TOPIC_BROWSER 可指定本机 Chromium。服务只监听回环地址，所有资料都在一次性目录中。
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { existsSync } from "node:fs";
 import { mkdtempDisposable } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { chromium } from "playwright-core";
 
 const root = resolve(process.argv[2] || fileURLToPath(new URL("../", import.meta.url)));
 const load = file => import(pathToFileURL(join(root, "src", file)));
-const browserPath = process.env.TOPIC_BROWSER || [
-  chromium.executablePath(), "C:/Program Files/Google/Chrome/Application/chrome.exe",
-  "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
-  "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/usr/bin/chromium", "/usr/bin/google-chrome",
-].find(existsSync);
-assert.ok(browserPath, "请用 TOPIC_BROWSER 指定 Chromium、Chrome 或 Edge 的路径。");
+const { launchLocalChromium } = await load("submissions/local-chromium.mjs");
 const name = "采访录音";
 const original = "采访时保留环境声。";
 const rawInterview = "记录现场的声音。";
@@ -322,7 +315,7 @@ async function main() {
     server.listen(0, "127.0.0.1");
     await once(server, "listening");
     const baseURL = "http://127.0.0.1:" + server.address().port;
-    browser = await chromium.launch({ executablePath: browserPath, headless: true, args: ["--disable-background-networking"] });
+    browser = await launchLocalChromium({ browserPath: process.env.TOPIC_BROWSER, args: ["--disable-background-networking"] });
     await exercise({ browser, baseURL, store, wiki, file, evidenceDigest, issues });
   } finally {
     await browser?.close();
