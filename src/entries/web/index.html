@@ -213,7 +213,8 @@
     <section class="history home-card home-dashboard wb-glass" id="dashboard" aria-labelledby="dashboard-title" tabindex="-1">
       <div class="home-card-head"><span class="home-section-icon activity-icon rail-icon--chart" aria-hidden="true"></span><h2 id="dashboard-title">图表看板</h2></div>
       <div class="dashboard-body">
-        <p class="dashboard-context">最近任务 · 最多 50 条投递</p>
+        <p class="dashboard-context">全部投递 · 每条按笔记处理进度统计一次</p>
+        <p class="dashboard-context" id="archive-metrics" hidden></p>
         <p id="dashboard-notice" class="home-empty">正在读取任务…</p>
         <div id="dashboard-content" hidden>
           <dl class="dashboard-metrics" id="dashboard-metrics"></dl>
@@ -265,8 +266,22 @@
     </section>
     <section class="history home-card wb-glass" id="history" aria-labelledby="history-title" tabindex="-1">
       <div class="history-head"><h2 id="history-title">最近任务</h2><button id="refresh" class="text-btn" type="button">刷新</button></div>
+      <div class="history-toolbar">
+        <div id="task-filters" class="dashboard-controls" role="group" aria-label="筛选任务">
+          <button type="button" data-filter="all" aria-pressed="true">全部</button>
+          <button type="button" data-filter="pending" aria-pressed="false">待处理</button>
+          <button type="button" data-filter="running" aria-pressed="false">运行中</button>
+          <button type="button" data-filter="complete" aria-pressed="false">已完成</button>
+        </div>
+        <span class="dashboard-context" id="history-total"></span>
+      </div>
       <div id="history-notice" class="history-notice" role="status">正在读取任务…</div>
       <ul class="tasks" id="tasks" aria-label="投递任务"></ul>
+      <nav id="history-pages" aria-label="任务分页" hidden>
+        <button type="button" class="text-btn" id="history-prev">上一页</button>
+        <span id="history-page"></span>
+        <button type="button" class="text-btn" id="history-next">下一页</button>
+      </nav>
     </section>
   </main>
   <main id="plugin-workspace" class="plugin-workspace" tabindex="-1">

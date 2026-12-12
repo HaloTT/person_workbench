@@ -252,6 +252,15 @@ export function createWorkbench({ store, dataDirectory, extractShareUrl, resolve
     return Promise.all(store.listRecent().map((task) => taskView(task, undefined, { exportNote })));
   }
 
+  function taskBoard() {
+    return {
+      submissions: store.taskBoard.heads(),
+      discoveries: videoDiscovery ? store.taskBoard.searches() : undefined,
+      activity: store.taskBoard.recent(now()),
+      details: ids => Promise.all(store.taskBoard.details(ids).map(task => taskView(task, undefined, { exportNote: false }))),
+    };
+  }
+
   function listReadingNotes(limit, offset) {
     return store.listArchivedSources("", limit, offset);
   }
@@ -417,7 +426,7 @@ export function createWorkbench({ store, dataDirectory, extractShareUrl, resolve
   const videoDiscovery = enableDiscovery && summarize ? createVideoDiscovery({ store: store.discovery,
     submitVideo, getVideoTask, summarizeTask, resolveSource, search: discoverySearch }) : null;
 
-  return { submitVideo, submitUpload, getVideoTask, saveVideoNote, renameVideoNote, renderReadingPage, exportReadingPage,
+  return { submitVideo, submitUpload, getVideoTask, saveVideoNote, renameVideoNote, renderReadingPage, exportReadingPage, taskBoard,
     nextWechatUploadResult: store.nextWechatUploadResult, markWechatUploadResultQueued: store.markWechatUploadResultQueued,
     readArchivedNote, listArchivedNotes: store.listArchivedNotes, searchKnowledge, rememberKnowledgeAnswer, listTasks, listReadingNotes, retryTask, summarizeTask, deleteTask,
     getTranscript, getUpload, pruneExpiredUploads, videoStorage: store.uploadMedia.settings,

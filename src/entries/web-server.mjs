@@ -11,6 +11,7 @@ import { networkInterfaces } from "node:os";
 import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { renderReadingLibrary } from "./reading-library.mjs";
+import { taskBoardPage } from "./task-board.mjs";
 import { renderReadingFeedbackPanel } from "./reading-feedback-panel.mjs";
 import { renderReadingTitleEditor } from "./reading-title-editor.mjs";
 import { pluginForms, pluginNavigation } from "./plugin-workspaces.mjs";
@@ -645,6 +646,9 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
           }
         }
         return json(res, webTask(await workbench.submitVideo(input?.share_text)), 202);
+      }
+      if (req.method === "GET" && pathname === "/api/task-board" && workbench.taskBoard) {
+        return json(res, await taskBoardPage(url.searchParams, workbench, wechatConversation, webTask));
       }
       if (req.method === "GET" && pathname === "/api/tasks") {
         return json(res, { tasks: (await workbench.listTasks({ exportNote: false })).map(webTask),

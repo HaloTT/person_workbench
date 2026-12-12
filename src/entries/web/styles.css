@@ -440,6 +440,17 @@ body { overflow-x: clip; }
 .dashboard-controls { display: flex; gap: .25rem; margin: 0 0 .3rem; }
 .dashboard-controls button { color: var(--muted); background: transparent; border: 1px solid transparent; border-radius: 6px; min-height: 44px; padding: .35rem .55rem; font: inherit; font-size: .81rem; }
 .dashboard-controls button[aria-pressed="true"] { border-color: var(--line); color: var(--green); background: var(--ui-wash); }
+.history-toolbar, #history-pages:not([hidden]) {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .35rem; margin-top: .75rem;
+}
+#task-filters { flex-wrap: wrap; margin: 0; }
+#task-filters button { padding-inline: .45rem; }
+#history-pages:not([hidden]) { justify-content: center; gap: 1rem; font-size: .85rem; color: var(--muted); }
+#archive-metrics { margin-top: .35rem; }
+.task .task-details { min-width: 0; overflow-wrap: anywhere; }
+.task[data-discovery-row] textarea { display: block; width: 100%; min-width: 0; }
+.task[data-discovery-row]:focus { outline: 2px solid var(--green); outline-offset: 2px; }
+.home-tasks .task-inbox .task-meta { white-space: pre-line; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 .dashboard-bars { display: grid; gap: .55rem; list-style: none; padding: 0; margin: .4rem 0 0; }
 .dashboard-bar { display: grid; grid-template-columns: minmax(6.2rem, max-content) 1fr minmax(1.4rem, max-content); gap: .65rem; align-items: center; font-size: .82rem; }
 .dashboard-bar strong { font-variant-numeric: tabular-nums; text-align: end; }

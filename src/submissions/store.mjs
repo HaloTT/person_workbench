@@ -8,6 +8,7 @@ import { createReadingFeedbackStore } from "../knowledge/reading-feedback.mjs";
 import { openVideoDiscoveryStore } from "./video-discoveries.mjs";
 import { createUploadMediaStore } from "./upload-media-store.mjs";
 import { createArchivedNoteQuery } from "./archived-notes.mjs";
+import { createTaskBoardStore } from "./task-board.mjs";
 
 const leaseDuration = 60 * 1000;
 
@@ -385,6 +386,7 @@ export function openStore(path) {
     listArchivedNotes: createArchivedNoteQuery(db),
     uploadMedia: createUploadMediaStore(db, transaction),
     discovery: openVideoDiscoveryStore(db),
+    taskBoard: createTaskBoardStore(db, fromRow),
     goals: createGoalStore(db),
     mastery: createMasteryStore(db, findById, transaction),
     readingFeedback: createReadingFeedbackStore(db),
