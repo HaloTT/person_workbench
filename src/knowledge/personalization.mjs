@@ -56,6 +56,14 @@ function validRange(row) {
   return Number.isFinite(row?.start) && Number.isFinite(row?.end) && row.start >= 0 && row.end > row.start;
 }
 
+function currentExcerpt(task, item) {
+  if (task?.status !== "complete" || !task.note || compact(task.note.title, 100) !== item.title) return false;
+  const same = row => row.start === item.start && row.end === item.end;
+  const matches = row => same(row) && compact([row.text, row.translation].join(" ")).includes(item.text);
+  return task.note.highlights.some(clip => same(clip) && compact([clip.title, clip.summary].join("。")).includes(item.text))
+    || task.note.cleaned_transcript?.some(matches) || task.transcript?.some(matches);
+}
+
 export function createPersonalizationContext({ goals, wiki, store }) {
   return function contextFor({ taskId, source, note }) {
     const availableGoals = goals.list().filter(goal => goal.active);
@@ -156,6 +164,9 @@ export function createPersonalizationContext({ goals, wiki, store }) {
           if (error.code) throw error;
           continue;
         }
+      } else if (!currentExcerpt(store.findById(item.task_id), item)) {
+        // A correction or cleanup can land after the archive scan and before ranking finishes.
+        continue;
       }
       const group = item.type === "wiki" ? `wiki:${item.title}` : `note:${item.task_id}`;
       if ((counts.get(group) ?? 0) >= 2) continue;
