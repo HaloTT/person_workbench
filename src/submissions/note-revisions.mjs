@@ -85,6 +85,23 @@ function rewind(note, undo) {
   }
 }
 
+// Match the owner reading page's exact range and whitespace rules. Never copy
+// unpaired original rows, raw text or comparison fields into the note or undo log.
+function ownerRows(cleaned = [], original) {
+  const raw = new Map();
+  for (const { start, end, text } of original) {
+    if (Number.isFinite(start) && start >= 0 && Number.isFinite(end) && end > start && typeof text === "string" && text.trim()) {
+      raw.set(start + "/" + end, text);
+    }
+  }
+  return cleaned.map(({ start, end, text, speaker }) => {
+    const key = start + "/" + end;
+    const source = raw.get(key);
+    raw.delete(key);
+    return { start, end, text, speaker, ...(source && source.trim() !== text.trim() && { originalText: source }) };
+  });
+}
+
 export function createNoteRevisions({ store, dataDirectory }) {
   const log = store.noteRevisions;
   const wiki = dataDirectory && createKnowledgeWiki({ store, dataDirectory });
@@ -108,13 +125,14 @@ export function createNoteRevisions({ store, dataDirectory }) {
     const base = current(id);
     version ??= base.revision;
     const note = atVersion(base, version);
+    const original = JSON.parse(base.transcript) ?? [];
     const history = log.history(base);
     history.push({ revision: 0, saved_at: base.archived_at, fields: [], review_count: 0 });
     return {
       revision: base.revision, version, history, review: log.review(base.id, version),
-      ...(store.wikiState && { wiki_source: base.original_rows ? "original" : note.cleaned_transcript?.length ? "cleaned" : "highlights" }),
+      ...(store.wikiState && { wiki_source: original.length ? "original" : note.cleaned_transcript?.length ? "cleaned" : "highlights" }),
       tags: note.tags ?? [], summary: note.summary,
-      cleaned_transcript: (note.cleaned_transcript ?? []).map(({ start, end, text, speaker }) => ({ start, end, text, speaker })),
+      cleaned_transcript: ownerRows(note.cleaned_transcript, original),
       transcript: (note.transcript ?? []).map(({ heading, text }) => ({ heading, text })),
     };
   }

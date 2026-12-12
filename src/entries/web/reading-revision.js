@@ -185,16 +185,31 @@ function refreshText(data) {
   const lede = document.querySelector(".notes .lede");
   if (lede) replaceBody(lede, data.summary);
   document.querySelector('meta[name="description"]')?.setAttribute("content", data.summary);
-  function update(selector, records) {
-    document.querySelectorAll(selector).forEach((line, index) => {
-      const row = records[index];
-      const anchor = line.querySelector(":scope > strong") ?? line.querySelector(":scope > .time");
-      if (!row || !anchor) return;
-      replaceBody(line, (row.speaker ? "" : " ") + row.text, anchor);
-    });
+  function update(line, row) {
+    const anchor = line.querySelector(":scope > strong") ?? line.querySelector(":scope > .time");
+    if (row && anchor) replaceBody(line, (row.speaker ? "" : " ") + row.text, anchor);
   }
-  update("#transcript .transcript-line:not([data-original-row])", data.cleaned_transcript);
-  update(".notes > details:not([id]) > p", data.transcript);
+  const byTime = new Map();
+  for (const row of data.cleaned_transcript) {
+    const key = row.start + "/" + row.end;
+    if (!byTime.has(key)) byTime.set(key, []);
+    byTime.get(key).push(row);
+  }
+  for (const line of document.querySelectorAll("#transcript .transcript-line:not([data-original-row])")) {
+    const row = byTime.get(line.dataset.start + "/" + line.dataset.end)?.shift();
+    if (!row) continue;
+    update(line, row);
+    const existing = line.querySelector(":scope > .reference-original");
+    if (!row.originalText) {
+      existing?.remove();
+      continue;
+    }
+    const source = existing ?? document.createElement("span");
+    source.className = "reference-original";
+    source.textContent = "原始时间稿 · " + row.originalText;
+    if (!existing) line.insertBefore(source, line.querySelector(":scope > .topic-mark"));
+  }
+  document.querySelectorAll(".notes > details:not([id]) > p").forEach((line, index) => update(line, data.transcript[index]));
 }
 
 find("form").addEventListener("submit", async event => {
