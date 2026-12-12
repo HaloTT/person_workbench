@@ -43,16 +43,29 @@ export async function start({ config, notify, readArchivedNote, publishReadingPa
 }
 
 export function createWebWorkspace({ config, notificationStatus, readPublishedPage }) {
-  return { title: "合成示例", pages: [{ id: "status", title: "通知状态", async render() {
-    const id = config.readingPage ? exampleId(config) : "synthetic-example";
+  const id = config.readingPage ? exampleId(config) : "synthetic-example";
+  function statusText() {
     const states = { sent: "微信已确认发送", queued: "已入队", paused: "已暂停", expired: "已过期" };
-    const status = notificationStatus?.(id)?.status;
-    let archive = config.readingPage ? "归档未知" : "未请求归档";
-    if (config.readingPage && readPublishedPage) {
-      try { archive = await readPublishedPage(id) ? "已归档" : "未找到原稿"; }
-      catch { archive = "归档读取失败"; }
-    }
-    return '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">' +
-      '<h1>合成示例</h1><p>' + (states[status] ?? "通知状态未知") + '</p><p>' + archive + '</p>';
-  } }] };
+    return states[notificationStatus?.(id)?.status] ?? "通知状态未知";
+  }
+  return {
+    title: "合成示例",
+    widgets: [{
+      id: "notice", title: "示例通知", page: "status", description: "查看最近一次合成通知的发送状态",
+      defaultWidth: 1, defaultHeight: 1, filterLabel: "通知关键词",
+      load({ filter }) {
+        const item = { title: "合成通知", detail: statusText() };
+        return { items: [item].filter(row => (row.title + row.detail).includes(filter)) };
+      },
+    }],
+    pages: [{ id: "status", title: "通知状态", async render() {
+      let archive = config.readingPage ? "归档未知" : "未请求归档";
+      if (config.readingPage && readPublishedPage) {
+        try { archive = await readPublishedPage(id) ? "已归档" : "未找到原稿"; }
+        catch { archive = "归档读取失败"; }
+      }
+      return '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">' +
+        '<h1>合成示例</h1><p>' + statusText() + '</p><p>' + archive + '</p>';
+    } }],
+  };
 }

@@ -20,6 +20,7 @@ import { renderReadingFeedbackPanel } from "./reading-feedback-panel.mjs";
 import { renderReadingRevisionEditor } from "./reading-revision-editor.mjs";
 import { renderReadingTitleEditor } from "./reading-title-editor.mjs";
 import { renderReadingTopics } from "./reading-topics.mjs";
+import { pluginHomeWidgets } from "./home-widgets.mjs";
 import { pluginForms, pluginNavigation } from "./plugin-workspaces.mjs";
 import { readPluginReadingPage } from "./plugin-reading.mjs";
 import { pluginReadingRoute, shortReadingRoute } from "./reading-links.mjs";
@@ -40,6 +41,12 @@ const appearanceAssets = new Map([
 const workspaceShell = new URL("./web/index.html", import.meta.url);
 const assets = new Map([
   ...appearanceAssets,
+  ["/home.js", [new URL("./web/home.js", import.meta.url), "text/javascript"]],
+  ["/home-grid.js", [new URL("./web/home-grid.js", import.meta.url), "text/javascript"]],
+  ["/home-widgets.js", [new URL("./web/home-widgets.js", import.meta.url), "text/javascript"]],
+  ["/home.css", [new URL("./web/home.css", import.meta.url), "text/css"]],
+  ["/workspace-pages.js", [new URL("./web/workspace-pages.js", import.meta.url), "text/javascript"]],
+  ["/workspace-pages.css", [new URL("./web/workspace-pages.css", import.meta.url), "text/css"]],
   ["/storage.js", [new URL("./web/storage.js", import.meta.url), "text/javascript"]],
   ["/storage.css", [new URL("./web/storage.css", import.meta.url), "text/css"]],
   ["/", [workspaceShell, "text/html"]],
@@ -349,6 +356,7 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
     : !readingOnly && ["127.0.0.1", "::1"].includes(req.socket.remoteAddress?.replace(/^::ffff:/iu, "")) && canOpenWorkspace(req);
   const readingId = workbench.resolveReadingId ?? (id => id);
   const forms = pluginForms();
+  const home = pluginHomeWidgets(pluginWorkspaces);
   const listGoals = workbench?.listGoals && (async () =>
     (await workbench.listGoals()).map(({ id, title, active }) => ({ id, title, active })));
   const batches = workbench.videoDiscovery && createVideoBatchRoutes({
@@ -563,6 +571,27 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
         return json(res, { plugins: pluginNavigation(pluginWorkspaces, Boolean(remoteWorkspace)), ...(remoteWorkspace && {
           remoteSession: true, frameBase: "/plugin-frame/" + remoteWorkspace.frameKey(req),
         }) });
+      }
+      if (pathname === "/api/home" || pathname === "/api/home/widget") {
+        if (!canUseKnowledge(req)) throw error(403, "请在本机或登录本人的工作台后使用个人首页。");
+        res.setHeader("Cache-Control", "private, no-store");
+        if (req.method === "GET") {
+          if (pathname === "/api/home/widget") {
+            const result = await home.load(url.searchParams);
+            if (!canUseKnowledge(req)) throw error(403, "本人会话已失效，请重新登录。");
+            return json(res, result);
+          }
+          const saved = workbench.homeLayouts?.read() ?? { layout: null, revision: 0 };
+          return json(res, { ...saved, widgets: home.widgets });
+        }
+        if (pathname !== "/api/home" || req.method !== "POST") throw error(405, "不支持此首页操作。");
+        if (req.headers["content-type"]?.split(";", 1)[0] !== "application/json") {
+          throw error(415, "请从首页设置提交。");
+        }
+        if (!workbench.homeLayouts) throw error(503, "暂时无法保存首页配置。");
+        const input = await jsonBody(req, 2 * 1024 * 1024);
+        if (!canUseKnowledge(req)) throw error(403, "本人会话已失效，请重新登录。");
+        return json(res, workbench.homeLayouts.save(input));
       }
       if (pathname === "/api/storage" || pathname.startsWith("/api/storage/")) {
         requireStorageOwner(req, remoteWorkspace);

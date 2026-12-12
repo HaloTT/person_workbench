@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { createHomeLayoutStore } from "../home-layout.mjs";
 import { createGoalStore } from "../knowledge/goals.mjs";
 import { createGoalProgressStore } from "../knowledge/goal-progress.mjs";
 import { createWikiState } from "../knowledge/wiki-state.mjs";
@@ -424,6 +425,7 @@ export function openStore(path) {
     wikiState: createWikiState(db, transaction),
     uploadMedia: createUploadMediaStore(db, transaction),
     discovery: openVideoDiscoveryStore(db),
+    homeLayouts: createHomeLayoutStore(db),
     taskBoard: createTaskBoardStore(db, fromRow),
     goals, mastery, readingFeedback,
     goalProgress: createGoalProgressStore(db, { goals, mastery, readingFeedback, transaction, searchArchivedClips }),

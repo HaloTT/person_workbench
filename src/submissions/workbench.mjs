@@ -467,6 +467,7 @@ export function createWorkbench({ store, dataDirectory, extractShareUrl, resolve
     getTranscript, getUpload, pruneExpiredUploads, videoStorage: store.uploadMedia.settings,
     saveVideoStorage: store.uploadMedia.saveSettings, listGoals: store.goals.list, saveGoal: store.goals.save,
     getGoalEvidence: (goalId, query) => readGoalEvidence(store, goalId, query),
+    homeLayouts: store.homeLayouts,
     goalProgress: store.goalProgress,
     library,
     readingPlayback: store.readingPlayback,

@@ -111,9 +111,37 @@ registerWechatAgentTool?.({
 });
 ```
 
+### 首页小组件
+
+0.1.0 开发版支持在 `createWebWorkspace(api)` 的返回值里增加可选的 `widgets` 数组。旧插件继续显示页面，旧主体忽略新增字段。重启网页进程后，新组件进入组件库，已有布局和固定导航保持原样。仅本机或已登录的本人能读取布局和组件内容。示例插件 [local-notice-plugin.mjs](../examples/local-notice-plugin.mjs) 提供「示例通知」，可运行 `node --test test/home-api.test.mjs` 验证。
+
+```js
+export function createWebWorkspace() {
+  return {
+    title: "合成日历",
+    pages: [{ id: "history", title: "日程", render: () => "<h1>合成日程</h1>" }],
+    widgets: [{
+      id: "events", title: "最近日程", page: "history", filterLabel: "标题关键词",
+      minWidth: 1, defaultWidth: 2, maxWidth: 4, defaultHeight: 2,
+      async load({ filter, limit, signal }) {
+        signal.throwIfAborted();
+        const rows = [{ title: "示例研讨会", detail: "12 月 8 日", query: { date: "2026-12-08" } }];
+        return { items: rows.filter(row => row.title.includes(filter)).slice(0, limit) };
+      },
+    }],
+  };
+}
+```
+
+- 用于首页的插件实例 ID 和组件 `id` 可用英文字母、数字、下划线和连接号，各最多 100 和 64 字符。组件在实例内有唯一、稳定的 ID。布局通过 `实例ID/组件ID` 引用它，插件停用期间保留原位置。改名时保留这两个 ID。
+- 声明非空的 `title`（最多 60 字符）和本插件已声明的目标页面 `page`。可选 `description`（最多 160 字符）及筛选输入提示 `filterLabel`（最多 40 字符）。宽度范围由 `minWidth` 和 `maxWidth` 指定，默认为 1 至 4 格。高度由 `minHeight` 和 `maxHeight` 指定，默认为 1 至 6 格。`defaultWidth` 和 `defaultHeight` 默认各取最接近 2 的允许值。尺寸均为整数，手机按两列显示。
+- 工作台按组件副本调用只读的 `await load({ filter, limit, signal })`。筛选字串默认空，最多 160 字符。条数默认 5，范围 1 至 20。每份组件可独立筛选，可能重复或并发读取。请使用本机摘要，避免在读取时发送通知、写入业务数据或同步阻塞主进程。
+- 返回 `{ items: [{ title, detail?, page?, query?, anchor? }] }`，无结果时返回空数组。每条标题必填、最多 160 字符，详情最多 600 字符，均作为纯文本。条目可指定本插件的另一个页面，默认使用组件的 `page`。`query` 是字符串键值对象，工作台用 `URLSearchParams` 编码，最多 2048 字符。可用 `anchor` 定位到页面内的元素 ID，最多 64 个英文字母、数字、下划线或连接号。工作台构建同实例内的链接，最多显示 `limit` 条。不要传入凭据、本机路径、临时链接或完整原文。
+- 无效声明会被跳过。读取抛错、结果无效或异步等待超过 8 秒时仅该组件显示失败，可单独重试。超时会触发 `signal`，请让异步操作响应中止。服务端只保存布局和配置，刷新时重新读取内容。
+
 ### 网页菜单与子页面
 
-插件可以额外导出 `createWebWorkspace(api)`，返回 `{ title, pages }`。标题是一级菜单名称。子页面按声明的顺序排列，点击一级菜单会打开第一个子页面。可以从 `api` 取得 `config`、`dataDirectory`、`notificationStatus`、`notificationScope`、`readPublishedPage` 和 `scoreKnowledgeRelevance`。在 `render` 中读取 `api.notificationScope` 可反映最新的微信绑定。在入口解构这个值只会拿到启动时的绑定。
+插件可以额外导出 `createWebWorkspace(api)`，返回 `{ title, pages, widgets? }`。标题是一级菜单名称。子页面按声明的顺序排列，点击一级菜单会打开第一个子页面。可以从 `api` 取得 `config`、`dataDirectory`、`notificationStatus`、`notificationScope`、`readPublishedPage` 和 `scoreKnowledgeRelevance`。在 `render` 中读取 `api.notificationScope` 可反映最新的微信绑定。在入口解构这个值只会拿到启动时的绑定。
 
 0.1.0 开发版仅向配置文件中明确开启 `"useWiki": true` 的插件页面提供可选的 `scoreKnowledgeRelevance`，参数、权限和降级方式与上文后台服务相同。可用它让页面试跑与后台出刊使用相同排序。表单提交不能授予这项权限。
 

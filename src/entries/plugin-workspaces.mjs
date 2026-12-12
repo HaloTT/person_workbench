@@ -40,7 +40,7 @@ export async function loadPluginWorkspaces({ file, dataDirectory, scoreKnowledge
         }
         ids.add(page.id);
       }
-      return { id: entry.id, title: workspace.title, path, pages: workspace.pages };
+      return { id: entry.id, title: workspace.title, path, pages: workspace.pages, widgets: workspace.widgets };
     } catch {
       console.error("无法加载插件页面", entry.id);
       return { id: entry.id, title: entry.id, path, pages: [], unavailable: true };
