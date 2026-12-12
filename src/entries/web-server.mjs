@@ -11,7 +11,9 @@ import { networkInterfaces } from "node:os";
 import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { renderReadingLibrary } from "./reading-library.mjs";
+import { addReadingAction } from "./reading-header.mjs";
 import { renderReadingShare } from "./reading-share.mjs";
+import { renderReadingPlayback } from "./reading-playback.mjs";
 import { renderReadingFeedbackPanel } from "./reading-feedback-panel.mjs";
 import { renderReadingTitleEditor } from "./reading-title-editor.mjs";
 import { pluginForms, pluginNavigation } from "./plugin-workspaces.mjs";
@@ -43,6 +45,8 @@ const assets = new Map([
   ["/video-notes/note-reference.js", [new URL("../video-notes/note-reference.js", import.meta.url), "text/javascript"]],
   ["/reading-title.js", [new URL("./web/reading-title.js", import.meta.url), "text/javascript"]],
   ["/reading-share.js", [new URL("./web/reading-share.js", import.meta.url), "text/javascript"]],
+  ["/reading-playback.js", [new URL("./web/reading-playback.js", import.meta.url), "text/javascript"]],
+  ["/reading-feedback.js", [new URL("./web/reading-feedback.js", import.meta.url), "text/javascript"]],
   ["/reading-personal-text.js", [new URL("./web/reading-personal-text.js", import.meta.url), "text/javascript"]],
   ["/upload-preparation.js", [new URL("./web/upload-preparation.js", import.meta.url), "text/javascript"]],
   ["/upload-compression-worker.js", [new URL("./web/upload-compression-worker.js", import.meta.url), "text/javascript"]],
@@ -73,6 +77,7 @@ const goalPath = new RegExp(`^/api/goals/(${uuid})(?:/(interview|evidence))?$`, 
 const feedbackPath = new RegExp(`^/api/reading-feedback/(${uuid})(/personal-text)?$`, "i");
 const noteTitlePath = new RegExp(`^/api/notes/(${uuid})/title$`, "i");
 const sharingPath = new RegExp(`^/api/notes/(${uuid})/share$`, "i");
+const playbackPath = new RegExp(`^/api/notes/(${uuid})/playback(?:/annotations/([0-9a-f]{32}))?$`, "i");
 const readingPath = new RegExp(`^/(notes|transcripts)/(${uuid})/$`, "i");
 const mediaPath = /^\/uploads\/([0-9a-f]{64})$/;
 const resultPath = new RegExp(`^/results/(${uuid})/(video)?$`);
@@ -81,7 +86,6 @@ const pluginFrameRoute = /^\/api\/plugins\/([^/]+)\/pages\/([a-z0-9-]+)$/u;
 const remoteFrameRoute = /^\/plugin-frame\/([a-f0-9]{64})\/plugins\/([^/]+)\/pages\/([a-z0-9-]+)$/u;
 const signInPage = new URL("./web/sign-in.html", import.meta.url);
 const signInScript = new URL("./web/sign-in.js", import.meta.url);
-const feedbackScript = new URL("./web/reading-feedback.js", import.meta.url);
 const workspaceRequestScript = new URL("./web/workspace-request.js", import.meta.url);
 const uploadControlPath = /^\/internal\/runtime\/uploads\/(drain|resume)$/u;
 const uploadSessionPath = /^\/api\/upload-sessions\/([a-f0-9]{32})(\/complete)?$/u;
@@ -170,8 +174,9 @@ async function sendReadingPage(res, workbench, id, url, { ownerAccess, readingLi
   const parameters = new URLSearchParams(url.searchParams);
   parameters.set("download", "html");
   const href = ownerAccess ? `/notes/${id}/?download=html` : url.pathname + "?" + parameters.toString().replaceAll("&", "&amp;");
-  let page = html.replace("</header>", () => `<a href="${href}" download>下载 HTML</a></header>`);
+  let page = addReadingAction(html, `<a href="${href}" download>下载 HTML</a>`);
   if (ownerAccess) page = renderReadingShare(page, id, Boolean(readingLinks?.revoke));
+  if (ownerAccess && workbench.readingPlayback) page = renderReadingPlayback(page, id);
   if (ownerAccess && workbench.readingFeedback) page = renderReadingFeedbackPanel(page, id, Boolean(workbench.readingFeedback.savePersonalText));
   if (ownerAccess && workbench.renameVideoNote) page = renderReadingTitleEditor(page, id);
   return response(res, 200, "text/html", page);
@@ -310,10 +315,6 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
       const head = req.method === "HEAD";
       if (req.method === "GET" && url.pathname === "/workspace-request.js") {
         return response(res, 200, "text/javascript", await readFile(workspaceRequestScript, "utf8"));
-      }
-      const canUseFeedback = workbench.readingFeedback && (!readingOnly || remoteWorkspace);
-      if (canUseFeedback && req.method === "GET" && url.pathname === "/reading-feedback.js") {
-        return response(res, 200, "text/javascript", await readFile(feedbackScript, "utf8"));
       }
       const sharedPluginPage = pluginReadingRoute.exec(url.pathname);
       if (sharedPluginPage && (req.method === "GET" || head)) {
@@ -598,6 +599,20 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
           const state = workbench.readingFeedback.submit(id, await jsonBody(req));
           return json(res, state, state.preparing ? 202 : 200);
         }
+      }
+      const playback = playbackPath.exec(pathname);
+      if (playback && workbench.readingPlayback) {
+        const id = playback[1].toLowerCase();
+        const annotation = playback[2]?.toLowerCase();
+        const service = workbench.readingPlayback;
+        if (!annotation && req.method === "GET") return json(res, service.get(id));
+        if (annotation && req.method === "DELETE") return json(res, service.removeAnnotation(id, annotation));
+        if (req.method !== "PUT") throw error(405, "请使用阅读页保存进度或摘记。");
+        if (req.headers["content-type"]?.split(";", 1)[0] !== "application/json") {
+          throw error(415, "请使用阅读页保存进度或摘记。");
+        }
+        const input = await jsonBody(req);
+        return json(res, annotation ? service.saveAnnotation(id, annotation, input) : service.savePosition(id, input));
       }
       const sharing = sharingPath.exec(pathname);
       if (sharing && readingLinks?.revoke && ["POST", "DELETE"].includes(req.method)) {

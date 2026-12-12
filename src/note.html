@@ -125,13 +125,16 @@
 </head>
 <body>
 <main>
-  <header><span class="brand">视频笔记</span>{{SOURCE_LINK}}</header>
+  <header><span class="brand">视频笔记</span>{{SOURCE_LINK}}<!-- READING_ACTIONS --></header>
   <div class="spread">
     <section class="intro" aria-labelledby="title">
       <p class="meta">{{META}}</p>
       <h1 id="title">{{TITLE}}</h1>
-      <!-- READING_TITLE_EDITOR -->
-      <!-- READING_SHARE -->
+      <div class="note-tools">
+        <!-- READING_TITLE_EDITOR -->
+        <!-- READING_PLAYBACK -->
+        <!-- READING_SHARE -->
+      </div>
     </section>
     {{#PLAYBACK}}
     <section class="player{{PLAYER_CLASS}}" id="player" aria-label="视频播放器">

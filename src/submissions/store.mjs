@@ -5,6 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import { createGoalStore } from "../knowledge/goals.mjs";
 import { createMasteryStore } from "../knowledge/mastery.mjs";
 import { createReadingFeedbackStore } from "../knowledge/reading-feedback.mjs";
+import { createReadingPlaybackStore } from "../knowledge/reading-playback.mjs";
 import { openVideoDiscoveryStore } from "./video-discoveries.mjs";
 import { createUploadMediaStore } from "./upload-media-store.mjs";
 import { createArchivedNoteQuery } from "./archived-notes.mjs";
@@ -388,6 +389,7 @@ export function openStore(path) {
     goals: createGoalStore(db),
     mastery: createMasteryStore(db, findById, transaction),
     readingFeedback: createReadingFeedbackStore(db),
+    readingPlayback: createReadingPlaybackStore(db),
     findByShareUrl, findById, findBySource, listRecent, findPendingUploadSummary,
     nextWechatUploadResult: () => pendingWechatUploadResult.get(),
     markWechatUploadResultQueued: id => queuedWechatUploadResult.run(id),

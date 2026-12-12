@@ -64,6 +64,26 @@ header a {
 
 .intro .meta:empty { display: none; }
 
+.note-tools {
+  display: flex;
+  align-items: center;
+  gap: .25rem clamp(.7rem, 2vw, 1rem);
+  flex-wrap: wrap;
+}
+
+.note-tools:has(> :not(script)) { margin-top: .65rem; }
+.note-tools > * { max-width: 100%; min-width: 0; }
+.note-tools > .reading-title-editor,
+.note-tools > .reading-share,
+.note-tools > #reading-playback { margin: 0; }
+.note-tools > .reading-title-editor p:empty { display: none; }
+.note-tools > .reading-share,
+.note-tools > #reading-playback details { border: 0; padding: 0; }
+.note-tools summary { line-height: 2.75rem; }
+.note-tools > :is(details[open], :has(details[open]), :has(form:not([hidden])),
+  :has([data-resume]:not([hidden])), :has([data-progress-status]:not([hidden]))) { flex-basis: 100%; }
+.note-tools > #reading-playback:has([data-resume]:not([hidden])) { order: -1; }
+
 h1 {
   font-family: inherit;
   text-wrap: pretty;
@@ -146,6 +166,7 @@ details:last-child { border-bottom: 0; }
 
 @media (max-width: 47rem) {
   .spread:has(.player.is-playable) [data-referenced] { scroll-margin-block-start: 40vh; }
+  header:has(.reading-feedback-link) .brand { width: 100%; }
   header {
     align-items: center;
     min-height: 3.25rem;

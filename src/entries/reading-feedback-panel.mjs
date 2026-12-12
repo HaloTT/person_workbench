@@ -1,3 +1,5 @@
+import { addReadingAction } from "./reading-header.mjs";
+
 const marker = "<!-- READING_FEEDBACK -->";
 
 const styles = `  <style>
@@ -74,9 +76,9 @@ export function renderReadingFeedbackPanel(html, taskId, personalText = false) {
     </div>
   </section>
   <script type="module" src="/reading-feedback.js"></script>`;
-  const document = html.replace("</head>", () => styles + (personalText ? personalStyles : "") + "\n</head>").replace("</header>",
+  const document = addReadingAction(html.replace("</head>", () => styles + (personalText ? personalStyles : "") + "\n</head>"),
     '<a class="reading-feedback-link" href="#reading-feedback">阅读反馈</a>' +
-    (personalText ? '<a class="reading-feedback-link" href="#reading-personal-text">我的笔记</a>' : "") + '</header>');
+    (personalText ? '<a class="reading-feedback-link" href="#reading-personal-text">我的笔记</a>' : ""));
   return document.includes(marker)
     ? document.replace(marker, () => panel)
     : document.replace("</main>", () => panel + "\n</main>");
