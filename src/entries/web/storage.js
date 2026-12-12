@@ -78,7 +78,10 @@ function button(label, click, kind = "text-btn") {
 function displaySummary(result) {
   const summary = `${result.notes} 篇笔记 · ${result.pages} 页 Wiki · ${result.videos} 份成片 · ${result.plugins} 个插件 · ${size(result.bytes)}`;
   if (!result.warnings?.length) return summary;
-  return summary + "\n警告 · 备份前已有 " + result.warnings.length + " 处引用需要复核。\n" + result.warnings.join("\n");
+  const counts = new Map();
+  for (const warning of result.warnings) counts.set(warning, (counts.get(warning) ?? 0) + 1);
+  const lines = Array.from(counts, ([warning, count]) => count > 1 ? warning + "（共 " + count + " 处）" : warning);
+  return summary + "\n警告 · 备份前已有 " + result.warnings.length + " 处引用需要复核。\n" + lines.join("\n");
 }
 
 async function run(loading, job) {
