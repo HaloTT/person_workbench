@@ -73,13 +73,22 @@ test("owner preview, downloads and signed links stay public-only, and rotating o
     assert.match(html, /私密参照/);
     assert.match(html, /预览别人看到的内容/);
     assert.match(html, /已下载的文件无法收回/);
+    const header = html.slice(html.indexOf("<body>")).match(/<header>.*?<\/header>/)[0];
+    assert.match(header, /下载 HTML/);
+    assert.match(header, /阅读反馈/);
+    assert.match(header, /我的笔记/);
   }
   assert.equal((await request(home + "?preview=share")).status, 401);
+  for (const script of ["reading-feedback", "reading-playback", "reading-share", "reading-title", "reading-personal-text"]) {
+    assert.equal((await request("/" + script + ".js")).status, 401);
+    assert.equal((await request("/" + script + ".js", owner)).status, 200);
+  }
   for (const html of [await page(short), await page(signed), await page(legacy), await page(home + "?preview=share", owner),
     await page(home + "?download=html", owner), await page(signed + "&download=html"), await page(signed + "&download=html", owner)]) {
     assert.match(html, /普通摘要/);
     assert.match(html.replace(/<[^>]+>/gu, ""), /普通逐字稿/);
     assert.doesNotMatch(html, privateText);
+    assert.doesNotMatch(html, /<script[^>]+src="\/reading-/);
     assert.ok(!html.includes(other) && !html.includes(goal.id));
   }
   assert.match(await page(library), /撤销的笔记/);

@@ -441,5 +441,6 @@ export function createWorkbench({ store, dataDirectory, extractShareUrl, resolve
     getGoalEvidence: (goalId, query) => readGoalEvidence(store, goalId, query),
     goalProgress: store.goalProgress,
     library,
+    readingPlayback: store.readingPlayback,
     getGoalInterview: goalInterviews?.get, advanceGoalInterview: goalInterviews?.advance, readingFeedback, videoDiscovery, close };
 }

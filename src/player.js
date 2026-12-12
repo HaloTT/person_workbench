@@ -589,6 +589,7 @@
     for (const { element, start } of lines) {
       element.querySelector("[data-transcript-play]")?.addEventListener("click", () => cueOriginal(start));
     }
+    player.addEventListener("play-original", event => cueOriginal(event.detail));
     const personalPoints = document.getElementById("personalPoints");
     for (const action of personalPoints?.querySelectorAll("[data-personal-start]") ?? []) {
       action.hidden = false;

@@ -7,6 +7,7 @@ import { createGoalProgressStore } from "../knowledge/goal-progress.mjs";
 import { createMasteryStore } from "../knowledge/mastery.mjs";
 import { createLibraryStore } from "../knowledge/library-store.mjs";
 import { createReadingFeedbackStore } from "../knowledge/reading-feedback.mjs";
+import { createReadingPlaybackStore } from "../knowledge/reading-playback.mjs";
 import { openVideoDiscoveryStore } from "./video-discoveries.mjs";
 import { createUploadMediaStore } from "./upload-media-store.mjs";
 import { createArchivedNoteQuery } from "./archived-notes.mjs";
@@ -405,6 +406,7 @@ export function openStore(path) {
     goalProgress: createGoalProgressStore(db, { goals, mastery, readingFeedback, transaction, searchArchivedClips }),
     library: createLibraryStore(db, transaction, findById),
     archivedContent,
+    readingPlayback: createReadingPlaybackStore(db),
     findByShareUrl, findById, findBySource, listRecent, findPendingUploadSummary,
     nextWechatUploadResult: () => pendingWechatUploadResult.get(),
     markWechatUploadResultQueued: id => queuedWechatUploadResult.run(id),
