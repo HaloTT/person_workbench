@@ -68,7 +68,8 @@ test("short reading routes serve signed content directly and cannot reach privat
     assert.equal(response.url, base + shortPath);
     assert.equal(response.headers.get("referrer-policy"), "no-referrer");
     const html = await response.text();
-    assert.match(html, /录像笔记[\s\S]*id="reading-feedback"/u);
+    assert.match(html, /录像笔记/u);
+    assert.doesNotMatch(html, /id="reading-feedback"/u);
     const downloadHref = html.match(/href="([^"]+)" download>下载 HTML/)[1].replaceAll("&amp;", "&");
     assert.equal(downloadHref, note + "&download=html");
     const download = await request(downloadHref);

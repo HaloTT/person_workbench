@@ -55,7 +55,13 @@ function openShortReadingLinks(path) {
     CREATE TABLE IF NOT EXISTS reading_short_links (
       digest TEXT PRIMARY KEY, target TEXT NOT NULL, expires INTEGER NOT NULL CHECK (expires >= 0)
     );
-    CREATE INDEX IF NOT EXISTS reading_short_link_expiry ON reading_short_links(expires) WHERE expires > 0;`);
+    CREATE INDEX IF NOT EXISTS reading_short_link_expiry ON reading_short_links(expires) WHERE expires > 0;
+    CREATE TABLE IF NOT EXISTS reading_note_revocations (
+      task_id TEXT PRIMARY KEY, generation TEXT NOT NULL
+    );`);
+  const current = db.prepare("SELECT generation FROM reading_note_revocations WHERE task_id = ?");
+  const rotate = db.prepare(`INSERT INTO reading_note_revocations VALUES (?, ?)
+    ON CONFLICT(task_id) DO UPDATE SET generation = excluded.generation`);
   const digest = code => createHash("sha256").update(code).digest("hex");
   const select = db.prepare("SELECT target FROM reading_short_links WHERE digest = ? AND (expires = 0 OR expires > ?)");
   const insert = db.prepare("INSERT OR IGNORE INTO reading_short_links(digest,target,expires) VALUES(?,?,?)");
@@ -74,6 +80,8 @@ function openShortReadingLinks(path) {
       if (select.get(key, now)?.target !== target) throw new Error("无法为此阅读页生成短链接。");
     },
     get: (code, now) => select.get(digest(code), now)?.target ?? null,
+    generation: id => current.get(id)?.generation,
+    rotate: (id, generation) => rotate.run(id, generation),
     close: () => db.close(),
   };
 }
@@ -123,14 +131,31 @@ export function createReadingLinks({ secret, baseUrl, permanent = false, now = D
     return matches(params.get("signature"), sign(`${scope}\n${id}\n${expires}`));
   }
 
+  // Both the web server and the WeChat receiver read the current generation on each use.
+  // Keep the original signature and short code for never-revoked links.
+  const rotations = new Map();
+  const generation = id => shortLinks?.generation ? shortLinks.generation(id) : rotations.get(id);
+  function noteScope(id) {
+    const current = generation(id);
+    return current ? "video-note:" + current : "video-note";
+  }
+
+  function revoke(taskId) {
+    const id = taskId.toLowerCase();
+    if (!taskIdPattern.test(id)) throw new Error("撤销分享需要有效的任务 ID。");
+    const next = randomBytes(16).toString("hex");
+    if (shortLinks?.rotate) shortLinks.rotate(id, next);
+    else rotations.set(id, next);
+  }
+
   function urlFor(taskId) {
     const id = taskId.toLowerCase();
     if (!taskIdPattern.test(id)) throw new Error("结果链接需要有效的任务 ID。");
-    return signedUrl(`/results/${id}/`, "video-note", id);
+    return signedUrl(`/results/${id}/`, noteScope(id), id);
   }
 
   function verify(taskId, params) {
-    return taskIdPattern.test(taskId) && validSignature("video-note", taskId, params);
+    return taskIdPattern.test(taskId) && validSignature(noteScope(taskId), taskId, params);
   }
 
   function libraryUrl(page = 1) {
@@ -154,6 +179,6 @@ export function createReadingLinks({ secret, baseUrl, permanent = false, now = D
     return secretPattern.test(id) && validSignature("plugin-reading", id, params);
   }
 
-  return { urlFor, verify, libraryUrl, verifyLibrary, pluginPageUrl, verifyPluginPage,
+  return { urlFor, verify, revoke, listed: id => !generation(id), libraryUrl, verifyLibrary, pluginPageUrl, verifyPluginPage,
     ...(shortLinks && { resolveShort, close: () => shortLinks.close?.() }) };
 }

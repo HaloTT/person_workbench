@@ -73,7 +73,7 @@ export function createWorkbench({ store, dataDirectory, extractShareUrl, resolve
     return notePath;
   }
 
-  async function renderReadingPage(taskId, { online = false, refreshPlayback = false, signedUploadUrl } = {}) {
+  async function renderReadingPage(taskId, { online = false, ownerAccess = false, refreshPlayback = false, signedUploadUrl } = {}) {
     const task = store.findById(taskId);
     if (task?.status !== "complete" || !task.note) return null;
     let freshVideo = playbackSources.get(task.id);
@@ -85,7 +85,11 @@ export function createWorkbench({ store, dataDirectory, extractShareUrl, resolve
     }
     const uploadVideoUrl = online && task.source.platform === "upload" && await getUpload(task.source.id)
       ? signedUploadUrl ?? `/uploads/${task.source.id}` : undefined;
-    return renderVideoNote(task.note, { output: join(noteDirectory(task), "index.html"), video: freshVideo,
+    // Project before rendering. Even transcript emphasis can depend on personal recommendations.
+    const { title, summary, source, duration_seconds, published_at, discovery, highlights, transcript, cleaned_transcript } = task.note;
+    const note = online && ownerAccess ? task.note :
+      { title, summary, source, duration_seconds, published_at, discovery, highlights, transcript, cleaned_transcript };
+    return renderVideoNote(note, { output: join(noteDirectory(task), "index.html"), video: freshVideo,
       uploadVideoUrl, online });
   }
 
