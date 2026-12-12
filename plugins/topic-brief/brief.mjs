@@ -121,13 +121,21 @@ export function openTopicBrief(rawConfig, { notify, scoreKnowledgeRelevance, fet
   async function deliverPending(signal) {
     const pending = db.prepare(`SELECT day,body,checked FROM editions LEFT JOIN reports USING(day)
       WHERE queued=0 AND body<>'' ORDER BY day`).all();
+    let firstFailure;
     for (const edition of pending) {
       signal.throwIfAborted();
       const id = "topic-brief:" + edition.day;
-      const receipt = await notify({ id, text: edition.body, ...(edition.checked && { triggeredAt: edition.checked }) });
-      if (receipt?.id !== id || !["queued", "duplicate"].includes(receipt.status)) throw new Error("未收到晨报入队回执。");
-      db.prepare("UPDATE editions SET queued=1 WHERE day=?").run(edition.day);
+      try {
+        const receipt = await notify({ id, text: edition.body, ...(edition.checked && { triggeredAt: edition.checked }) });
+        if (receipt?.id !== id || !["queued", "duplicate"].includes(receipt.status)) throw new Error("未收到晨报入队回执。");
+        db.prepare("UPDATE editions SET queued=1 WHERE day=?").run(edition.day);
+      } catch (error) {
+        signal.throwIfAborted();
+        firstFailure ??= error ?? new Error("晨报入队失败。");
+      }
     }
+    // Keep the normal retry interval, but only after all independent events had a chance to queue.
+    if (firstFailure !== undefined) throw firstFailure;
   }
 
   async function prepareEdition(now, signal) {

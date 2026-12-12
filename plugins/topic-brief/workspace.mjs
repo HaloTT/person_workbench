@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { openTopicBrief } from "./brief.mjs";
 import { checkConfig } from "./selection.mjs";
-import { renderHistory, renderSettings, renderBookmarks } from "./views.mjs";
+import { renderHistory, renderSettings, renderBookmarks, renderAccessNotice } from "./views.mjs";
 
 function draftFrom(form) {
   const names = form.getAll("sourceName");
@@ -104,7 +104,13 @@ export function createWebWorkspace({ config, notificationStatus, scoreKnowledgeR
   function page(id, title, render, submit) {
     return {
       id, title, remoteForm: true,
-      render: request => withBrief(brief => render(brief, { ...request, result: response(request.searchParams) })),
+      render(request) {
+        // The host only issues a form for the local workspace or the authenticated owner route.
+        // A read-only frame must not load even a cached preview or a notification status.
+        const { path, token } = request.formAction ?? {};
+        if (typeof path !== "string" || !path.trim() || typeof token !== "string" || !token.trim()) return renderAccessNotice();
+        return withBrief(brief => render(brief, { ...request, result: response(request.searchParams) }));
+      },
       submit: request => withBrief(brief => submit(brief, request)),
     };
   }
