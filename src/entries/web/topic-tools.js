@@ -46,7 +46,9 @@ export function topicElement(tag, text, className = "") {
 export function topicSource(ref) {
   if (!ref.valid) return topicElement("span", `出处失效 · ${ref.task_id} · ${clipTime(ref)}`, "topic-error");
   const link = topicElement("a", `${ref.title} · ${clipTime(ref)}`);
-  link.href = ref.task_id.startsWith("ext-") ? "/#wiki/source/" + encodeURIComponent(ref.task_id) : noteReference(ref);
+  link.href = ref.task_id.startsWith("ext-")
+    ? "/#wiki/source/" + encodeURIComponent(ref.task_id) + "/" + ref.start + "/" + ref.end
+    : noteReference(ref);
   return link;
 }
 

@@ -390,6 +390,13 @@ body { overflow-x: clip; }
 .workspace-shell { min-height: calc(100dvh - 4.2rem); }
 .workspace-rail { background: var(--wb-glass); border-color: var(--wb-glass-rim); }
 .workspace-rail nav { position: sticky; top: 5.65rem; }
+@media (min-width: 55.01rem) {
+  body:not(.plugin-shell) .workspace-rail nav {
+    max-height: calc(100dvh - 6.65rem);
+    overflow-y: auto;
+    scrollbar-width: thin;
+  }
+}
 .rail-label { display: block; margin: 0 0 .45rem .7rem; color: var(--muted); font-size: .75rem; font-weight: 700; letter-spacing: .03em; }
 .rail-link + .rail-link { margin-top: .16rem; }
 .rail-link:hover, .rail-sublink:hover, .rail-link.is-active, .rail-link[aria-current="page"], .rail-sublink[aria-current="page"] { color: var(--green); background: var(--ui-wash); }

@@ -735,9 +735,13 @@ function renderRoute() {
   const [, id, pageId] = pluginPath.exec(location.pathname) || [];
   const wasPlugin = document.body.classList.contains("plugin-shell");
   const wasWiki = !$("wiki").hidden;
+  const wasLibrary = !$("library").hidden;
   const wiki = !id && /^#wiki(?:\/|$)/.test(location.hash);
+  const library = !id && location.hash === "#library";
+  const storage = !id && location.hash === "#storage";
   $("wiki").hidden = !wiki;
-  $("top").hidden = wiki;
+  $("library").hidden = !library;
+  $("top").hidden = wiki || library || storage;
   document.body.classList.toggle("plugin-shell", Boolean(id));
   const plugin = pluginNavigation?.plugins.find(item => encodeURIComponent(item.id) === id);
   const page = pageId ? plugin?.pages.find(item => item.id === pageId) : plugin?.pages[0];
@@ -747,11 +751,7 @@ function renderRoute() {
     if (link.getAttribute("href") === selected) link.setAttribute("aria-current", "page");
   }
   for (const group of menus.querySelectorAll(".rail-group")) group.firstElementChild.classList.toggle("is-active", group.dataset.pluginId === id);
-  const library = !id && location.hash === "#library";
-  const enteringLibrary = library && $("library").hidden;
-  $("top").hidden = wiki || library;
-  $("library").hidden = !library;
-  if (enteringLibrary) document.dispatchEvent(new Event("workbench:library"));
+  if (library && !wasLibrary) document.dispatchEvent(new Event("workbench:library"));
   document.title = page ? `${page.title} · ${plugin.title} · 个人工作台` : wiki ? "知识库 · 个人工作台" : library ? "资料库 · 个人工作台" : homeTitle;
   if (wiki || wasWiki) document.dispatchEvent(new Event("workbench:wiki"));
   if (!id) {
@@ -759,7 +759,7 @@ function renderRoute() {
     activeFrame?.remove();
     activeFrame = undefined;
     framePath = undefined;
-    if (!wiki && (wasPlugin || wasWiki)) document.dispatchEvent(new Event("workbench:home"));
+    if (!$("top").hidden && (wasPlugin || wasWiki || wasLibrary)) document.dispatchEvent(new Event("workbench:home"));
   } else if (page) {
     const ownerForm = pluginNavigation.remoteSession && page.remoteForm === true;
     const base = ownerForm ? "/api" : pluginNavigation.frameBase ?? "/api";

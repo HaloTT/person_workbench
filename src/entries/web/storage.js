@@ -278,7 +278,7 @@ function syncRoute() {
   if (active) load();
   else {
     if (dialog.open) dialog.close();
-    if (location.pathname === "/") document.dispatchEvent(new Event("workbench:home"));
+    if (location.pathname === "/" && !$("top").hidden) document.dispatchEvent(new Event("workbench:home"));
   }
 }
 document.addEventListener("workbench:storage", () => { if (!root.hidden) load(); });
