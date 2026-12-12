@@ -310,6 +310,8 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
   wechatConversation = createWechatConversationViewer(dataDirectory) }) {
   const canOpenWorkspace = workspaceAccess(lanInterfaces);
   const forms = pluginForms();
+  const listGoals = workbench?.listGoals && (async () =>
+    (await workbench.listGoals()).map(({ id, title, active }) => ({ id, title, active })));
   let uploadingWechatAttachment = false;
   const resumable = dataDirectory && (uploads.resumable ??= createResumableVideoUploads({
     directory: join(dataDirectory, "uploads"), maxBytes,
@@ -489,7 +491,7 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
             throw error(403, "表单已失效，请刷新页面后重试。");
           }
           form.delete("_workbench_form");
-          const next = await page.submit({ form });
+          const next = await page.submit({ form, listGoals });
           if (!(next instanceof URLSearchParams)) throw error(500, "插件未返回有效的页面参数。");
           const search = next.toString();
           res.writeHead(303, { Location: pathname + (search ? "?" + search : "") });
@@ -500,7 +502,8 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
           return response(res, 200, "text/html", shell.replace("<body>", '<body class="plugin-shell">'));
         }
         const formAction = page.submit && (!remoteWorkspace || remoteEdit) ? forms.issue(formScope, pathname) : undefined;
-        const html = await page.render({ searchParams: url.searchParams, workspacePath: workspace.path, formAction });
+        const html = await page.render({ searchParams: url.searchParams, workspacePath: workspace.path, formAction,
+          listGoals: readFrame ? undefined : listGoals });
         if (typeof html !== "string") throw error(500, "插件页面无法显示。");
         const formDestination = remoteEdit ? remoteWorkspace.origin + pathname : "'self'";
         const liveRegions = (!remoteWorkspace || remoteEdit) && page.liveRegions === true;

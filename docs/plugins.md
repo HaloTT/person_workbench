@@ -87,6 +87,8 @@ const { notes, nextCursor } = await listArchivedNotes({ ...window, limit: 10 });
 
 外网插件页默认只读，`formAction` 为空。有 `submit` 的页面可单独声明 `remoteForm: true`，允许已登录的本人通过工作台菜单提交该页表单。主体将凭据绑定到当前登录会话和页面，每次提交都校验会话。此时页面使用允许同源表单的无脚本框架，表单只能提交到该页的 `formAction.path`。只读框架链接和微信分享的阅读页沿用原有权限。
 
+0.1.0 开发版在本机网页和已登录的本人表单中为 `render` 和 `submit` 提供可选的 `await listGoals()`。按工作台顺序取得本人目标的 `{ id, title, active }` 数组，含暂停的目标。该服务只读，查询失败会抛错。外网只读框架和旧主体不提供此服务。先检查函数是否存在，缺失或失败时停用依赖目标的操作。插件保存关联前应在提交时重新核对目标编号和可用状态。[主题晨报](../plugins/topic-brief/workspace.mjs) 使用该服务按目标收藏原文，关联记录保留在插件内。
+
 例如，一个插件可以只为设置页声明远程编辑。渲染函数收到 `formAction` 时显示表单，其他情况下显示已保存的设置。
 
 ```js
