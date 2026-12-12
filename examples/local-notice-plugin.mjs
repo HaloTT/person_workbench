@@ -14,7 +14,7 @@ export async function start({ config, notify, readArchivedNote, publishReadingPa
     },
   });
   registerWechatAgentTool?.({
-    name:"example", description:"查看合成示例的状态，或发送合成示例图。",
+    name:"example", title:"合成示例状态与图片", description:"查看合成示例的状态，或发送合成示例图。",
     inputSchema: { type: "object", properties: { view: { type: "string", enum: ["status", "image"] } },
       required: ["view"], additionalProperties: false },
     handle: request => request.args.view === "image" ? exampleImage(request) : "合成示例已启用。",

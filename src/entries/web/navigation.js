@@ -433,6 +433,12 @@ export function setupWechatPanel({ onActivity, onActivityUnavailable } = {}) {
       }
       content.append(traceFor(entry.events, expanded));
     }
+    if (kind === "reply" && entry.ticket && entry.text && entry.reply && !/工作台登录|登录码|备用码|\/session\/open/u.test(entry.text + entry.reply)) {
+      const button = element("button", "text-btn wechat-continue", "在 Agent 中继续");
+      button.type = "button";
+      button.onclick = () => window.dispatchEvent(new CustomEvent("agent:open", { detail: { ticket: entry.ticket } }));
+      content.append(button);
+    }
     row.append(content);
     if (kind !== "trace") {
       const avatar = element("span", "wechat-avatar wechat-avatar--" + side, owner ? "" : "C");

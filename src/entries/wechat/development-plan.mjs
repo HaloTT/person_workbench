@@ -13,7 +13,7 @@ export async function planDevelopment({ request, context, availableTools }, { si
   try { source = await openDevelopmentSource({ signal }); }
   catch { signal?.throwIfAborted(); }
   const result = await generate([
-    "为微信用户拟一份需要确认的个人工作台开发方案。只做分析，不写代码、不启动开发、不部署。",
+    "为用户拟一份需要确认的个人工作台开发方案。只做分析，不写代码、不启动开发、不部署。",
     source
       ? "先用只读源码工具核对相关实现。对插件，只能确认工具能读到的源码；无法核对的部分在影响范围里标出。"
       : "当前无法查看源码，区分确定的范围和待核对的假设。不要编造文件或接口。",

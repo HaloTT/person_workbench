@@ -1,4 +1,5 @@
 import { join, resolve } from "node:path";
+import { sharedAgentMemories } from "./agent/memory.mjs";
 import { fileURLToPath } from "node:url";
 import { extractPublicVideoUrl, resolvePublicVideo, transcribePublicVideo } from "./submissions/public-video-source.mjs";
 import { openStore } from "./submissions/store.mjs";
@@ -37,5 +38,7 @@ export function openLocalWorkbench(options = {}) {
     extractShareUrl: extractPublicVideoUrl, resolveSource: resolvePublicVideo, transcribe: transcribePublicVideo,
     enableDiscovery: true, makeUploadRendition, ...options
   });
+  workbench.sharedAgentMemories = () => sharedAgentMemories(dataDirectory);
+  workbench.agentWikiPage = name => wiki.read(name);
   return { workbench, dataDirectory };
 }

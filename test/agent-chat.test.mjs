@@ -188,3 +188,26 @@ test("Agent HTTP access requires an owner and same-origin JSON writes", async t 
   assert.equal((await fetch(local)).status, 200);
   assert.deepEqual(calls, [{ id, q: undefined }, input, { id: null, q: undefined }]);
 });
+
+test("remote attachment uploads and WeChat imports require a signed-in same-origin owner", async t => {
+  const cookie = "session=owner";
+  const origin = "https://workbench.example";
+  const remoteWorkspace = { origin, hasSession: req => req.headers.cookie === cookie };
+  const wechatConversation = { read: () => ({ available: true, entries: [{ ticket: 12, text: "一", reply: "答" }] }) };
+  const remote = await endpoint(t, {
+    upload: ({ name }) => ({ name }), importWechat: row => ({ source: row.text })
+  }, { remoteWorkspace, readingOnly: true, wechatConversation });
+  for (const file of [true, false]) {
+    const post = headers => fetch(remote + (file ? "/attachment" : ""), {
+      method: "POST", headers: { "content-type": file ? "application/octet-stream" : "application/json",
+        "x-agent-filename": "synthetic.txt", ...headers },
+      body: file ? "合成文本" : JSON.stringify({ action: "importWechat", ticket: 12, text: "伪造问题" })
+    });
+    assert.equal((await post({ origin })).status, 401);
+    assert.equal((await post({ cookie, origin: "https://other.example" })).status, 403);
+    const ok = await post({ cookie, origin });
+    assert.equal(ok.status, 200);
+    assert.match(ok.headers.get("cache-control"), /no-store/);
+    assert.deepEqual(await ok.json(), file ? { name: "synthetic.txt" } : { source: "一" });
+  }
+});

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -35,6 +36,10 @@ export async function readConfiguredPlugins(file) {
   }));
 }
 
+export function pluginIdentity({ id, url, config = {} }) {
+  return createHash("sha256").update(JSON.stringify([id, url, config])).digest("hex");
+}
+
 export async function startConfiguredPlugins({ file, signal, notify, readArchivedNote, listArchivedNotes, scoreKnowledgeRelevance,
   publishReadingPage, registerWechatCommand, registerWechatAgentTool }) {
   const plugins = await readConfiguredPlugins(file);
@@ -54,6 +59,7 @@ export async function startConfiguredPlugins({ file, signal, notify, readArchive
   try {
     for (const entry of plugins) {
       lifecycle.throwIfAborted();
+      const identity = pluginIdentity(entry);
       const fiber = runtime.plugin(async function startLocalPlugin() {
         try {
           const { start } = await import(entry.url);
@@ -69,7 +75,7 @@ export async function startConfiguredPlugins({ file, signal, notify, readArchive
             }),
             registerWechatAgentTool: registerWechatAgentTool && (tool => {
               lifecycle.throwIfAborted();
-              registerWechatAgentTool(entry.id, tool, lifecycle);
+              registerWechatAgentTool(entry.id, tool, lifecycle, identity);
             }),
             async notify(notice) {
               lifecycle.throwIfAborted();

@@ -1,0 +1,36 @@
+.ag-attachments:empty { display: none; }
+.ag-attachments {
+  display: grid;
+  gap: .3rem;
+  min-width: 0;
+  max-height: min(22dvh, 10rem);
+  overflow: auto;
+  overscroll-behavior: contain;
+  font-size: .83rem;
+  scrollbar-width: thin;
+}
+.ag-file {
+  display: flex;
+  align-items: start;
+  gap: .25rem;
+  padding-inline-start: .55rem;
+  border-radius: .68rem;
+  background: var(--wb-wash);
+}
+.ag-file-details { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.ag-file-details summary {
+  cursor: pointer;
+  padding-block: .62rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ag-file-details[open] summary { white-space: normal; }
+.ag-file-details small { margin-left: .55rem; color: var(--wb-muted); font-size: .78rem; }
+.ag-file-details p { padding-bottom: .65rem; white-space: pre-wrap; }
+.ag-file-details img { display: block; max-width: 100%; max-height: 12rem; margin-bottom: .5rem; }
+.ag-file button { flex: none; color: var(--wb-accent); min-height: 2.55rem; }
+.ag-file .ag-file-error, .ag-attachments > .ag-file-error { color: var(--ui-error); }
+@media (pointer: coarse) {
+  .ag-file button, .ag-file-details summary { min-height: 44px; }
+}

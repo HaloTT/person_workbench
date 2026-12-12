@@ -8,6 +8,7 @@ import { extractPublicVideoUrl } from "../../submissions/public-video-source.mjs
 import { discoveryIntent } from "../../submissions/video-discovery-search.mjs";
 import { DoubaoFallbackError } from "../../video-notes/codex-summary.mjs";
 import { startConfiguredPlugins } from "../local-plugins.mjs";
+import { startAgentPluginHost } from "../../agent/plugins.mjs";
 import { asksForInstructions, disabledCapabilityMessage, instructions, interpretWechatMessage } from "./conversation.mjs";
 import { createIlink, maxIncomingVideoMiB, WechatMediaDownloadError } from "./ilink.mjs";
 import { createWechatOutbox, wechatReceiverDatabasePath } from "./outbox.mjs";
@@ -111,7 +112,7 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
       .update(JSON.stringify([account.bot, account.owner])).digest("hex").slice(0, 20)) });
   const commands = new Map();
   const agentTools = new Map();
-  function registerWechatAgentTool(pluginId, { name, description, inputSchema, handle, effect = "read" } = {}, lifecycle) {
+  function registerWechatAgentTool(pluginId, { name, title, description, inputSchema, handle, effect = "read" } = {}, lifecycle, identity) {
     const id = pluginId + "/" + name;
     if (typeof name !== "string" || !/^[a-z][a-z0-9_-]{0,39}$/u.test(name) ||
         typeof description !== "string" || !description.trim() || description.length > 600 ||
@@ -126,7 +127,9 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
       const parsed = validator.safeParse(args);
       return parsed.success ? parsed.data : null;
     }
-    agentTools.set(id, { id, description: description.trim(), inputSchema: schema, parseArgs, handle, effect, lifecycle });
+    const label = (typeof title === "string" && title.trim()) || description.trim().split(/[。；\n]/u)[0] || name;
+    agentTools.set(id, { id, plugin: pluginId, title: label.slice(0, 40), identity,
+      description: description.trim(), inputSchema: schema, parseArgs, handle, effect, lifecycle });
     lifecycle.addEventListener("abort",() => agentTools.delete(id),{once:true});
   }
   function registerWechatCommand(pluginId, { match, handle, description, followUp, conversationFallback = false } = {}, lifecycle) {
@@ -1056,7 +1059,9 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
     }
     return true;
   }
-  return { accept, processOne, deliverOne, notify, registerWechatCommand, registerWechatAgentTool, cursor: () => getMeta("cursor") };
+  return { accept, processOne, deliverOne, notify, registerWechatCommand, registerWechatAgentTool,
+    startAgentPlugins: (directory, signal) => startAgentPluginHost({ directory, tools: agentTools, signal }),
+    cursor: () => getMeta("cursor") };
 }
 
 export async function runReceiver({ account, directory, dataDirectory, signal }) {
@@ -1072,6 +1077,7 @@ export async function runReceiver({ account, directory, dataDirectory, signal })
   const loops = [];
   let workbench;
   let stopPlugins;
+  let stopAgentPlugins;
   let remoteWorkspace;
   try {
     ({ workbench } = openLocalWorkbench({ summarize: summarizeWithCodex }));
@@ -1093,6 +1099,8 @@ export async function runReceiver({ account, directory, dataDirectory, signal })
         ? (pluginId, { id, html } = {}) => publishPluginReadingPage({ dataDirectory, readingLinks, pluginId, id, html })
         : undefined,
     });
+    try { stopAgentPlugins = receiver.startAgentPlugins(directory, stop); }
+    catch { console.warn("网页 Agent 工具暂不可用，微信插件继续运行。"); }
     async function poll() {
       let delay = 1000;
       let connected = false;
@@ -1131,7 +1139,8 @@ export async function runReceiver({ account, directory, dataDirectory, signal })
     controller.abort();
     await Promise.allSettled(loops);
     try {
-      await stopPlugins?.();
+      try { await stopAgentPlugins?.(); }
+      finally { await stopPlugins?.(); }
     } finally {
       try { await workbench?.close(); }
       finally {

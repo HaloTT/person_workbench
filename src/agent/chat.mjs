@@ -3,29 +3,38 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { doubaoSettings } from "../video-notes/doubao-generation.mjs";
 import { answerAgent, AgentAnswerError } from "./answer.mjs";
+import { createAgentJobs } from "./jobs.mjs";
+import { createAgentMemory } from "./memory.mjs";
+import { createAgentAttachments } from "./attachments.mjs";
+import { createAgentContext } from "./context.mjs";
+import { createOperations } from "./operations.mjs";
 
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu;
 function reject(message, statusCode = 400) {
   throw Object.assign(new Error(message), { statusCode });
 }
 
-function readQuestion({ text, context = [], tools = {}, useFallback = false }) {
+function readQuestion({ text, context = [], tools = {}, useFallback = false, mode = "chat",
+  memory = true, history = true, operations = true, effort = "auto" }) {
   if (typeof text !== "string" || !text.trim() || text.length > 12000) reject("请输入 1 至 12000 字。");
   const { workspace = true, web = false } = tools ?? {};
   if (!tools || typeof tools !== "object" || Array.isArray(tools) ||
-      ![workspace, web, useFallback].every(value => typeof value === "boolean")) reject("请核对工具权限。");
+      ![workspace, web, useFallback, memory, history, operations].every(value => typeof value === "boolean") ||
+      !["auto", "low", "medium", "high"].includes(effort) || !["chat", "assistant", "development"].includes(mode) ||
+      (mode !== "chat" && (!workspace || !operations))) reject("请核对工具权限。");
   if (useFallback && !doubaoSettings()) reject("尚未配置豆包备用模型。");
   if (!Array.isArray(context) || context.length > 5 || (!workspace && context.length)) reject("请开启工作台查询，最多附加 5 项资料。");
   const refs = context.map(item => {
-    if (!["task", "goal"].includes(item?.type) || typeof item.id !== "string" || !uuid.test(item.id) ||
-        typeof item.title !== "string" || !item.title.trim()) reject("请选择有效的任务或目标。");
+    if (!["task", "goal", "chat", "wiki", "plugin"].includes(item?.type) || typeof item.id !== "string" ||
+        (["wiki", "plugin"].includes(item.type) ? !item.id.trim() || item.id.length > 160 : !uuid.test(item.id)) ||
+        typeof item.title !== "string" || !item.title.trim()) reject("请选择有效的引用资料。");
     return { type: item.type, id: item.id, title: item.title.slice(0, 160) };
   });
-  return { text: text.trim(), context: refs, tools: { workspace, web }, useFallback };
+  return { text: text.trim(), context: refs, tools: { workspace, web }, useFallback, mode, memory, history, operations, effort };
 }
 
 // Both HTTP listeners share the database and the same in-flight requests.
-export function openAgentChat({ dataDirectory, workbench, answer = answerAgent }) {
+export function openAgentChat({ dataDirectory, workbench, answer = answerAgent, plugins, generate, planner, runAssistant }) {
   const db = new DatabaseSync(join(dataDirectory, "agent.sqlite"));
   db.exec(`
     PRAGMA foreign_keys = ON;
@@ -42,6 +51,11 @@ export function openAgentChat({ dataDirectory, workbench, answer = answerAgent }
     CREATE INDEX IF NOT EXISTS by_chat ON turns(chat);
   `);
   const running = new Map();
+  const memory = createAgentMemory(db);
+  const attachments = createAgentAttachments({ db, generate });
+  const context = createAgentContext({ db, workbench, plugins });
+  const jobs = createAgentJobs({ db, dataDirectory, workbench, runAssistant });
+  const operations = createOperations({ db, workbench, jobs, memory, plugins: context.authorized });
 
   function snapshot(id, query) {
     const term = query?.trim().slice(0, 120) ?? "";
@@ -49,23 +63,28 @@ export function openAgentChat({ dataDirectory, workbench, answer = answerAgent }
         SELECT 1 FROM turns WHERE chat=c.id AND
           (instr(lower(json_extract(question,'$.text')),lower(?)) OR instr(lower(answer),lower(?))))
       ORDER BY pinned DESC, updated DESC, rowid DESC`).all(term, term, term, term);
-    for (const item of chats) item.busy = Number(running.has(item.id));
+    const tasks = jobs.list();
+    const busy = new Set([...running.keys(), ...operations.busy(),
+      ...tasks.filter(row => ["running", "queued"].includes(row.state)).map(row => row.chat)]);
+    for (const item of chats) item.busy = Number(busy.has(item.id));
     const chat = id && db.prepare("SELECT * FROM chats WHERE id=?").get(id);
     if (id && !chat) reject("这段对话已删除。", 404);
     if (chat) {
       // A stale in-progress row has no owner after restart. Opening a second listener
       // must never overwrite a turn in the live process.
       const job = running.get(id);
+      const cards = operations.cards(id);
       chat.turns = db.prepare("SELECT * FROM turns WHERE chat=? ORDER BY rowid").all(id).map(row => {
         const interrupted = row.state === "running" && job?.id !== row.id;
-        return { id: row.id, created: row.created, ...JSON.parse(row.question),
+        return { id: row.id, created: row.created, ...JSON.parse(row.question), card: cards.get(row.id), saved: context.saved(row.id),
           state: interrupted ? "failed" : row.state,
           progress: job?.id === row.id ? [...job.progress] : JSON.parse(row.progress),
           answer: row.answer, sources: JSON.parse(row.sources) ?? [],
           error: interrupted ? "服务重启，本轮回答已中断。" : row.error };
       });
     }
-    return { chats, chat: chat || null, running: [...running.keys()], fallbackAvailable: Boolean(doubaoSettings()) };
+    return { chats, chat: chat || null, running: [...busy], fallbackAvailable: Boolean(doubaoSettings()),
+      memories: memory.list(), plugins: context.catalog(), jobs: tasks };
   }
 
   function finish({ id, progress }, state, result = {}, error = null) {
@@ -73,7 +92,7 @@ export function openAgentChat({ dataDirectory, workbench, answer = answerAgent }
       .run(state, result.text ?? null, JSON.stringify(result.sources ?? []), error, JSON.stringify(progress), id);
   }
 
-  async function run(chat, job, question) {
+  async function run(chat, job, question, files, extra) {
     const { controller, progress } = job;
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(6 * 60_000)]);
     function onProgress(stage) {
@@ -81,16 +100,26 @@ export function openAgentChat({ dataDirectory, workbench, answer = answerAgent }
       progress.push(stage);
     }
     try {
-      const previous = db.prepare(`SELECT question,answer FROM turns
-        WHERE chat=? AND state='done' ORDER BY rowid DESC LIMIT 8`).all(chat);
+      const previous = question.history ? db.prepare(`SELECT t.question,t.answer,o.kind,o.detail,o.state,o.receipt,
+        j.result,j.state AS job_state,j.progress,j.error
+        FROM turns t LEFT JOIN agent_operations o ON o.turn=t.id LEFT JOIN agent_jobs j ON j.id=o.id
+        WHERE t.chat=? AND t.state='done' ORDER BY t.rowid DESC LIMIT 8`).all(chat) : [];
       const history = previous.reverse().flatMap(row => [
-        { role: "user", text: JSON.parse(row.question).text }, { role: "assistant", text: row.answer }
+        { role: "user", text: JSON.parse(row.question).text }, { role: "assistant", text:
+          row.answer + (row.job_state ? "\n" + ["后台任务", row.job_state, row.error || row.progress,
+            row.result?.replace(/^本机目录：.*$/gmu, "").trim()].filter(Boolean).join("\n")
+            : row.kind ? "\n" + [row.state, row.receipt, row.detail].filter(Boolean).join("\n") : "") }
       ]);
       onProgress("正在理解问题");
       const result = await answer({ ...question, context: question.context.map(({ type, id }) => ({ type, id })),
-        history, workbench, signal, onProgress });
+        attachments: files, extra, history, workbench, signal, onProgress, plugins: context.authorized, generate, planner,
+        memories: question.memory ? memory.list().map(({ text, category }) => ({ text, category })) : [] });
       signal.throwIfAborted();
       if (!result?.text?.trim()) throw new Error("Empty response");
+      if (result.proposal) {
+        if (!question.operations || !question.tools.workspace) throw new Error("Operations disabled");
+        operations.save(job.id, result.proposal);
+      }
       finish(job, "done", result);
     } catch (error) {
       if (!controller.signal.aborted) finish(job, "failed", {}, signal.aborted ? "本轮回答超时，请重试。" :
@@ -104,6 +133,9 @@ export function openAgentChat({ dataDirectory, workbench, answer = answerAgent }
     const { id: requested, turn } = input;
     if (typeof turn !== "string" || !uuid.test(turn)) reject("无效的消息编号。");
     const question = readQuestion(input);
+    const files = attachments.resolve(input.attachments);
+    if ((files.length || question.context.length) && question.mode !== "chat") reject("请先在对话中整理附件和引用，再把所需文字放入任务。");
+    question.attachments = files.map(({ id, name }) => ({ id, name }));
     const encoded = JSON.stringify(question);
     const existing = db.prepare("SELECT chat,question FROM turns WHERE id=?").get(turn);
     if (existing) {
@@ -111,6 +143,7 @@ export function openAgentChat({ dataDirectory, workbench, answer = answerAgent }
       return snapshot(existing.chat);
     }
     const chat = requested || randomUUID();
+    const extra = context.records(question.context);
     if (requested) {
       const row = db.prepare("SELECT archived FROM chats WHERE id=?").get(chat);
       if (!row) reject("对话已删除，请新建对话。", 404);
@@ -132,7 +165,7 @@ export function openAgentChat({ dataDirectory, workbench, answer = answerAgent }
     }
     const job = { id: turn, controller: new AbortController(), progress: [] };
     running.set(chat, job);
-    job.done = run(chat, job, question);
+    job.done = run(chat, job, question, files, extra);
     return snapshot(chat);
   }
 
@@ -149,8 +182,22 @@ export function openAgentChat({ dataDirectory, workbench, answer = answerAgent }
     if (id != null && (typeof id !== "string" || !uuid.test(id))) reject("无效的对话编号。");
     if (action === "send") return start(input);
     if (action === "search" && typeof value === "string") return snapshot(id, value);
+    if (["memorySave", "memoryDelete", "memoryShare", "pluginGrant"].includes(action)) {
+      if (action === "pluginGrant") context.grant(value);
+      else memory.manage(action, value);
+      return snapshot(id);
+    }
     if (!id || !db.prepare("SELECT 1 FROM chats WHERE id=?").get(id)) reject("找不到这段对话。", 404);
     if (action === "stop") stop(id, input.turn);
+    else if (["confirm", "cancel"].includes(action)) {
+      if (![input.turn, input.operation].every(item => typeof item === "string" && uuid.test(item))) reject("无效的确认编号。");
+      operations.decide(input);
+    } else if (action === "saveAnswer") context.saveAnswer(id, input.turn);
+    else if (["jobStop", "jobResume"].includes(action)) {
+      if (!jobs.list().some(job => job.id === value && job.chat === id)) reject("请选择当前对话中的任务。");
+      if (action === "jobStop") jobs.stop(value);
+      else jobs.resume(value);
+    }
     else if (action === "rename" && typeof value === "string" && value.trim() && value.length <= 100) {
       db.prepare("UPDATE chats SET title=? WHERE id=?").run(value.trim(), id);
     } else if (action === "pin" && typeof value === "boolean") {
@@ -159,18 +206,23 @@ export function openAgentChat({ dataDirectory, workbench, answer = answerAgent }
       if (running.has(id)) reject("请先停止回答或等待完成。", 409);
       db.prepare("UPDATE chats SET archived=? WHERE id=?").run(Number(value), id);
     } else if (action === "delete") {
+      if (operations.busy().includes(id)) reject("操作仍在执行，请等待回执。", 409);
       stop(id, running.get(id)?.id);
+      jobs.deleteChat(id);
       db.prepare("DELETE FROM chats WHERE id=?").run(id);
+      attachments.cleanup(true);
       return snapshot();
     } else reject("请检查对话操作或标题。");
     return snapshot(id);
   }
 
   async function close() {
-    const jobs = [...running.values()];
+    const current = [...running.values()];
     for (const [chat, job] of running) stop(chat, job.id);
-    await Promise.all(jobs.map(job => job.done));
+    await Promise.all(current.map(job => job.done));
+    await operations.close();
+    await jobs.close();
     db.close();
   }
-  return { snapshot, action, close };
+  return { snapshot, action, close, upload: attachments.upload, importWechat: entry => snapshot(memory.importWechat(entry)) };
 }

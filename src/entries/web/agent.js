@@ -1,5 +1,7 @@
 import { $, api, element, openWorkspaceRoute } from "./navigation.js";
 import { agentCopyButton, renderAgentMarkdown } from "./agent-markdown.js";
+import { setupAgentTools } from "./agent-tools.js";
+import { setupAgentAttachments } from "./agent-attachments.js";
 
 const page = $("agent-page");
 const ball = $("agent-launcher");
@@ -12,6 +14,7 @@ panel.append(view);
 document.body.append(panel);
 
 const icons = {
+  attach: "M20.5 11.5 12 20a6 6 0 1 1-8.5-8.5L13 2a4 4 0 0 1 5.7 5.7l-9.5 9.5a2 2 0 0 1-2.8-2.8l8.4-8.5",
   history: "M3 12a9 9 0 1 0 2-5.7L3 9m0-5v5h5m4-2v5l3 2",
   new: "M12 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-6M10 14l1-4 8-8 3 3-8 8-4 1Z",
   expand: "M14 4h6v6m-6 0 6-6M10 20H4v-6m6 0-6 6",
@@ -67,24 +70,20 @@ view.innerHTML = `
       <button id="ag-restore" hidden>恢复对话后继续提问</button>
       <form id="ag-compose">
         <div id="ag-context"></div>
+        <div id="ag-files-attached"></div>
         <textarea id="ag-input" rows="1" maxlength="12000" aria-label="向 Agent 提问" placeholder="发消息，输入 @ 引用资料"></textarea>
         <div class="ag-controls">
-          <button type="button" id="ag-add" title="引用任务或目标" aria-label="引用资料">@</button>
+          ${iconButton("attach", "attach", "添加附件")}
+          <button type="button" id="ag-add" title="引用工作台资料" aria-label="引用资料">@</button>
           <button type="button" id="ag-settings">${icon("tools")}<span>工具</span></button>
           <span id="ag-model">Codex</span>
           <button id="ag-send" aria-label="发送" type="submit">${icon("up")}</button>
         </div>
       </form>
-      <div id="ag-options" class="ag-pop" hidden>
-        <strong>本次对话工具</strong>
-        <label><input type="checkbox" id="ag-workspace" checked>查询笔记、知识库、任务和目标</label>
-        <label><input type="checkbox" id="ag-web">联网查证公开信息</label>
-        <label hidden><input type="checkbox" id="ag-fallback">Codex 失败时允许转给豆包</label>
-        <small>问题、近期对话和用到的资料会发给模型。仅查询，不能修改工作台或发送微信。</small>
-      </div>
+      <div id="ag-options" class="ag-pop" hidden></div>
       <div id="ag-picker" class="ag-pop" hidden>
         <header><strong>引用资料</strong>${iconButton("dismiss", "close", "关闭资料选择")}</header>
-        <input type="search" id="ag-filter" aria-label="搜索任务或目标" placeholder="搜索视频任务或目标">
+        <input type="search" id="ag-filter" aria-label="搜索引用资料" placeholder="视频、目标、知识页、对话或插件">
         <div id="ag-files"></div>
       </div>
     </div>
@@ -93,9 +92,17 @@ view.innerHTML = `
 const ui = name => $("ag-" + name);
 const input = ui("input");
 const scroll = ui("scroll");
+new ResizeObserver(() => {
+  view.style.setProperty("--ag-popup-room", Math.max(160, scroll.clientHeight - 4) + "px");
+}).observe(scroll);
 const wide = matchMedia("(min-width: 1030px)");
 const visible = () => panel.open || !page.hidden;
 const drafts = new Map();
+const settings = setupAgentTools({ ui, change, selectChat, popover });
+const uploads = setupAgentAttachments({ button: ui("attach"), container: ui("files-attached"), input, onChange: updateInput });
+let allChats = [];
+const confirmed = new Set();
+let tasks = [];
 let chat = null;
 let chats = [];
 let running = [];
@@ -136,16 +143,21 @@ function updateInput() {
   input.style.height = "auto";
   if (visible()) input.style.height = input.scrollHeight + "px";
   const stop = active();
-  ui("send").disabled = pending || !loaded || (!stop && !input.value.trim());
+  const mode = ui("mode").value;
+  uploads.setDisabled(!loaded || pending || mode !== "chat");
+  ui("send").disabled = pending || !loaded || (!stop && (!input.value.trim() || uploads.blocked()));
   const label = stop ? "停止回答" : "发送";
   if (ui("send").title !== label) {
     ui("send").title = label;
     ui("send").setAttribute("aria-label", label);
     ui("send").innerHTML = icon(stop ? "stop" : "up");
   }
-  ui("settings").querySelector("span").textContent = ui("web").checked ? "联网已开" : ui("workspace").checked ? "工具" : "仅对话";
-  ui("model").textContent = ui("fallback").checked ? "Codex / 豆包" : "Codex";
-  ui("add").disabled = !loaded || !ui("workspace").checked;
+  ui("settings").querySelector("span").textContent = ui("web").checked && mode === "chat" ? "允许联网" : "工具";
+  ui("model").dataset.task = String(mode !== "chat");
+  ui("model").textContent = mode === "chat" ? (ui("fallback").checked ? "Codex / 豆包" : "Codex")
+    : mode === "development" ? "开发方案" : "后台撰写";
+  ui("add").disabled = !loaded || mode !== "chat" || !ui("workspace").checked;
+  input.placeholder = mode === "chat" ? "发消息，输入 @ 引用资料" : mode === "development" ? "描述要开发的工作台功能" : "输入完整的后台文字任务";
 }
 
 function drawContext() {
@@ -159,7 +171,8 @@ function drawContext() {
 }
 
 function saveDraft() {
-  drafts.set(chat?.id, { text: input.value, context, web: ui("web").checked, workspace: ui("workspace").checked, fallback: ui("fallback").checked });
+  drafts.set(chat?.id, { text: input.value, context, web: ui("web").checked, workspace: ui("workspace").checked,
+    fallback: ui("fallback").checked, settings: settings.draft(), uploads: uploads.snapshot() });
 }
 
 function loadDraft(draft = {}) {
@@ -168,6 +181,8 @@ function loadDraft(draft = {}) {
   ui("workspace").checked = draft.workspace ?? true;
   ui("web").checked = draft.web ?? false;
   ui("fallback").checked = draft.fallback ?? false;
+  settings.restore(draft.settings);
+  uploads.restore(draft.uploads);
   drawContext();
   updateInput();
 }
@@ -211,10 +226,12 @@ function renderTurn(turn, latest) {
   const row = element("article", "ag-turn");
   const ask = element("div", "ag-question", turn.text);
   for (const item of turn.context) ask.append(element("small", "", "@ " + item.title));
+  for (const item of turn.attachments ?? []) ask.append(element("small", "", "附件 · " + item.name));
+  if (turn.wechat) ask.append(element("small", "", "来自微信 · #" + turn.wechat));
   row.append(ask);
   const head = element("div", "ag-byline");
   head.innerHTML = star;
-  head.append(element("strong", "", "Agent"), element("time", "", date.format(turn.created)));
+  head.append(element("strong", "", turn.wechat ? "微信助手" : "Agent"), element("time", "", date.format(turn.created)));
   row.append(head);
   const running = turn.state === "running";
   if (turn.progress.length) {
@@ -233,9 +250,10 @@ function renderTurn(turn, latest) {
   if (turn.state === "failed" || turn.state === "stopped") row.append(element("p", "ag-info", turn.error || "已停止回答"));
   const actions = element("div", "ag-actions");
   if (turn.answer) actions.append(agentCopyButton(turn.answer, "复制回答"));
-  if (latest && !running && !chat.archived) {
+  settings.decorate(row, actions, turn, chat.archived);
+  if (latest && !running && !chat.archived && !turn.card && !turn.wechat) {
     const retry = element("button", "", turn.answer ? "重新回答" : "重试");
-    retry.onclick = () => send(turn.text, turn.context, false);
+    retry.onclick = () => send(turn.text, turn.context, false, turn.attachments?.map(item => item.id), turn.mode);
     actions.append(retry);
   }
   row.append(actions);
@@ -244,7 +262,9 @@ function renderTurn(turn, latest) {
 
 function renderChat() {
   const messages = ui("messages");
-  const key = JSON.stringify([chat?.id, chat?.archived, chat?.turns.length, chat?.turns.at(-1)]);
+  const activity = JSON.stringify([chat?.archived, chat?.turns.map(t => [t.card?.state, t.saved]),
+    tasks.filter(job => job.chat === chat?.id).map(job => [job.id, job.updated, job.state, job.progress])]);
+  const key = JSON.stringify([chat?.id, activity, chat?.turns.at(-1)]);
   const changed = messages.dataset.chat !== (chat?.id ?? "");
   ui("title").textContent = chat?.title || "Agent 对话";
   ui("more").hidden = !chat;
@@ -258,7 +278,7 @@ function renderChat() {
     const turns = chat?.turns || [];
     const last = turns.at(-1);
     const expanded = messages.lastElementChild?.querySelector("details")?.open;
-    if (!changed && messages.children.length === turns.length && last) {
+    if (!changed && messages.dataset.activity === activity && messages.children.length === turns.length && last) {
       const node = renderTurn(last, true);
       const progress = node.querySelector("details");
       if (expanded && progress) progress.open = true;
@@ -267,6 +287,7 @@ function renderChat() {
       messages.replaceChildren(...turns.map(turn => renderTurn(turn, turn === last)));
     }
     messages.dataset.chat = chat?.id ?? "";
+    messages.dataset.activity = activity;
     lastMessages = key;
     if (follow) scroll.scrollTop = scroll.scrollHeight;
   }
@@ -281,6 +302,13 @@ function schedule(delay) {
 
 function applyData(data, keepEditor = false) {
   const different = chat?.id !== data.chat?.id;
+  ui("loading").hidden = true;
+  for (const id of confirmed) {
+    if (!data.running.includes(id)) {
+      confirmed.delete(id);
+      document.dispatchEvent(new Event("workbench:home"));
+    }
+  }
   if (different && !keepEditor) saveDraft();
   if (!visible() && running.some(id => !data.running.includes(id))) {
     ball.classList.add("unread");
@@ -289,6 +317,9 @@ function applyData(data, keepEditor = false) {
   loaded = true;
   chat = data.chat;
   chats = data.chats;
+  if (!ui("find").value.trim()) allChats = chats;
+  tasks = data.jobs;
+  settings.update(data);
   running = data.running;
   ui("fallback").parentElement.hidden = !data.fallbackAvailable;
   if (different && !keepEditor) loadDraft(drafts.get(chat?.id));
@@ -384,23 +415,25 @@ function filterList(showArchive) {
   renderList();
 }
 
-async function change(action, fields = {}) {
-  if (pending || !loaded) return false;
+async function change(action, fields = {}, keepOptions = false) {
+  if (pending || (!loaded && action !== "importWechat")) return false;
   pending = true;
   clearTimeout(timer);
   ++sequence;
-  popover();
+  if (!keepOptions) popover();
   report();
   updateInput();
   try {
     const id = chat?.id;
     const data = await post({ action, id, ...fields });
+    if (action === "confirm") confirmed.add(id);
     ui("find").value = "";
     applyData(data, action === "send");
     if (action === "delete") drafts.delete(id);
     filterList(Boolean(chat?.archived));
     return true;
   } catch (error) {
+    if (keepOptions) popover();
     report(error.message || "暂时无法连接，请重试。", true);
     schedule(5000);
     return false;
@@ -410,17 +443,26 @@ async function change(action, fields = {}) {
   }
 }
 
-async function send(text, refs, clear) {
+async function send(text, refs, clear, attachmentIds, mode) {
   if (!text.trim() || pending || active() || !loaded) return;
-  const message = { text: text.trim(), context: ui("workspace").checked ? refs : [],
-    tools: { workspace: ui("workspace").checked, web: ui("web").checked }, useFallback: ui("fallback").checked };
+  const config = settings.request();
+  if (!clear) config.mode = mode || "chat";
+  if (clear && uploads.blocked()) return;
+  const normal = config.mode === "chat";
+  const message = { ...config, text: text.trim(), context: ui("workspace").checked && normal ? refs : [],
+    attachments: attachmentIds ?? (clear ? uploads.ids() : []),
+    tools: { workspace: ui("workspace").checked, web: normal && ui("web").checked }, useFallback: normal && ui("fallback").checked };
   const key = JSON.stringify([chat?.id, message]);
   if (unsent?.key !== key) unsent = { key, turn: crypto.randomUUID() };
   const draft = input.value;
   if (!await change("send", { ...message, turn: unsent.turn })) return;
   unsent = null;
   if (clear && input.value === draft) input.value = "";
-  if (clear) drafts.delete(undefined);
+  if (clear) {
+    drafts.delete(undefined);
+    uploads.clear();
+    if (!normal) { ui("mode").value = "chat"; settings.permissions(); }
+  }
   updateInput();
   scroll.scrollTop = scroll.scrollHeight;
   if (matchMedia("(pointer: fine)").matches) input.focus({ preventScroll: true });
@@ -437,7 +479,8 @@ function renderFiles() {
   const term = ui("filter").value.trim().toLowerCase();
   const choices = files.filter(item => item.title.toLowerCase().includes(term));
   ui("files").replaceChildren(...choices.map(item => {
-    const row = element("button", "", (item.type === "task" ? "视频 · " : "目标 · ") + item.title);
+    const label = { task: "视频", goal: "目标", wiki: "知识页", plugin: "插件", chat: "对话" }[item.type];
+    const row = element("button", "", label + " · " + item.title);
     row.onclick = () => { addReference(item); popover(); input.focus({ preventScroll: true }); };
     return row;
   }));
@@ -452,8 +495,12 @@ async function picker() {
   ui("filter").focus({ preventScroll: true });
   ui("files").textContent = "正在读取…";
   try {
-    const [{ tasks }, { goals }] = await Promise.all([api("/api/tasks"), api("/api/goals")]);
-    files = [...goals.map(({ id, title }) => ({ type: "goal", id, title })), ...tasks.map(task => ({
+    const [{ tasks }, { goals }, wiki] = await Promise.all([api("/api/tasks"), api("/api/goals"), api("/api/wiki").catch(() => null)]);
+    files = [...goals.map(({ id, title }) => ({ type: "goal", id, title })),
+      ...settings.plugins().filter(p => p.enabled && !p.offline).map(p => ({ type: "plugin", id: p.plugin, title: p.plugin })),
+      ...allChats.filter(row => row.id !== chat?.id).map(({ id, title }) => ({ type: "chat", id, title })),
+      ...(wiki?.pages ?? []).map(p => ({ type: "wiki", id: p.name, title: p.name })),
+      ...tasks.map(task => ({
       type: "task", id: task.task_id, title: task.note_title || task.source?.title || task.label || "视频投递"
     }))];
     renderFiles();
@@ -468,7 +515,7 @@ function closePanel() {
 }
 
 function openPanel({ detail = {} }) {
-  if (panel.open && !detail.fresh) { closePanel(); return; }
+  if (panel.open && !detail.fresh && !detail.ticket) { closePanel(); return; }
   if (page.hidden && !panel.open) {
     panel.show();
     ball.setAttribute("aria-expanded", "true");
@@ -476,7 +523,9 @@ function openPanel({ detail = {} }) {
     if (ball.classList.contains("unread")) scroll.scrollTop = scroll.scrollHeight;
   }
   ball.classList.remove("unread");
-  if (detail.fresh && !pending) {
+  if (detail.ticket && !pending) {
+    change("importWechat", { ticket: detail.ticket });
+  } else if (detail.fresh && !pending) {
     selectChat();
     if (detail.reference) addReference(detail.reference);
   } else refresh();
@@ -534,10 +583,16 @@ ui("rename").onclick = () => {
 ui("pin").onclick = () => change("pin", { value: !chat.pinned });
 ui("archive").onclick = ui("restore").onclick = () => change("archive", { value: !chat.archived });
 ui("delete").onclick = () => {
-  if (window.confirm("删除「" + chat.title + "」和全部消息？删除后无法恢复。")) change("delete");
+  if (window.confirm("删除「" + chat.title + "」和全部消息？关联后台任务也会停止并移除，已生成的源码草案和已保存的记忆保留。")) change("delete");
 };
-ui("settings").onclick = () => popover("options");
-ui("options").onchange = () => {
+ui("settings").onclick = () => { settings.tab("access"); popover("options"); };
+ui("options").onchange = event => {
+  if (event.target === ui("mode") && event.target.value !== "chat" && (uploads.snapshot().length || context.length)) {
+    event.target.value = "chat";
+    popover();
+    report("请先移除附件和引用，再选择后台撰写或开发方案。");
+  }
+  settings.permissions();
   if (!ui("workspace").checked) { context = []; drawContext(); }
   updateInput();
 };
@@ -551,7 +606,7 @@ ui("compose").onsubmit = event => {
   else send(input.value, context, true);
 };
 input.oninput = event => {
-  if (!event.isComposing && event.data === "@" && loaded && ui("workspace").checked &&
+  if (!event.isComposing && event.data === "@" && !ui("add").disabled &&
       /(?:^|\s)@$/.test(input.value.slice(0, input.selectionStart))) {
     input.setRangeText("", input.selectionStart - 1, input.selectionStart, "end");
     picker();

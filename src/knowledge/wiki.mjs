@@ -147,11 +147,11 @@ export function createKnowledgeWiki({ dataDirectory, store, transfer = createWik
     return { ...read(input.name), changed: Boolean(changed) };
   }
 
-  function rememberAnswer({ messageId, question, answer, refs, related }) {
+  function rememberAnswer({ messageId, question, answer, refs, related, channel }) {
     if (typeof messageId !== "string" || !messageId || !Array.isArray(refs) || !refs.length) {
       throw new Error("留存问答需要消息标识和原片出处。");
     }
-    const name = "微信问答-" + createHash("sha256").update(messageId).digest("hex").slice(0, 32);
+    const name = (channel === "agent" ? "Agent问答-" : "微信问答-") + createHash("sha256").update(messageId).digest("hex").slice(0, 32);
     const file = join(directory, name + ".md");
     if (existsSync(file)) return read(name).questions[0];
     try {

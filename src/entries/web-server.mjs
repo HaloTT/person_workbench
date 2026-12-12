@@ -20,6 +20,7 @@ import { renderTimedTranscript } from "./timed-transcript.mjs";
 import { receiveVideo } from "./video-upload.mjs";
 import { createResumableVideoUploads, uploadChunkBytes } from "./resumable-video-upload.mjs";
 import { createWechatConversationViewer } from "./wechat/activity.mjs";
+import { maxAgentAttachmentBytes } from "../agent/attachments.mjs";
 import { loadWechatCapabilities, saveWechatCapabilities } from "./wechat/capabilities.mjs";
 import { maxMediaBytes, validWechatFilename } from "./wechat/ilink.mjs";
 
@@ -36,6 +37,10 @@ const assets = new Map([
   ["/navigation.js", [new URL("./web/navigation.js", import.meta.url), "text/javascript"]],
   ["/agent.js", [new URL("./web/agent.js", import.meta.url), "text/javascript"]],
   ["/agent.css", [new URL("./web/agent.css", import.meta.url), "text/css"]],
+  ["/agent-attachments.js", [new URL("./web/agent-attachments.js", import.meta.url), "text/javascript"]],
+  ["/agent-attachments.css", [new URL("./web/agent-attachments.css", import.meta.url), "text/css"]],
+  ["/agent-tools.js", [new URL("./web/agent-tools.js", import.meta.url), "text/javascript"]],
+  ["/agent-tools.css", [new URL("./web/agent-tools.css", import.meta.url), "text/css"]],
   ["/agent-markdown.js", [new URL("./web/agent-markdown.js", import.meta.url), "text/javascript"]],
   ["/agent-markdown.css", [new URL("./web/agent-markdown.css", import.meta.url), "text/css"]],
   ["/workspace-shortcuts.js", [new URL("./web/workspace-shortcuts.js", import.meta.url), "text/javascript"]],
@@ -418,7 +423,7 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
         throw error(403, "请从本机或同一局域网直接打开工作台地址。");
       }
       const wikiRoute = workbench.wiki && (pathname === "/api/wiki" || pathname === "/api/wiki/source");
-      const agentRoute = agentChat && pathname === "/api/agent";
+      const agentRoute = agentChat && ["/api/agent", "/api/agent/attachment"].includes(pathname);
       // A reading link, plugin frame token or LAN connection alone never grants access to private records.
       const isOwner = () => remoteWorkspace ? remoteWorkspace.hasSession(req) : !readingOnly && canOpenWorkspace(req) &&
         ["127.0.0.1", "::1"].includes(req.socket.remoteAddress?.replace(/^::ffff:/iu, ""));
@@ -429,6 +434,18 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
         res.setHeader("Cache-Control", "private, no-store");
       }
       if (agentRoute) {
+        if (pathname.endsWith("/attachment")) {
+          if (req.method !== "POST" || req.headers["content-type"] !== "application/octet-stream") {
+            throw error(415, "请选择附件后上传。");
+          }
+          let name;
+          try { name = decodeURIComponent(req.headers["x-agent-filename"] || ""); }
+          catch { throw error(400, "无法读取附件名称。"); }
+          const controller = new AbortController();
+          res.once("close", () => { if (!res.writableEnded) controller.abort(); });
+          const bytes = await boundedBody(req, maxAgentAttachmentBytes);
+          return json(res, await agentChat.upload({ name, bytes, signal: controller.signal }));
+        }
         if (req.method === "GET") {
           const data = agentChat.snapshot(url.searchParams.get("id"));
           const note = url.searchParams.get("note");
@@ -440,7 +457,15 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
         }
         if (req.method !== "POST") throw error(405, "不支持此对话操作。");
         if (req.headers["content-type"]?.split(";", 1)[0] !== "application/json") throw error(415, "请使用工作台对话框。");
-        return json(res, agentChat.action(await jsonBody(req, 64 * 1024)));
+        const input = await jsonBody(req, 64 * 1024);
+        if (input?.action === "importWechat") {
+          if (!Number.isSafeInteger(input.ticket)) throw error(400, "请选择一组微信问答。");
+          const record = await wechatConversation.read({ summary: false });
+          const entry = record.entries?.find(row => row.ticket === input.ticket);
+          if (!record.available || !entry) throw error(404, "微信问答已不在近期记录中。");
+          return json(res, agentChat.importWechat(entry));
+        }
+        return json(res, agentChat.action(input));
       }
       if (wikiRoute) {
         if (pathname.endsWith("/source")) {

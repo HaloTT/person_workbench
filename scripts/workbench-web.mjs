@@ -7,6 +7,7 @@ import { configureReadingLinks } from "../src/entries/reading-links.mjs";
 import { configureRemoteWorkspace } from "../src/entries/remote-workspace.mjs";
 import { openLocalWorkbench } from "../src/local-workbench.mjs";
 import { openAgentChat } from "../src/agent/chat.mjs";
+import { openAgentPlugins } from "../src/agent/plugins.mjs";
 import { summarizeWithCodex } from "../src/video-notes/codex-summary.mjs";
 
 const { values } = parseArgs({ options: { lan: { type: "boolean" } } });
@@ -29,7 +30,8 @@ const pluginWorkspaces = await loadPluginWorkspaces({ file: pluginsFile, dataDir
   return [];
 });
 const servers = [];
-const agentChat = openAgentChat({ workbench, dataDirectory });
+const agentPlugins = await openAgentPlugins({ dataDirectory, workbench, pluginsFile });
+const agentChat = openAgentChat({ workbench, dataDirectory, plugins: agentPlugins });
 const uploads = { active: 0, draining: false };
 
 function listen(server, host, port, announce) {
@@ -69,6 +71,7 @@ function stop() {
     remoteWorkspace?.close();
     readingLinks?.close();
     await agentChat.close();
+    await agentPlugins.close();
     await workbench.close();
   }).catch(error => {
     console.error(error.message);

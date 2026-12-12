@@ -1,0 +1,68 @@
+#ag-options {
+  padding: .45rem .85rem .85rem;
+  gap: .5rem;
+  max-height: min(55dvh, 27rem, var(--ag-popup-room, 55dvh));
+  left: .5rem;
+  right: .5rem;
+  box-shadow: 0 12px 38px #1807232e;
+}
+#ag-picker { max-height: min(46dvh, 22rem, var(--ag-popup-room, 46dvh)); }
+#ag-options > section { display: flex; flex-direction: column; gap: .7rem; padding: .3rem 0; }
+.ag-tabs { display: flex; flex: none; position: sticky; top: -.45rem; background: var(--wb-panel); padding: .45rem 0; border-bottom: 1px solid var(--line); }
+.ag-tabs button { flex: 1; padding: .55rem .12rem; white-space: nowrap; text-align: center; }
+.ag-tabs button[aria-pressed=true] { color: var(--green); background: var(--ui-wash); font-weight: 660; }
+#ag-tool-close { flex: 0 0 2.6rem; font-size: 1.35rem; line-height: 1; color: var(--muted); }
+#ag-options select {
+  font: inherit;
+  padding: .42rem .5rem;
+  border: 1px solid var(--line);
+  border-radius: .6rem;
+  color: var(--ink);
+  background: var(--wb-panel);
+  margin-left: auto;
+}
+#ag-memory-text { min-height: 4.6rem; resize: vertical; }
+.ag-memory-actions { display: flex; align-items: center; justify-content: space-between; }
+#ag-category { margin: 0; }
+.ag-record, .ag-confirm {
+  min-width: 0;
+  padding: .85rem .9rem;
+  border: 1px solid var(--line);
+  border-radius: .9rem;
+  font-size: .87rem;
+  line-height: 1.55;
+  background: var(--wb-glass);
+  overflow-wrap: anywhere;
+}
+.ag-record + .ag-record, .ag-record .agent-markdown { margin-top: .7rem; }
+.ag-record summary { cursor: pointer; font-size: .8rem; color: var(--muted); margin-top: .35rem; }
+.ag-confirm { margin: .9rem 0 .25rem; background: color-mix(in srgb, var(--wb-panel) 74%, transparent); }
+.ag-confirm p, .ag-record p { margin: .55rem 0; white-space: pre-wrap; }
+.ag-record small, .ag-confirm small { display: block; margin-block: .4rem; font-size: .8rem; color: var(--muted); white-space: pre-wrap; }
+.ag-state { display: inline-block; padding: .16rem .5rem; border-radius: .6rem; margin-left: .4rem; background: var(--ui-wash); color: var(--green); font-size: .77rem; }
+.agent-view button.ag-primary { padding: .55rem .82rem; background: var(--green); color: var(--wb-on-accent); }
+.ag-job-summary { max-height: 4.6em; overflow: hidden; }
+.ag-actions { flex-wrap: wrap; gap: .15rem; }
+#ag-model { flex-shrink: 1; font-size: .74rem; text-align: right; }
+#ag-attach { padding: 0; }
+#ag-model[data-task=true] { color: var(--green); font-weight: 650; }
+.wechat-continue { font-size: .8rem; align-self: flex-start; padding: .35rem 0; }
+@media (max-width: 600px) {
+  #ag-options, #ag-picker {
+    position: fixed;
+    inset: auto max(.6rem, env(safe-area-inset-right)) max(.7rem, env(safe-area-inset-bottom)) max(.6rem, env(safe-area-inset-left));
+    max-height: 76dvh;
+    margin: auto;
+    max-width: none;
+    z-index: 8;
+  }
+  .ag-pop .ag-tabs button { padding-inline: .15rem; }
+  .ag-confirm button, .ag-record button, .ag-tabs button { min-height: 42px; }
+  .ag-controls #ag-model { margin-right: .28rem; font-size: .7rem; }
+  #ag-settings { padding-inline: .28rem; }
+  #ag-compose { max-height: 48dvh; }
+  #ag-compose .ag-controls { flex: none; }
+}
+@media (max-height: 550px) {
+  #ag-options { max-height: 68dvh; }
+}
