@@ -10,6 +10,8 @@
   <link rel="stylesheet" href="/styles.css">
   <script src="/appearance.js" defer></script>
   <script type="module" src="/navigation.js"></script>
+  <link rel="stylesheet" href="/storage.css">
+  <script type="module" src="/storage.js"></script>
   <script type="module" src="/app.js"></script>
 </head>
 <body>
@@ -27,6 +29,7 @@
   <template id="video-storage-template">
     <section class="wb-video-settings" aria-labelledby="wb-video-storage-title">
       <h3 id="wb-video-storage-title">视频与存储</h3>
+      <a class="storage-open" href="/#storage">管理存储与备份 →</a>
       <form id="video-storage-form">
         <label for="video-retention-days">上传原片保留天数</label>
         <div class="wb-retention-fields">
@@ -185,6 +188,7 @@
         <div id="plugin-menus"></div>
       </nav>
     </aside>
+  <main id="storage" hidden tabindex="-1" aria-label="存储与备份"></main>
   <main id="top" tabindex="-1">
     <header class="intro home-intro">
       <div><h1>工作台首页</h1><p id="home-date"></p></div>
