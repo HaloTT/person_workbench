@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { addAppearance } from "../../src/appearance.mjs";
-import { beijing } from "./selection.mjs";
+import { beijing, wikiReason } from "./selection.mjs";
 import { publicLink } from "./feed.mjs";
 
 const css = readFileSync(new URL("./brief.css", import.meta.url), "utf8");
@@ -64,7 +64,8 @@ function articleInfo(item) {
   const why = item.reason || `命中「${item.matches.join("、")}」` +
     (item.boosts.length ? ` · 多看「${item.boosts.map(pref => pref.term).join("、")}」` : "");
   return `<h3>${url ? `<a href="${escape(url)}" rel="noreferrer" target="_top">${escape(item.title)} ↗</a>` :
-    escape(item.title)}</h3><p>${escape(item.source)} · ${timestamp(item.time)}</p><strong>${escape(why)}</strong>`;
+    escape(item.title)}</h3><p>${escape(item.source)} · ${timestamp(item.time)}</p><strong>${escape(why)}</strong>
+    ${wikiReason(item.wikiScore) ? `<p>Wiki +${item.wikiScore} · ${wikiReason(item.wikiScore)}</p>` : ""}`;
 }
 
 function articleActions(context, item, goals, day, page) {
@@ -94,6 +95,7 @@ function articles(context, report, goals) {
   };
   return `<section class="wb-glass"><h2>入选 ${selected.length} 条</h2>
     <p>${escape(report.keywords.join("、"))} · 近七天 · 最多 ${report.limit} 条</p>
+    ${report.wikiStatus === "unavailable" ? "<p>Wiki 评分暂不可用，本次按偏好、关键词和时间排序。</p>" : ""}
     ${canMark && !goals?.some(goal => goal.active) ? `<p>${goals ? "请先在「我的目标」中启用目标，再收藏条目。" : "暂时无法读取工作台目标，仍可标记条目。"}</p>` : ""}
     ${list(selected)}</section>
     ${omitted.length ? `<section id="omitted" class="wb-glass"><h2>未入选 ${omitted.length} 条</h2>
@@ -145,7 +147,7 @@ function sourceFields(sources) {
     (count < 8 ? `<details><summary>添加来源</summary>${Array.from({ length: 8 - count }, (_, index) => row(index + count)).join("")}</details>` : "");
 }
 
-export function renderSettings(context, settings, preferences) {
+export function renderSettings(context, settings, preferences, useWiki) {
   const { result, formAction } = context;
   const config = result.draft ?? settings.config ?? { topic: "", keywords: [], sources: [], time: "08:00", limit: 3 };
   const preview = result.preview;
@@ -163,7 +165,8 @@ export function renderSettings(context, settings, preferences) {
     <section id="edit" class="wb-glass"><h2>${result.draft ? "订阅草稿" : "每日订阅"}</h2>
     ${formAction ? form(context, fields, "stack") : "<p>请在本人工作台编辑订阅。</p>"}</section></div>
     <aside class="stack">${preview ? sourcesPanel(preview) : ""}<section class="wb-glass">
-    <h2>筛选规则</h2><p>选取近七天内标题或摘要命中任一关键词的新文章。先看偏好和命中词数量，再按时间排序。空刊不发送。</p>
+    <h2>筛选规则</h2><p>选取近七天内标题或摘要命中任一关键词的新文章。依次按多看偏好、${useWiki ? "Wiki 评分、" : ""}命中词数量和时间排序。空刊不发送。</p>
+    ${useWiki ? "<p>已启用本机 Wiki 辅助筛选。待复核知识加 2 分，适合补充的知识加 1 分。</p>" : ""}
     <h3>当前偏好</h3>${preferenceList(preferences)}<p>在「出刊历史」调整。</p></section></aside></div>`);
 }
 

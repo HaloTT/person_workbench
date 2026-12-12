@@ -7,7 +7,7 @@ import { beijing, checkConfig, collectSources, formatBrief, normalize, selectArt
 
 const feedbackPattern = /^主题晨报\s+(?:偏好|(?:多看|屏蔽|恢复)\s+[^\r\n]{1,40})$/u;
 
-export function openTopicBrief(rawConfig, { notify, fetchFeed = readFeed } = {}) {
+export function openTopicBrief(rawConfig, { notify, scoreKnowledgeRelevance, fetchFeed = readFeed } = {}) {
   const { stateFile, topic, keywords, sources } = rawConfig;
   if (!shortText(stateFile, 1024)) throw new Error("请核对晨报状态文件路径。");
   const defaults = [topic, keywords, sources].every(value => value === undefined) ? null : checkConfig(rawConfig);
@@ -76,6 +76,31 @@ export function openTopicBrief(rawConfig, { notify, fetchFeed = readFeed } = {})
     const [, action, keyword] = /^主题晨报\s+(\S+)(?:\s+(.+))?$/u.exec(text);
     return action === "偏好" ? readPreferences() : updatePreference({ id, args: { action, keyword }, signal }).text;
   }
+  async function collect(config, signal) {
+    const collected = await collectSources(config.sources, fetchFeed, signal);
+    // Only the trusted plugin configuration can opt in, never a submitted subscription.
+    if (rawConfig.useWiki !== true || !collected.entries.length) return collected;
+    const scores = [];
+    if (typeof scoreKnowledgeRelevance === "function") {
+      try {
+        for (let start = 0; start < collected.entries.length; start += 2000) {
+          const texts = collected.entries.slice(start, start + 2000)
+            .map(item => (item.title + " " + (item.summary ?? "")).slice(0, 2000));
+          const batch = await scoreKnowledgeRelevance(texts);
+          signal.throwIfAborted();
+          if (!Array.isArray(batch) || batch.length !== texts.length ||
+              !Array.from(batch).every(value => value === 0 || value === 1 || value === 2)) break;
+          scores.push(...batch);
+        }
+      } catch {
+        signal.throwIfAborted();
+      }
+    }
+    // A partial score set would unfairly promote the first sources over the rest.
+    collected.wikiScores = scores.length === collected.entries.length ? scores : null;
+    return collected;
+  }
+
   function select(collected, config, now) {
     const past = db.prepare("SELECT day FROM articles WHERE link=?");
     const ignored = db.prepare("SELECT 1 FROM article_ratings WHERE link=? AND rating='无关'");
@@ -88,7 +113,8 @@ export function openTopicBrief(rawConfig, { notify, fetchFeed = readFeed } = {})
 
   async function preview(input, now, signal) {
     const config = checkConfig(input);
-    const collected = await collectSources(config.sources, fetchFeed, signal);
+    const collected = await collect(config, signal);
+    signal.throwIfAborted();
     return select(collected, config, now);
   }
 
@@ -109,7 +135,8 @@ export function openTopicBrief(rawConfig, { notify, fetchFeed = readFeed } = {})
     const [day, clock] = beijing.format(now).split(" ");
     const existing = db.prepare("SELECT 1 FROM editions WHERE day=?");
     if (!config || clock < config.time || existing.get(day)) return;
-    const collected = await collectSources(config.sources, fetchFeed, signal);
+    const collected = await collect(config, signal);
+    signal.throwIfAborted();
     return transaction(() => {
       if (existing.get(day) || settings().revision !== revision) return false;
       const report = select(collected, config, now);
