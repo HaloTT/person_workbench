@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -38,6 +39,10 @@ function fixture(t) {
 const name = "采访录音";
 const text = "保留采访环境声。";
 
+function savedRef(wiki, ref) {
+  return wiki.verify ? { ...ref, digest: createHash("sha256").update("采访时保留环境声。").digest("hex") } : ref;
+}
+
 test("merging appends only evidence, revising one clip preserves the other clip and page metadata", t => {
   const { wiki, topics, a, b } = fixture(t);
   const questions = [{ question: "用什么麦克风？", answer: "待核实", refs: [] }];
@@ -45,7 +50,7 @@ test("merging appends only evidence, revising one clip preserves the other clip 
   const first = wiki.save({ name, points: [{ text, refs: [a] }], questions, related });
   const merge = { action: "merge", base_revision: first.revision, name, point: 0, ref: b, text: "不能覆盖" };
   const merged = topics.save(merge);
-  assert.deepEqual(wiki.read(name).points, [{ text, refs: [a, b] }]);
+  assert.deepEqual(wiki.read(name).points, [{ text, refs: [a, savedRef(wiki, b)] }]);
   assert.deepEqual(topics.read(name).points[0].refs.map(ref => ref.title), ["采访一", "采访二"]);
   assert.equal(topics.save({ ...merge, base_revision: merged.revision }).changed, false);
   assert.throws(() => topics.save({ ...merge, action: "revise" }), { statusCode: 409 });
@@ -53,7 +58,7 @@ test("merging appends only evidence, revising one clip preserves the other clip 
   const opposite = "不要保留采访环境声。";
   const revised = topics.save({ ...merge, action: "revise", base_revision: merged.revision, text: opposite });
   const page = wiki.read(name);
-  assert.deepEqual(page.points, [{ text, refs: [a] }, { text: opposite, refs: [b] }]);
+  assert.deepEqual(page.points, [{ text, refs: [a] }, { text: opposite, refs: [savedRef(wiki, b)] }]);
   assert.deepEqual(page.related, related);
   assert.deepEqual(page.questions, questions);
   assert.throws(() => topics.save({ ...merge, action: "revise", base_revision: revised.revision }), /不属于/);
@@ -72,7 +77,7 @@ test("new points require a real clip, preserve conflicting views and never overw
   assert.throws(() => topics.save({ ...add, name: "../越界" }), /文件名/);
   const saved = topics.save(next);
   assert.equal(topics.save({ ...next, base_revision: saved.revision }).changed, false);
-  assert.deepEqual(wiki.read(name).points, [{ text, refs: [a] }, { text: next.text, refs: [b] }]);
+  assert.deepEqual(wiki.read(name).points, [{ text, refs: [savedRef(wiki, a)] }, { text: next.text, refs: [savedRef(wiki, b)] }]);
   const qa = wiki.save({ name: "设备问答", kind: "qa", questions: [{ question: "怎么录？", answer: "分轨。" }] });
   assert.throws(() => topics.save({ ...add, name: qa.name, base_revision: qa.revision }), /问答页/);
   assert.deepEqual(topics.list(), { topics: [{ name, revision: saved.revision, count: 2 }], skipped: [] });
@@ -114,7 +119,7 @@ test("only the owner can organize clips online, public and downloaded notes cont
   let workbench;
   try {
     process.env.WORKBENCH_DATA_DIR = dataDirectory;
-    ({ workbench } = openLocalWorkbench());
+    ({ workbench } = openLocalWorkbench({ wikiWorker: false }));
   } finally {
     if (previous === undefined) delete process.env.WORKBENCH_DATA_DIR;
     else process.env.WORKBENCH_DATA_DIR = previous;
@@ -143,7 +148,7 @@ test("only the owner can organize clips online, public and downloaded notes cont
     assert.equal((await post({ ...owner, Origin: "https://other.example" }, add)).status, 403);
     assert.equal((await post(owner, add, "text/plain")).status, 415);
     assert.equal((await post(owner, add)).status, 200);
-    assert.deepEqual(wiki.read(name).points, [{ text, refs: [a] }]);
+    assert.deepEqual(wiki.read(name).points, [{ text, refs: [savedRef(wiki, a)] }]);
     assert.equal((await post(owner, { ...add, text: "旧版本" })).status, 409);
     assert.equal((await (await get(endpoint + "?name=" + encodeURIComponent(name))).json()).points[0].refs[0].title, "采访一");
     assert.deepEqual((await (await get(endpoint + "?view=pending")).json()).questions, []);

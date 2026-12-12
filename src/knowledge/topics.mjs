@@ -1,3 +1,5 @@
+import * as videoReferences from "./video-references.mjs";
+
 function stale() {
   return Object.assign(new Error("主题已更新，请重新读取并核对后再保存。"), { statusCode: 409 });
 }
@@ -7,6 +9,22 @@ function sameClip(a, b) {
 }
 
 export function createTopicOrganizer({ wiki, store }) {
+  function verify(ref, sources) {
+    const [verified] = wiki.verify
+      ? wiki.verify([ref], { sources })
+      : videoReferences.verifyVideoReferences([ref], store.findById, sources);
+    return verified;
+  }
+
+  function citation(ref, sources) {
+    const clip = verify(ref, sources);
+    // Imported text already has a digest. Legacy Wikis only store video ranges.
+    if (clip.digest || !wiki.verify) return clip;
+    // The verifier resolves exact ranges in original, cleaned, then highlight priority.
+    const words = sources.get(clip.task_id).times.get(`${clip.start}/${clip.end}`);
+    return { ...clip, digest: videoReferences.evidenceDigest(words ?? "") };
+  }
+
   function scan(visit) {
     const skipped = [];
     for (const name of wiki.names()) {
@@ -28,7 +46,7 @@ export function createTopicOrganizer({ wiki, store }) {
 
   function describe(ref, sources) {
     try {
-      const [verified] = wiki.verify([ref], { sources });
+      const verified = verify(ref, sources);
       return { ...verified, title: sources.get(verified.task_id).title, valid: true };
     } catch (error) {
       if (error.code) throw error;
@@ -73,20 +91,25 @@ export function createTopicOrganizer({ wiki, store }) {
     }
     const page = base_revision === null ? { name, points: [] } : topic(name);
     if ((page.revision ?? null) !== base_revision) throw stale();
-    const [clip] = wiki.verify([ref]);
+    const sources = new Map();
+    const clip = citation(ref, sources);
     const target = Number.isSafeInteger(point) && page.points[point];
     if (action !== "add" && !target) throw new Error("请选择已有知识点。");
+    const index = target ? target.refs.findIndex(item => sameClip(item, clip)) : -1;
+    // A new request without a digest cannot silently replace a stale recorded citation.
+    if (index >= 0) verify(target.refs[index], sources);
     if (action === "merge") {
+      if (index >= 0) return { name: page.name, revision: page.revision, changed: false };
       // Only append evidence. The existing wording and every previous citation stay intact.
       target.refs.push(clip);
     } else {
       const text = typeof input.text === "string" && input.text.trim().replace(/\r\n?/g, "\n");
       if (!text) throw new Error("请填写知识点。");
       if (action === "revise") {
-        const index = target.refs.findIndex(item => sameClip(item, clip));
         if (index < 0) throw new Error("所选出处不属于这个知识点。");
-        if (target.refs.length === 1) target.text = text;
-        else if (text !== target.text) {
+        if (text === target.text) return { name: page.name, revision: page.revision, changed: false };
+        if (target.refs.length === 1) page.points[point] = { text, refs: [clip] };
+        else {
           target.refs.splice(index, 1);
           page.points.splice(point + 1, 0, { text, refs: [clip] });
         }
