@@ -112,6 +112,7 @@ export function createNoteRevisions({ store, dataDirectory }) {
     history.push({ revision: 0, saved_at: base.archived_at, fields: [], review_count: 0 });
     return {
       revision: base.revision, version, history, review: log.review(base.id, version),
+      ...(store.wikiState && { wiki_source: base.original_rows ? "original" : note.cleaned_transcript?.length ? "cleaned" : "highlights" }),
       tags: note.tags ?? [], summary: note.summary,
       cleaned_transcript: (note.cleaned_transcript ?? []).map(({ start, end, text, speaker }) => ({ start, end, text, speaker })),
       transcript: (note.transcript ?? []).map(({ heading, text }) => ({ heading, text })),
@@ -130,7 +131,7 @@ export function createNoteRevisions({ store, dataDirectory }) {
     if (!Object.keys(undo).length) return read(id);
     validateVideoNote(note);
 
-    const review = reviewNoteReferences({ id: base.id, note, undo, wiki, references: log.references });
+    const review = reviewNoteReferences({ id: base.id, note, undo, wiki, store });
     if (review.length) {
       const confirmation = createHash("sha256").update(JSON.stringify([base.id, base.revision, note, review])).digest("hex");
       if (input.confirmation !== confirmation) return { review, confirmation };

@@ -5,6 +5,8 @@ import { tmpdir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { createReadingLinks } from "../src/entries/reading-links.mjs";
+import { renderReadingRevisionEditor } from "../src/entries/reading-revision-editor.mjs";
+import { renderReadingTitleEditor } from "../src/entries/reading-title-editor.mjs";
 import { createWebServer } from "../src/entries/web-server.mjs";
 import { createKnowledgeWiki } from "../src/knowledge/wiki.mjs";
 import { openStore } from "../src/submissions/store.mjs";
@@ -193,4 +195,108 @@ test("only owner sessions can view history, confirm cited changes and submit val
     assert.match(html, /新版 &lt;标签&gt; &amp; 示例/);
     assert.doesNotMatch(html, /revision-open|reading-revision|原始摘要|私有主题/);
   }
+});
+
+test("the toolbar keeps both editors regardless of which one consumes the title marker first", () => {
+  const template = '<head></head><main><div class="note-tools"><!-- READING_TITLE_EDITOR --><!-- READING_SHARE --></div></main>';
+  for (const [first, second] of [[renderReadingTitleEditor, renderReadingRevisionEditor], [renderReadingRevisionEditor, renderReadingTitleEditor]]) {
+    const html = second(first(template, "test"), "test");
+    assert.match(html, /class="note-tools"><div class="reading-title-editor"/);
+    assert.equal(html.match(/id="revision-open"/g).length, 1);
+    assert.match(html, /<!-- READING_SHARE -->/);
+    assert.doesNotMatch(html, /READING_TITLE_EDITOR/);
+  }
+});
+
+test("merged receipts and a removed completed task retain one revision log and all earlier references", async t => {
+  const { store, wiki, api, dataDirectory } = await fixture(t);
+  const url = "https://example.invalid/1";
+  const earlierUrl = "https://example.invalid/alias";
+  const source = { platform: "douyin", id: "1", url };
+  const { id } = store.registerSource(url, source);
+  const alias = store.recordResolutionFailure(earlierUrl, { stage: "resolution", message: "示例" }).id;
+  store.registerSource(earlierUrl, source);
+  store.markTranscriptReady(id, store.claimTranscription(id), original);
+  store.saveNote(id, { title: "合成笔记", source, summary: "摘要", cleaned_transcript: original,
+    highlights: [{ start: 1.5, end: 4.25, title: "片段", summary: "合成片段" }] });
+  const ref = { task_id: alias, start: 1.5, end: 4.25 };
+  const file = dataDirectory + "/wiki/旧出处.md";
+  wiki.save({ name: "旧出处", points: [{ text: "知识点", refs: [ref] }] });
+  await writeFile(file, (await readFile(file, "utf8")).replaceAll(id, alias));
+  archive(store, "a", { personal_points: [{ title: "重点", comparison: { ...ref, title: "参照", type: "note" } }] });
+  store.deleteTask(id);
+  const input = { revision: 0, edits: { cleaned_transcript: [{ index: 0, text: "修订原话" }] } };
+  const check = api.save(alias, input);
+  assert.deepEqual(check.review.map(row => row.kind).sort(), ["主题", "对照笔记"].sort());
+  assert.equal(api.save(id, { ...input, confirmation: check.confirmation }).revision, 1);
+  assert.deepEqual(api.read(alias), api.read(id));
+  assert.equal(api.read(id, 0).cleaned_transcript[0].text, original[0].text);
+  assert.ok(!store.listRecent().some(row => row.id === id));
+});
+
+test("a plain LAN request cannot read private review titles or revise a note", async t => {
+  const { workbench, store, dataDirectory } = await fixture(t);
+  const id = archive(store, "a");
+  const server = createWebServer({ workbench, dataDirectory, lanInterfaces: [{ address: "192.168.7.1", prefix: 24 }] });
+  const [handle] = server.listeners("request");
+  for (const method of ["GET", "PATCH"]) {
+    const req = { method, url: "/api/notes/" + id + "/revisions", complete: true, headers: { host: "192.168.7.1:8787" },
+      socket: { localAddress: "192.168.7.1", localPort: 8787, remoteAddress: "192.168.7.2" } };
+    const res = { setHeader() {}, writeHead(code) { this.code = code; }, end() {} };
+    await handle(req, res);
+    assert.equal(res.code, 403);
+  }
+});
+
+test("digest review follows Wiki source precedence and never changes the automatic ingestion queue", async t => {
+  const { store, wiki, api, path } = await fixture(t);
+  const id = archive(store, "a");
+  const edits = { cleaned_transcript: [{ index: 0, text: "校正后的景深说明" }] };
+  if (!store.wikiState) {
+    // Legacy builds only have timestamp references.
+    wiki.save({ name: "原话", points: [{ text: "观点", refs: [{ task_id: id, start: 1.5, end: 4.25 }] }] });
+    assert.equal(api.save(id, { revision: 0, edits }).review[0].evidence, undefined);
+    return;
+  }
+  const { createWikiService } = await import("../src/knowledge/wiki-service.mjs");
+  let calls = 0;
+  const service = createWikiService({ store, wiki, worker: false, generate: async (prompt, schema) => {
+    calls++;
+    if (schema.properties.checks) return { checks: [{ index: 0, verdict: "supported" }] };
+    const { rows } = JSON.parse(prompt.split("\n").at(-1));
+    return { points: [{ name: "原话", type: "方法", kind: "add", text: rows[0].text, quote: rows[0].text, row: 1,
+      goals: [], aliases: [], relations: [], previous: "", reason: "合成示例" }] };
+  } });
+  t.after(() => service.close());
+  service.archived(store.findById(id));
+  await service.drain();
+  const [ref] = wiki.read("原话").points[0].refs;
+  assert.ok(ref.digest);
+  store.wikiState.propose({ id: "test", name: "待审核观点", kind: "review", refs: [ref] });
+  const before = store.wikiState.jobs();
+  assert.equal(api.read(id).wiki_source, "original");
+  const checked = api.save(id, { revision: 0, edits });
+  assert.deepEqual(checked.review.map(item => item.evidence), ["retained", "retained"]);
+  api.save(id, { revision: 0, edits, confirmation: checked.confirmation });
+  assert.equal(service.excerpt(ref).text, original[0].text);
+  assert.deepEqual(store.wikiState.jobs(), before);
+  assert.equal(calls, 2);
+
+  // A pre-migration note with no original time rows uses the cleaned text as evidence.
+  const old = archive(store, "b");
+  const legacy = new DatabaseSync(path);
+  legacy.prepare("UPDATE submissions SET transcript = NULL WHERE id = ?").run(old);
+  legacy.close();
+  service.archived(store.findById(old));
+  await service.drain();
+  assert.equal(api.read(old).wiki_source, "cleaned");
+  const check = api.save(old, { revision: 0, edits });
+  assert.equal(check.review[0].evidence, "changed");
+  api.save(old, { revision: 0, edits, confirmation: check.confirmation });
+  assert.equal(api.save(old, { revision: 1, edits: { summary: "另一个摘要" } }).review[0].evidence, "stale");
+  const restore = api.save(old, { revision: 1, restore: 0 });
+  assert.equal(restore.review[0].evidence, "restored");
+  api.save(old, { revision: 1, restore: 0, confirmation: restore.confirmation });
+  assert.equal(wiki.check().ok, true);
+  assert.equal(calls, 4);
 });
