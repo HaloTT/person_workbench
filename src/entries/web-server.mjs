@@ -37,6 +37,7 @@ const assets = new Map([
   ["/workspace-shortcuts.js", [new URL("./web/workspace-shortcuts.js", import.meta.url), "text/javascript"]],
   ["/plugin-live.js", [new URL("./web/plugin-live.js", import.meta.url), "text/javascript"]],
   ["/wechat-compose.js", [new URL("./web/wechat-compose.js", import.meta.url), "text/javascript"]],
+  ["/wechat-tasks.js", [new URL("./web/wechat-tasks.js", import.meta.url), "text/javascript"]],
   ["/task-history.js", [new URL("./web/task-history.js", import.meta.url), "text/javascript"]],
   ["/goal-evidence.js", [new URL("./web/goal-evidence.js", import.meta.url), "text/javascript"]],
   ["/reading-title.js", [new URL("./web/reading-title.js", import.meta.url), "text/javascript"]],
@@ -486,6 +487,32 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
         res.setHeader("Referrer-Policy", remoteEdit ? "same-origin" : "no-referrer");
         res.setHeader("Content-Security-Policy", `default-src 'none'; style-src 'unsafe-inline'; form-action ${formDestination}; base-uri 'none'; frame-ancestors 'self'; sandbox ${sandbox}`);
         return response(res, 200, "text/html", html);
+      }
+      if (pathname === "/api/wechat/health" && req.method === "GET") {
+        if (url.search) throw error(400, "微信收件状态不接收查询参数。");
+        return json(res, await wechatConversation.health());
+      }
+      if (pathname === "/api/wechat/tasks" && req.method === "GET") {
+        if (url.search) throw error(400, "微信待办不接收查询参数。");
+        return json(res, await wechatConversation.tasks());
+      }
+      if (pathname === "/api/wechat/notifications" && req.method === "GET") {
+        const before = url.searchParams.get("before");
+        const query = url.searchParams.get("q");
+        if (url.searchParams.size !== Number(before !== null) + Number(query !== null) ||
+            (before !== null && (!/^[1-9]\d*$/u.test(before) || !Number.isSafeInteger(Number(before)))) || query?.length > 200) {
+          throw error(400, "通知记录查询参数无效。");
+        }
+        return json(res, await wechatConversation.notifications({ before: before ? Number(before) : null, query: query ?? "" }));
+      }
+      if (pathname === "/api/wechat/notifications/retry" && req.method === "POST") {
+        if (req.headers["content-type"]?.split(";", 1)[0] !== "application/json") throw error(415, "请从微信通知记录重试。");
+        const body = await jsonBody(req);
+        if (url.search || !body || typeof body !== "object" || Object.keys(body).length !== 2 ||
+            typeof body.id !== "string" || !body.id || typeof body.version !== "string" || !/^[a-f0-9]{64}$/.test(body.version)) {
+          throw error(400, "微信消息编号或版本无效。");
+        }
+        return json(res, await wechatConversation.retry(body), 202);
       }
       if (pathname === "/api/wechat/capabilities" && ["GET", "PATCH"].includes(req.method)) {
         if (url.search) throw error(400, "微信助手的能力设置不接收查询参数。");

@@ -24,10 +24,14 @@
 
 本机 ES 模块导出 `start({config, workspacePath, signal, notify, readArchivedNote, listArchivedNotes, generateStructured, publishReadingPage, registerWechatCommand, registerWechatAgentTool})`。可在其中安排定时任务，并返回可选的清理函数。退出或停用时，主体先触发 `signal`，再等待清理完成。请让启动尽快返回，并让后台请求和等待响应 `signal`。
 
+0.1.0 开发版中，各实例并发启动，每个实例有独立的取消信号和 15 秒启动期限。启动抛错、模块无法加载或异步启动超时会撤销该实例的微信指令和工具，正常实例及微信收件继续运行。重复 ID 的实例都跳过，避免误用同一份事件记录。启动阶段已经入队的通知按原 ID 去重。微信浮窗的「收件状态」记录最近一次成功启动时间和失败环节，页面菜单只代表网页模块可用性。插件仍与主体共用 Node.js 进程，请勿在启动函数中同步阻塞事件循环。
+
 0.1.0 开发版开始向 `start` 提供 `workspacePath`，值与该实例页面的 `render` 收到的路径一致，形如 `/plugins/example-notice`。路径里的实例 ID 已进行 URL 编码。插件发布同站阅读页时，可在该路径后追加自己声明的页面 ID，例如 `${workspacePath}/history`，让读者打开对应的工作台页面。外网工作台的登录要求照常生效。兼容早期主体时，先检查 `workspacePath` 是否存在，再显示此入口。
 
-- `await notify({id, text, image?, imageFirst?, expiresAt?})` 接收非空的事件 ID 和正文。正文可包含完整的 HTTPS 链接。需要配图时传入 `image: {bytes, mimeType: "image/png"}`，其中 `bytes` 是最多 100 MiB 的 PNG 文件内容（`Uint8Array` 或 Node.js `Buffer`）。正文和图片一起入队，默认先发正文。传入 `imageFirst: true` 时，微信确认收到图片后再发正文。`expiresAt` 使用 Unix 毫秒时间戳，到期后丢弃待送达的正文或图片，事件 ID 继续用于去重。依赖图文顺序或到期行为的插件需要同时部署支持相应字段的主体版本。
+- `await notify({id, text, image?, imageFirst?, triggeredAt?, expiresAt?})` 接收非空的事件 ID 和正文。正文可包含完整的 HTTPS 链接。需要配图时传入 `image: {bytes, mimeType: "image/png"}`，其中 `bytes` 是最多 100 MiB 的 PNG 文件内容（`Uint8Array` 或 Node.js `Buffer`）。正文和图片一起入队，默认先发正文。传入 `imageFirst: true` 时，微信确认收到图片后再发正文。`expiresAt` 使用 Unix 毫秒时间戳，到期后丢弃待送达的正文或图片，事件 ID 继续用于去重。依赖图文顺序或到期行为的插件需要同时部署支持相应字段的主体版本。
 - 通知返回 `{id, status}`，其中 `queued` 表示已入队，`duplicate` 表示同一插件已使用过该 ID。重复提交保留首次的正文和配图。输入无效或入队失败会抛错，修正后可用原 ID 重试。未取得本人会话时，接收器保留待发内容。服务拒绝请求或同一步骤连续三次失败后，接收器暂停发送。
+- 0.1.0 开发版支持在 `notify` 中附加可选的 `triggeredAt`，传入正整数 Unix 毫秒时间戳。如有 `expiresAt`，触发时间须早于它。图卡使用已有的 `imageCard.triggeredAt`。原有调用可保持不变。事件编号会出现在本人通知记录中，请使用不含凭据或临时链接的稳定编号。对时效性消息显式传入 `expiresAt`，避免过期补发。
+- 浮窗「通知记录」按插件实例与事件编号显示触发、入队、分步发送确认、暂停、恢复和过期。缺失的历史时间显示未知。可在网页重试有失败记录且仍有效的纯文字提醒，重复操作只恢复一次。图文和合图仍遵循下述会话恢复规则。已确认的步骤不会再次发送。
 - 图片卡片提醒可传入 `imageCard: { group, title, detail, triggeredAt }`，同时提供 `image`、`text` 和 `expiresAt`。分组、标题、摘要须非空，长度上限分别为 80、120、600。触发时间是早于到期时间的 Unix 毫秒时间戳。支持该字段的主体使用本机 Chromium 给图加上标题、摘要和北京时间，微信只发送图片。同一插件同一分组中已可发送的提醒立即按触发时间合图，每张最多容纳 16 条，后续到队的提醒进入下一张。旧版主体按原有图文流程发送。
 - 微信拒发合图后，该组等待本人发来含有效会话凭证的新消息。恢复时汇总仍有效的待发提醒，到期记录直接丢弃。对微信尚未确认的发送沿用原消息编号，独立重试以免重复发送。
 - 微信的会话回复、投递回执和本人手动消息优先发送。已开始发送的插件图片或正文会完成当前步骤，再处理下一条。
@@ -75,7 +79,14 @@ const { notes, nextCursor } = await listArchivedNotes({ ...window, limit: 10 });
 
 ### 网页菜单与子页面
 
-插件可以额外导出 `createWebWorkspace({ config, dataDirectory })`，返回 `{ title, pages }`。标题是一级菜单名称。子页面按声明的顺序排列，点击一级菜单会打开第一个子页面。
+插件可以额外导出 `createWebWorkspace({ config, dataDirectory, notificationStatus, readPublishedPage })`，返回 `{ title, pages }`。标题是一级菜单名称。子页面按声明的顺序排列，点击一级菜单会打开第一个子页面。
+
+0.1.0 开发版增加两个只读服务，均按插件实例隔离。旧版主体上用可选调用兼容，原有插件不需要修改。请在页面渲染时读取最新状态。
+
+- `notificationStatus(id)` 同步查询本插件传给 `notify` 的事件编号，返回 `{ status, queuedAt, sentAt }`。状态为 `queued`、`paused`、`sent`、`expired` 或 `unknown`。时间使用 Unix 毫秒，无记录时为 `null`。绑定不可用、编号无效、找不到事件或查询失败时状态为 `unknown`。`sent` 表示微信已确认全部发送步骤，无法据此判断本人是否阅读。
+- `await readPublishedPage(id)` 按本插件传给 `publishReadingPage` 的原页面 ID 读取首次成功归档的 HTML。文件不存在返回 `null`，无效 ID 或其他读取错误会抛错。它不签发或延长公开链接。请在原有本人工作台访问限制内显示旧刊。归档与通知分别判定，同一 ID 的页面存在也不能推断微信发送成功。
+
+合成示例的「通知状态」页面演示如何在同一实例中分别检查原稿与通知。
 
 每个页面声明 `{ id, title, render }`。页面 ID 只用小写英文字母、数字和连接号。调用 `render({ searchParams, workspacePath })` 返回单文件 HTML，可异步。日期等筛选参数通过 `URLSearchParams` 读取。插件可使用 GET 表单以及指向 `workspacePath` 下其他页面的链接。页面在受限框架里显示，可使用内联 CSS，站点结构、导航与访问限制由主体管理。历史数据和业务查询由插件负责。没有提供子页面的已安装插件仍出现在菜单中。
 

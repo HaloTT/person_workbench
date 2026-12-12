@@ -304,6 +304,7 @@ test("an owner question saves only the cited answer, survives replay, and can be
   }
   try {
     const question = "我存的资料说降噪有什么窍门？";
+    await saveWechatCapabilities(dataDirectory, { wikiAutoSave: true });
     const body = await ask("message-one", question, "knowledge_answer", "降噪");
     assert.ok(body.includes(point));
     assert.match(body, /0:02–0:06/u);
@@ -320,8 +321,62 @@ test("an owner question saves only the cited answer, survives replay, and can be
     // Only a historic question matches the query. Do not recursively create another answer from it.
     await ask("message-three", "资料中还说了哪些窍门？", "knowledge_answer", "窍门");
     await ask("message-four", "完全没有匹配的资料呢？", "knowledge_answer", "无匹配");
-    await saveWechatCapabilities(dataDirectory, { conversationHistory: false });
+    await saveWechatCapabilities(dataDirectory, { wikiAutoSave: false });
     assert.ok((await ask("message-five", "私下问下怎么降噪？", "knowledge_answer", "降噪")).includes(point));
     assert.equal(wiki.names().length, 2);
   } finally { await workbench.close(); }
+});
+
+test("WeChat follow-ups, single Wiki save, undo and auto-save are independent", async t => {
+  const { wiki, store, dataDirectory, archive } = fixture(t);
+  const taskId = archive("测试收音", 2);
+  const original = wiki.source(taskId);
+  const refs = [{ task_id: taskId, start: 2, end: 6 }];
+  wiki.save({ name: "收音", points: [{ text: "降噪先采集环境音。", refs }] });
+  const workbench = { searchKnowledge: createKnowledgeSearch({ wiki, store }),
+    rememberKnowledgeAnswer: wiki.rememberAnswer, forgetKnowledgeAnswer: wiki.forgetAnswer };
+  const db = new DatabaseSync(":memory:");
+  t.after(() => db.close());
+  const account = { bot: "example", owner: "owner" };
+  const replies = [];
+  const history = [];
+  const open = () => createReceiver({ db, account, dataDirectory, workbench, transport: { send: text => replies.push(text) },
+    generate: async prompt => {
+      const input = JSON.parse(prompt.split("\n").at(-1));
+      history.push(input.history);
+      return { action: "knowledge_answer", text: "降噪", ticket: 0, facts: [], continue: false };
+    } });
+  let receiver = open();
+  async function ask(id, text) {
+    receiver.accept({ msgs: [{ message_id: id, message_type: 1, from_user_id: account.owner, context_token: "example",
+      item_list: [{ type: 1, text_item: { text } }] }] });
+    assert.equal(await receiver.processOne(undefined, "conversation"), true);
+    await receiver.deliverOne();
+    return replies.pop();
+  }
+  assert.match(await ask(1, "采访如何降噪？"), /保存问答 #1/);
+  await ask(2, "那室内呢？");
+  assert.ok(history[1].some(item => item.text.includes("采访如何降噪")));
+  assert.deepEqual(wiki.names(), ["收音"]);
+  receiver = open();
+  assert.match(await ask(3, "保存问答 #1"), /已保存到 Wiki.*撤销保存 #1/);
+  assert.match(await ask(4, "保存问答 #1"), /未重复写入/);
+  assert.equal(workbench.searchKnowledge("采访如何降噪").questions.length, 1);
+  assert.equal(wiki.names().length, 2);
+  assert.match(await ask(5, "撤销保存 #1"), /已撤销/);
+  assert.deepEqual(wiki.names(), ["收音"]);
+  assert.deepEqual(wiki.source(taskId), original);
+  assert.match(await ask(6, "撤销保存 #1"), /暂无可撤销/);
+
+  await saveWechatCapabilities(dataDirectory, { conversationHistory: false, wikiAutoSave: true });
+  assert.match(await ask(7, "第二次采访如何降噪？"), /已保存到 Wiki/);
+  assert.equal(history.at(-1)?.length ?? 0, 0);
+  const [saved] = workbench.searchKnowledge("第二次采访").questions;
+  const page = wiki.read(saved.page);
+  wiki.save({ ...page, base_revision: page.revision, questions: [{ ...page.questions[0], answer: "本人修改后的答复" }] });
+  assert.match(await ask(8, "撤销保存 #7"), /未能撤销/);
+  assert.equal(wiki.read(saved.page).questions[0].answer, "本人修改后的答复");
+  for (let i = 10; i < 92; i++) receiver.accept({ msgs: [{ message_id: i, message_type: 1, from_user_id: account.owner,
+    item_list: [{ type: 1, text_item: { text: "后续会话" } }] }] });
+  assert.deepEqual(db.prepare("SELECT ticket,draft FROM answer_receipts").all().map(row => [row.ticket, row.draft]), [[7, null]]);
 });

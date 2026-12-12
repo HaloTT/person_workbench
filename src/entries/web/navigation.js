@@ -1,4 +1,5 @@
 import { setupWechatComposer, wechatComposerMarkup } from "./wechat-compose.js";
+import { setupWechatTasks, wechatTaskMarkup } from "./wechat-tasks.js";
 import { followLiveRegions } from "./plugin-live.js";
 import { workspaceFetch } from "./workspace-request.js";
 
@@ -60,8 +61,10 @@ const wechatMarkup = `
     <header id="wechat-head" class="wechat-head">
       <button id="wechat-close" class="wechat-close" type="button" aria-label="关闭微信会话" autofocus>×</button>
       <h2 id="wechat-title">微信会话</h2>
+      <small id="wechat-health-label" title="最近一次成功轮询时间（北京时间）"></small>
       <button id="wechat-settings-toggle" class="wechat-settings-toggle" type="button" aria-label="微信助手设置" aria-controls="wechat-settings" aria-expanded="false" title="微信助手设置"><span aria-hidden="true">⚙︎</span></button>
     </header>
+    ${wechatTaskMarkup}
     <section id="wechat-settings" class="wechat-settings" aria-labelledby="wechat-settings-title" hidden>
       <div class="wechat-settings-heading">
         <h3 id="wechat-settings-title">微信助手能力</h3>
@@ -75,6 +78,10 @@ const wechatMarkup = `
         <label class="wechat-capability" for="wechat-conversation-history">
           <span><strong id="wechat-conversation-history-label">近期对话记忆</strong><small id="wechat-conversation-history-description">在新消息中参考最近几轮微信对话。</small></span>
           <input id="wechat-conversation-history" name="conversationHistory" type="checkbox" role="switch" aria-labelledby="wechat-conversation-history-label" aria-describedby="wechat-conversation-history-description">
+        </label>
+        <label class="wechat-capability" for="wechat-wiki-auto-save">
+          <span><strong id="wechat-wiki-label">自动保存有出处的问答到 Wiki</strong><small id="wechat-wiki-description">默认关闭。仍可在本人微信回复「保存问答 #编号」或「撤销保存 #编号」。</small></span>
+          <input id="wechat-wiki-auto-save" name="wikiAutoSave" type="checkbox" role="switch" aria-labelledby="wechat-wiki-label" aria-describedby="wechat-wiki-description">
         </label>
         <label class="wechat-capability" for="wechat-web-search">
           <span><strong id="wechat-web-search-label">联网搜索</strong><small id="wechat-web-search-description">查询公开网页上的最新信息，并附上来源。</small></span>
@@ -209,6 +216,10 @@ function enableWechatLauncherDrag(button, activate) {
   });
 }
 
+export function openWechatTasks(kind, id) {
+  document.dispatchEvent(new CustomEvent("workbench:open-wechat-tasks", { detail: { kind, id } }));
+}
+
 export function setupWechatPanel({ onActivity, onActivityUnavailable } = {}) {
   document.querySelector('[data-wechat-panel]').innerHTML = wechatMarkup;
   const launcher = $("wechat-launcher");
@@ -287,11 +298,15 @@ export function setupWechatPanel({ onActivity, onActivityUnavailable } = {}) {
     }
   }
 
-  function showSettings(open) {
+  const tasks = setupWechatTasks({ $, api, element, message, refresh, show: showSection });
+
+  function showSection(section, target) {
+    const open = section === "settings";
+    tasks.select(section, target);
     settings.hidden = !open;
-    scroll.hidden = open;
-    compose.hidden = open;
-    if (open) composer.suspend();
+    scroll.hidden = section !== "chat";
+    compose.hidden = scroll.hidden;
+    if (scroll.hidden) composer.suspend();
     else if (panel.open) composer.update();
     settingsButton.setAttribute("aria-expanded", String(open));
     if (open) {
@@ -501,11 +516,12 @@ export function setupWechatPanel({ onActivity, onActivityUnavailable } = {}) {
     if (document.hidden) return;
     const controller = new AbortController();
     activeRequest = controller;
-    const full = panel.open && settings.hidden;
+    const full = panel.open && !scroll.hidden;
+    const operations = panel.open && tasks.update(controller.signal);
     let marking = false;
     try {
       const data = await api(full ? endpoint : endpoint + "?summary=1", { signal: controller.signal });
-      if (controller.signal.aborted || (panel.open && settings.hidden) !== full || document.hidden) return;
+      if (controller.signal.aborted || (panel.open && !scroll.hidden) !== full || document.hidden) return;
       setBadge(data);
       const version = JSON.stringify([data.available, data.latestTicket, data.latestNotification]);
       if (!full) {
@@ -531,7 +547,7 @@ export function setupWechatPanel({ onActivity, onActivityUnavailable } = {}) {
         marking = true;
         const seen = await api(endpoint + "/seen", { method: "POST", signal: controller.signal,
           headers: { "Content-Type": "application/json" }, body: JSON.stringify({ through }) });
-        if (!controller.signal.aborted && panel.open && settings.hidden && !document.hidden) setBadge(seen);
+        if (!controller.signal.aborted && panel.open && !scroll.hidden && !document.hidden) setBadge(seen);
       }
     } catch (failure) {
       if (controller.signal.aborted) return;
@@ -544,6 +560,7 @@ export function setupWechatPanel({ onActivity, onActivityUnavailable } = {}) {
         onActivityUnavailable?.();
       }
     } finally {
+      await operations;
       if (activeRequest === controller) {
         activeRequest = null;
         if (!document.hidden) pollTimer = setTimeout(refresh, 4000);
@@ -552,6 +569,11 @@ export function setupWechatPanel({ onActivity, onActivityUnavailable } = {}) {
   }
 
   enableWechatPanelDrag(panel, $("wechat-head"));
+  document.addEventListener("workbench:open-wechat-tasks", event => {
+    if (!panel.open) panel.show();
+    launcher.setAttribute("aria-expanded", "true");
+    showSection("tasks", event.detail);
+  });
   enableWechatLauncherDrag(launcher, () => {
     if (panel.open) { panel.close(); return; }
     panel.show();
@@ -562,23 +584,23 @@ export function setupWechatPanel({ onActivity, onActivityUnavailable } = {}) {
   });
   $("wechat-close").addEventListener("click", () => panel.close());
   $("wechat-retry").addEventListener("click", refresh);
-  settingsButton.addEventListener("click", () => showSettings(settings.hidden));
+  settingsButton.addEventListener("click", () => showSection(settings.hidden ? "settings" : "chat"));
   for (const input of capabilitySwitches) input.addEventListener("change", () => syncCapabilities(input));
   settingsRetry.addEventListener("click", () => syncCapabilities());
   panel.addEventListener("keydown", event => {
     if (event.key !== "Escape") return;
     event.preventDefault();
-    if (settings.hidden) {
+    if (!scroll.hidden) {
       if (!composer.dismissTools()) panel.close();
     }
     else {
-      showSettings(false);
+      showSection("chat");
       settingsButton.focus({ preventScroll: true });
     }
   });
   panel.addEventListener("close", () => {
     composer.suspend();
-    showSettings(false);
+    showSection("chat");
     launcher.setAttribute("aria-expanded", "false");
     if (document.activeElement === document.body || panel.contains(document.activeElement)) launcher.focus({ preventScroll: true });
   });

@@ -44,7 +44,7 @@ export async function renderWechatImageCards(cards, signal) {
   }
 }
 
-export function createWechatImageCardDelivery({ db, account, transport, transaction, getMeta, setMeta, render }) {
+export function createWechatImageCardDelivery({ db, account, transport, transaction, getMeta, setMeta, delivery, render }) {
   const selectCards = db.prepare(`SELECT id, image, image_card, expires_at, attempts FROM outbox
     WHERE image_card_group=? AND image_card_batch IS ? AND state='pending_image' AND next_try<=? AND expires_at>?
     ORDER BY rowid LIMIT ?`);
@@ -80,7 +80,10 @@ export function createWechatImageCardDelivery({ db, account, transport, transact
       contextTicket = getMeta("context_ticket");
       await transport.sendImage({ bytes: image, context: getMeta("context"), clientId, signal: deliverySignal });
       transaction(() => {
-        for (const card of cards) markSent.run(card.id);
+        for (const card of cards) {
+          markSent.run(card.id);
+          delivery(card.id, "confirmed", "card");
+        }
       });
     } catch (error) {
       if (signal?.aborted) throw error;
@@ -94,12 +97,19 @@ export function createWechatImageCardDelivery({ db, account, transport, transact
           for (const card of cards) assignBatch.run(null, card.id);
         }
         if (rejected || (attempted && attempts >= 3)) {
+          for (const card of cards) delivery(card.id, "paused", "card", error);
           if (getMeta("context_ticket") === contextTicket) setMeta("image-cards:" + group, contextTicket);
-          else resume.run(group);
+          else {
+            resume.run(group);
+            for (const card of cards) delivery(card.id, "resumed");
+          }
           return;
         }
         const next = Date.now() + 5000 * 2 ** Math.min(attempts, 3);
-        for (const card of cards) retry.run(attempts, next, card.id);
+        for (const card of cards) {
+          retry.run(attempts, next, card.id);
+          delivery(card.id, "retry", attempted ? "card" : "render", error);
+        }
       });
       const code = Number.isSafeInteger(error.apiCode) ? `，微信返回码 ${error.apiCode}` : "";
       console.warn(rejected || (attempted && attempts >= 3)

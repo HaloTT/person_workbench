@@ -6,6 +6,7 @@ import { dirname, resolve } from "node:path";
 export const wechatCapabilityLabels = Object.freeze({
   conversation: "日常对话与文字处理",
   conversationHistory: "近期对话记忆",
+  wikiAutoSave: "自动保存有出处的问答到 Wiki",
   videoSubmission: "微信视频投递",
   videoLookup: "视频笔记与结果查询",
   goalLookup: "工作台目标查询",
@@ -15,7 +16,7 @@ export const wechatCapabilityLabels = Object.freeze({
 });
 
 export const defaultWechatCapabilities = Object.freeze(Object.fromEntries(
-  Object.keys(wechatCapabilityLabels).map(capability => [capability, true])
+  Object.keys(wechatCapabilityLabels).map(capability => [capability, capability !== "wikiAutoSave"])
 ));
 
 const pendingWrites = new Map();

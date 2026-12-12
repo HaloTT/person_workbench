@@ -4,6 +4,9 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { createWechatOutbox, wechatReceiverDatabasePath } from "./outbox.mjs";
 import { maxMediaBytes, validWechatFilename } from "./ilink.mjs";
+import { readReceiverHealth } from "./health.mjs";
+import { listNotifications } from "./notifications.mjs";
+import { deliveryVersion, retryFailedDelivery, wechatTasks } from "./tasks.mjs";
 
 export { wechatReceiverDatabaseName } from "./outbox.mjs";
 
@@ -157,7 +160,7 @@ export function createWechatConversationViewer(dataDirectory) {
       const prepared = prepare?.(db);
       db.exec(write ? "BEGIN IMMEDIATE" : "BEGIN");
       try {
-        const result = operation(db, prepared);
+        const result = operation(db, prepared, account);
         db.exec("COMMIT");
         return result;
       } catch (error) { db.exec("ROLLBACK"); throw error; }
@@ -191,6 +194,27 @@ export function createWechatConversationViewer(dataDirectory) {
   }
 
   return {
+    health: async () => {
+      const snapshot = await withAccount(false, db => ({ available: true, health: readReceiverHealth(db) }));
+      return { available: snapshot.available, health: snapshot.health ?? null };
+    },
+    tasks: async () => {
+      const snapshot = await withAccount(false, (db, _, account) => wechatTasks(db, account, visibleText));
+      return { available: snapshot.available, items: snapshot.items ?? [] };
+    },
+    notifications: async options => {
+      const snapshot = await withAccount(false, (db, _, account) => {
+        const result = listNotifications(db, options);
+        for (const item of result.items) item.version = deliveryVersion(account, item.id, item.events.at(-1)?.seq);
+        return result;
+      });
+      return { available: snapshot.available, items: snapshot.items ?? [], next: snapshot.next ?? null };
+    },
+    retry: async request => {
+      const retried = await withAccount(true, (db, _, account) => retryFailedDelivery(db, account, request));
+      if (retried !== true) throw Object.assign(new Error("消息已变化或无法继续，请刷新后核对。"), { statusCode: 409 });
+      return { status: "queued" };
+    },
     read: async ({ summary = false } = {}) => {
       const snapshot = await withAccount(false, db => conversationSnapshot(db, summary));
       return summary || !snapshot.available ? snapshot : { ...snapshot, appearance: await appearance() };

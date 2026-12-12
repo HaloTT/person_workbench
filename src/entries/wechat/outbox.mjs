@@ -34,12 +34,13 @@ export function createWechatOutbox(db) {
       attempts INTEGER NOT NULL DEFAULT 0, next_try INTEGER NOT NULL DEFAULT 0, result_ticket INTEGER, image BLOB,
       image_resume_until INTEGER, result_text TEXT, composed_at INTEGER,
       attachment BLOB, attachment_kind TEXT, attachment_digest TEXT, expires_at INTEGER, image_first INTEGER NOT NULL DEFAULT 0,
-      image_card_group TEXT, image_card TEXT, image_card_batch TEXT
+      image_card_group TEXT, image_card TEXT, image_card_batch TEXT, queued_at INTEGER, triggered_at INTEGER
     );`);
   const columns = () => new Set(db.prepare("PRAGMA table_info(outbox)").all().map(column => column.name));
   const migrations = { result_ticket: "INTEGER", image: "BLOB", image_resume_until: "INTEGER", result_text: "TEXT",
     composed_at: "INTEGER", attachment: "BLOB", attachment_kind: "TEXT", attachment_digest: "TEXT", expires_at: "INTEGER",
-    image_first: "INTEGER NOT NULL DEFAULT 0", image_card_group: "TEXT", image_card: "TEXT", image_card_batch: "TEXT" };
+    image_first: "INTEGER NOT NULL DEFAULT 0", image_card_group: "TEXT", image_card: "TEXT", image_card_batch: "TEXT",
+    queued_at: "INTEGER", triggered_at: "INTEGER" };
   const existing = columns();
   if (Object.keys(migrations).some(column => !existing.has(column))) {
     db.exec("BEGIN IMMEDIATE");
@@ -55,19 +56,21 @@ export function createWechatOutbox(db) {
     }
   }
   db.exec(`CREATE INDEX IF NOT EXISTS outbox_expiring ON outbox(expires_at)
-    WHERE expires_at IS NOT NULL AND state IN ('pending','pending_image','waiting_plugin_text','waiting_plugin_image','undelivered')`);
+    WHERE expires_at IS NOT NULL AND state IN ('pending','pending_image','waiting_plugin_text','waiting_plugin_image','undelivered');
+    CREATE INDEX IF NOT EXISTS outbox_actions ON outbox(state)
+    WHERE state IN ('undelivered','waiting_plugin_image','waiting_plugin_text','pending_image')`);
   const insert = db.prepare(`INSERT OR IGNORE INTO outbox(id,body,note_id,result_ticket,image,composed_at,expires_at,image_first,state,
-      image_card_group,image_card)
-    VALUES(?,?,?,?,?,?,?,?,?,?,?)`);
-  const insertAttachment = db.prepare(`INSERT INTO outbox(id,body,composed_at,attachment,attachment_kind,attachment_digest)
-    VALUES(?,?,?,?,?,?)`);
+      image_card_group,image_card,queued_at,triggered_at)
+    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`);
+  const insertAttachment = db.prepare(`INSERT INTO outbox(id,body,composed_at,attachment,attachment_kind,attachment_digest,queued_at)
+    VALUES(?,?,?,?,?,?,?)`);
   const saveResultText = db.prepare("UPDATE outbox SET result_text=COALESCE(result_text,?) WHERE id=? RETURNING result_text");
 
   function enqueue(id, body, noteId = null, resultTicket = null, image = null, composedAt = null, expiresAt = null, imageFirst = false,
-    cardGroup = null, card = null) {
+    cardGroup = null, card = null, triggeredAt = null) {
     const state = imageFirst || card ? "pending_image" : "pending";
     return Boolean(insert.run(id, body, noteId, resultTicket, image, composedAt, expiresAt, Number(imageFirst), state,
-      cardGroup, card).changes);
+      cardGroup, card, Date.now(), triggeredAt).changes);
   }
 
   function notify(pluginId, notice) {
@@ -96,14 +99,19 @@ export function createWechatOutbox(db) {
       cardGroup = JSON.stringify([pluginId, group]);
       card = JSON.stringify({ title, detail, triggeredAt });
     }
-    const queued = enqueue(pluginNoticeKey(pluginId, id), text, null, null, bytes, null, expiresAt, imageFirst, cardGroup, card);
+    const triggeredAt = imageCard?.triggeredAt ?? notice.triggeredAt;
+    if (triggeredAt !== undefined && (!Number.isSafeInteger(triggeredAt) || triggeredAt <= 0 || triggeredAt >= expiresAt)) {
+      throw new Error("插件提醒触发时间需要有效的 Unix 毫秒时间戳，且早于到期时间。");
+    }
+    const queued = enqueue(pluginNoticeKey(pluginId, id), text, null, null, bytes, null, expiresAt, imageFirst,
+      cardGroup, card, triggeredAt);
     return { id, status: queued ? "queued" : "duplicate" };
   }
 
   function rememberResultText(id, text) { return saveResultText.get(text, id).result_text; }
 
   function enqueueAttachment(id, filename, time, { bytes, kind, digest }) {
-    insertAttachment.run(id, filename, time, bytes, kind, digest);
+    insertAttachment.run(id, filename, time, bytes, kind, digest, Date.now());
   }
 
   function enqueueAgentAttachments(ticket, images, files) {

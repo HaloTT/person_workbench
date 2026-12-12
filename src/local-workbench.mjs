@@ -27,7 +27,7 @@ export function openLocalWorkbench(options = {}) {
     store, dataDirectory, personalizationContext: createPersonalizationContext({ goals: store.goals, wiki, store }),
     goalInterviews: createGoalInterviewService({ goals: store.goals, generateTurn: generateGoalInterviewTurn }),
     readingFeedback: createReadingFeedbackService({ store }), searchKnowledge: createKnowledgeSearch({ wiki, store }),
-    rememberKnowledgeAnswer: wiki.rememberAnswer,
+    rememberKnowledgeAnswer: wiki.rememberAnswer, forgetKnowledgeAnswer: wiki.forgetAnswer,
     recommend: recommendWithCodex,
     extractShareUrl: extractPublicVideoUrl, resolveSource: resolvePublicVideo, transcribe: transcribePublicVideo,
     enableDiscovery: true, makeUploadRendition, ...options

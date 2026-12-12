@@ -79,11 +79,8 @@ export function createKnowledgeWiki({ dataDirectory, store }) {
     return matches;
   }
 
-  function save(input) {
-    const { page, sourceTitle } = verifiedPage(input);
-    const markdown = renderPage(page, sourceTitle);
-    mkdirSync(directory, { recursive: true });
-    const file = join(directory, page.name + ".md");
+  function withPageLock(name, operation) {
+    const file = join(directory, name + ".md");
     const guard = file + ".lock";
     let handle;
     try { handle = openSync(guard, "wx"); }
@@ -91,36 +88,52 @@ export function createKnowledgeWiki({ dataDirectory, store }) {
       if (error.code === "EEXIST") throw new Error(`页面写入锁已占用，请稍后重试。若写入进程已异常退出，可在确认后删除 ${guard}。`);
       throw error;
     }
-    const temporary = file + "." + randomUUID() + ".tmp";
-    try {
+    try { return operation(file); }
+    finally { closeSync(handle); rmSync(guard, { force: true }); }
+  }
+
+  function save(input) {
+    const { page, sourceTitle } = verifiedPage(input);
+    const markdown = renderPage(page, sourceTitle);
+    mkdirSync(directory, { recursive: true });
+    return withPageLock(page.name, file => {
       let previous;
       try { previous = read(page.name); }
       catch (error) { if (error.code !== "ENOENT") throw error; }
       const next = revision(markdown);
       if (previous?.revision === next) return { ...page, revision: next, changed: false };
       if ((input.base_revision ?? null) !== (previous?.revision ?? null)) throw new Error("页面版本已变化，请 read 现有内容后带最新 base_revision 合并保存。");
-      writeFileSync(temporary, markdown, { flag: "wx", mode: 0o600 });
-      renameSync(temporary, file);
+      const temporary = file + "." + randomUUID() + ".tmp";
+      try {
+        writeFileSync(temporary, markdown, { flag: "wx", mode: 0o600 });
+        renameSync(temporary, file);
+      } finally { rmSync(temporary, { force: true }); }
       return { ...page, revision: next, changed: true };
-    } finally {
-      closeSync(handle);
-      try { rmSync(temporary, { force: true }); } finally { rmSync(guard, { force: true }); }
-    }
+    });
+  }
+
+  function answerName(messageId) {
+    if (typeof messageId !== "string" || !messageId) throw new Error("留存问答需要消息标识。");
+    return "微信问答-" + createHash("sha256").update(messageId).digest("hex").slice(0, 32);
   }
 
   function rememberAnswer({ messageId, question, answer, refs, related }) {
-    if (typeof messageId !== "string" || !messageId || !Array.isArray(refs) || !refs.length) {
-      throw new Error("留存问答需要消息标识和原片出处。");
-    }
-    const name = "微信问答-" + createHash("sha256").update(messageId).digest("hex").slice(0, 32);
-    const file = join(directory, name + ".md");
-    if (existsSync(file)) return read(name).questions[0];
-    try {
-      return save({ name, kind: "qa", questions: [{ question, answer, refs }], related }).questions[0];
-    } catch (error) {
-      if (existsSync(file)) return read(name).questions[0];
-      throw error;
-    }
+    if (!Array.isArray(refs) || !refs.length) throw new Error("留存问答需要原片出处。");
+    const page = save({ name: answerName(messageId), kind: "qa", questions: [{ question, answer, refs }], related });
+    return { ...page.questions[0], revision: page.revision };
+  }
+
+  function forgetAnswer({ messageId, revision }) {
+    const name = answerName(messageId);
+    if (!existsSync(directory)) return;
+    withPageLock(name, file => {
+      if (!existsSync(file)) return;
+      const page = read(name);
+      if (page.kind !== "qa" || page.questions.length !== 1 || page.points.length || page.revision !== revision) {
+        throw new Error("这条问答已被修改，请在 Wiki 中核对。");
+      }
+      rmSync(file);
+    });
   }
 
   function check() {
@@ -145,5 +158,5 @@ export function createKnowledgeWiki({ dataDirectory, store }) {
     for (const name of all) if (!connected.has(name)) warnings.push(`${name} 尚未与其他 Wiki 页面关联。`);
     return { ok: !errors.length, errors, warnings };
   }
-  return { source, list, names, read, save, rememberAnswer, check };
+  return { source, list, names, read, save, rememberAnswer, forgetAnswer, check };
 }
