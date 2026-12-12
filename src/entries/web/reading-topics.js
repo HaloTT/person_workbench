@@ -177,7 +177,8 @@ for (const row of document.querySelectorAll(".native-segment, button.segment, .t
     newTopic.value = "";
     if (transcript) {
       const copy = row.cloneNode(true);
-      copy.querySelectorAll("button, .time").forEach(node => node.remove());
+      copy.querySelectorAll("button, .time, .reference-original").forEach(node => node.remove());
+      copy.querySelectorAll("br").forEach(node => node.replaceWith("\n"));
       wording.value = copy.textContent.trim();
     } else {
       wording.value = row.querySelector(".why, p").textContent;

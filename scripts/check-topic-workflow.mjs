@@ -20,19 +20,21 @@ const browserPath = process.env.TOPIC_BROWSER || [
 assert.ok(browserPath, "请用 TOPIC_BROWSER 指定 Chromium、Chrome 或 Edge 的路径。");
 const name = "采访录音";
 const original = "采访时保留环境声。";
+const rawInterview = "记录现场的声音。";
+const cleanedInterview = "采访时建议保留环境声。";
 const imported = "录制手册\n" + original + "\n现场示例";
 const opposing = "采访时不要保留环境声。";
 const pending = "设备型号是什么？";
 const cited = "录音前如何校准？";
 const summary = "来自另一端的补充，需保持不变。";
 
-function archive(store, key, title, start, text) {
+function archive(store, key, title, start, text, cleaned = {}) {
   const source = { platform: "upload", id: key.repeat(64), title };
   const task = store.registerSource("upload:" + source.id, source);
   const row = { start, end: start + 6, text };
   const highlight = { start: start - 1.25, end: start + 7.25, title: "现场示例", summary: original };
   store.markTranscriptReady(task.id, store.claimTranscription(task.id), [row]);
-  store.saveNote(task.id, { title, source, summary: "合成的录音示例", cleaned_transcript: [row], highlights: [highlight] });
+  store.saveNote(task.id, { title, source, summary: "合成的录音示例", cleaned_transcript: [{ ...row, ...cleaned }], highlights: [highlight] });
   const ref = ({ start, end }) => ({ task_id: task.id, start, end });
   return { id: task.id, line: ref(row), highlight: ref(highlight), url: "/notes/" + task.id + "/" };
 }
@@ -137,7 +139,7 @@ function changeWords(file, video) {
 async function exercise({ browser, baseURL, store, wiki, file, evidenceDigest, issues }) {
   const desktop = await client(browser, baseURL, 1280, issues);
   const mobile = await client(browser, baseURL, 360, issues);
-  const a = archive(store, "a", "街头采访", 12.5, "采访时建议保留环境声。");
+  const a = archive(store, "a", "街头采访", 12.5, rawInterview, { text: cleanedInterview, translation: "Keep the ambience." });
   const b = archive(store, "b", "室内采访", 25.5, opposing);
   const calibration = "先校准左右声道。";
   const c = archive(store, "c", "录音校准", 1.25, calibration);
@@ -156,7 +158,9 @@ async function exercise({ browser, baseURL, store, wiki, file, evidenceDigest, i
   const read = () => wiki.read(name);
   const first = await selectClip(mobile, a, "line");
   const draft = first.locator("textarea");
-  assert.equal(await draft.inputValue(), "采访时建议保留环境声。");
+  assert.match(await mobile.locator(".transcript-line .reference-original").textContent(), /记录现场的声音/);
+  assert.equal(await draft.inputValue(), cleanedInterview + "\nKeep the ambience.");
+  await draft.fill(cleanedInterview);
   const edit = await openEditor(desktop);
   await edit(summary);
   console.log("通过 · Wiki 先保存新版摘要");
@@ -186,8 +190,8 @@ async function exercise({ browser, baseURL, store, wiki, file, evidenceDigest, i
   await desktop.locator("#wiki-content summary").filter({ hasText: "核对原文" }).first().click();
   const quotes = desktop.locator(".wk-quotes").first();
   await quotes.getByText(original, { exact: true }).nth(1).waitFor();
-  await quotes.getByText("采访时建议保留环境声。", { exact: true }).waitFor();
-  assert.deepEqual(await quotes.locator("p.wk-copy").allTextContents(), [original, "采访时建议保留环境声。", original]);
+  await quotes.getByText(rawInterview, { exact: true }).waitFor();
+  assert.deepEqual(await quotes.locator("p.wk-copy").allTextContents(), [original, rawInterview, original]);
   await desktop.locator(".wk-citation").filter({ hasText: "手册节选" }).first().click();
   await desktop.locator("#wiki-content mark").filter({ hasText: original }).waitFor();
   console.log("通过 · 两个视频与文字共同引用，字符、秒、摘要指纹、关联、目标、问答及原文回看");
@@ -259,7 +263,9 @@ async function exercise({ browser, baseURL, store, wiki, file, evidenceDigest, i
   console.log("通过 · 指纹失效、来源检查、人工确认、保留有效出处、待核实问答");
 
   // An existing Wiki citation can already carry a digest even if a reading-page POST omits it.
-  const digest = evidenceDigest("采访时建议保留环境声。");
+  const digest = evidenceDigest(rawInterview);
+  assert.equal(refs[1].digest, digest, "优先采用原始时间稿，不能用清理稿、译文或用户草稿生成指纹");
+  assert.equal(refs[2].digest, evidenceDigest(original), "仅重点片段匹配时以片段摘要为准");
   after.points[0].refs.find(ref => ref.task_id === a.id).digest = digest;
   wiki.save({ ...after, base_revision: after.revision });
   const protectedPage = read();
