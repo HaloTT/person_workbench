@@ -7,7 +7,7 @@
 #storage h3 { margin-top: .9rem; font-size: 1rem; }
 #storage p { font-size: .9rem; color: var(--muted); margin-top: .22rem; }
 #storage :is(.error, .storage-danger) { color: var(--ui-error); }
-#storage-notice { scroll-margin-block: 6rem; }
+#storage-notice { scroll-margin-block: 6rem; white-space: pre-line; max-height: 35dvh; overflow-y: auto; }
 #storage #storage-notice:not(.error) { color: var(--ink); }
 #storage .storage-heading, #storage .storage-row, #storage .storage-actions {
   display: flex; justify-content: space-between; align-items: center; gap: .45rem 1rem;

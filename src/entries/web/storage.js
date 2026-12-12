@@ -14,7 +14,7 @@ root.innerHTML = `
         <h2 id="storage-backup-heading">备份与恢复</h2>
         <button type="button" class="btn primary" id="storage-create">创建备份</button>
       </div>
-      <p>包含数据库快照、Wiki 和插件数据清单。可勾选下方的成片。原片、登录凭据和插件数据本身不随包保存。</p>
+      <p>包含数据库快照和 Wiki，可勾选下方的成片。原片与登录凭据不随包保存。插件数据仅列清单，需另行备份。</p>
       <p>备份目录位于工作台数据目录内，含私人笔记和反馈。请另存到独立磁盘，恢复后需重新登录并建立分享链接。</p>
       <div id="storage-backups"></div>
     </section>
@@ -52,7 +52,7 @@ const when = time => new Date(time).toLocaleString("zh-CN", { timeZone: "Asia/Sh
 const descriptions = {
   remove: "仅从任务列表移出。笔记、阅读链接、视频和反馈全部保留，可在这里重新打开。",
   release: "移除本机原片和成片。笔记、引用与反馈仍可阅读，所有链接中的本机视频将无法播放。",
-  delete: "永久删除任务、时间稿、笔记、反馈和本机视频。阅读及视频链接失效，已下载的副本与备份仍保留。",
+  delete: "永久删除任务、时间稿、笔记及其修订、摘记、反馈和本机视频。阅读及视频链接失效，已下载的副本仍保留。",
 };
 
 function size(bytes) {
@@ -76,7 +76,9 @@ function button(label, click, kind = "text-btn") {
 }
 
 function displaySummary(result) {
-  return `${result.notes} 篇笔记 · ${result.pages} 页 Wiki · ${result.videos} 份成片 · ${result.plugins} 个插件 · ${size(result.bytes)}`;
+  const summary = `${result.notes} 篇笔记 · ${result.pages} 页 Wiki · ${result.videos} 份成片 · ${result.plugins} 个插件 · ${size(result.bytes)}`;
+  if (!result.warnings?.length) return summary;
+  return summary + "\n警告 · 备份前已有 " + result.warnings.length + " 处引用需要复核。\n" + result.warnings.join("\n");
 }
 
 async function run(loading, job) {
@@ -119,6 +121,7 @@ function preview(item, action) {
     const plan = await post("preview", { action, id: item.id });
     const impact = $("storage-impact");
     impact.replaceChildren(element("strong", "", plan.title), element("p", "", descriptions[action]),
+      element("p", "", plan.retained),
       element("p", "", `预计释放文件 ${size(plan.bytes)} · 反馈与历史 ${plan.feedbackCount} 条 · 未过期短链 ${plan.shortLinks} 条`));
     function list(title, rows) {
       impact.append(element("h3", "", title));

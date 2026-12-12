@@ -138,7 +138,9 @@ function inspect(db, root, { id, action, expires }) {
   if (upload && videos.length) links.push("/uploads/" + upload, ...ids.map(key => "/results/" + key + "/video"));
   const affected = action === "remove" ? [] : action === "release" ? videos : [...videos, ...exports];
   const wikiRunning = tables.has("wiki_jobs") && db.prepare(
-    "SELECT 1 FROM wiki_jobs WHERE status='running' AND id IN (SELECT value FROM json_each(?))").get(idsJson);
+    `SELECT 1 FROM wiki_jobs WHERE status='running' AND typeof(token)='text' AND trim(token)<>''
+      AND typeof(deadline) IN ('integer','real') AND deadline>? AND id IN (SELECT value FROM json_each(?))`)
+    .get(Date.now(), idsJson);
   let blocked;
   if (action === "remove") {
     if (row.deleted_at !== null) blocked = "这篇笔记已移出任务。";
@@ -157,6 +159,7 @@ function inspect(db, root, { id, action, expires }) {
   }
   const preview = {
     id, title: JSON.parse(row.note).title, action, confirmation: actions[action], expires, blocked,
+    retained: "已独立整理到 Wiki 的私人文字、Wiki 历史版本和已有备份都会保留。",
     refs, links, shortLinks: shortLinks(root, ids), shared, feedbackCount: feedback.length,
     files: [...videos, ...exports].map(({ path, bytes, copies }) => ({ path, bytes, copies, remove: affected.some(file => file.path === path) })),
     discoveries: discoveries.map(item => item.id), bytes: sum(affected),

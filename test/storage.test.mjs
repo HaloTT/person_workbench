@@ -65,6 +65,18 @@ async function setup(t) {
   return { dispose, dataDirectory, id, store, workbench, destination, restored, add, refs, videoPath, db };
 }
 
+async function updateDatabaseDigest(destination, { legacy = false } = {}) {
+  const file = join(destination, "workbench.sqlite");
+  const manifest = JSON.parse(await readFile(join(destination, "manifest.json")));
+  const bytes = await readFile(file);
+  Object.assign(manifest.files.find(entry => entry.path === "workbench.sqlite"),
+    { size: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex") });
+  if (legacy) delete manifest.warnings;
+  const json = JSON.stringify(manifest);
+  await writeFile(join(destination, "manifest.json"), json);
+  await writeFile(join(destination, "manifest.sha256"), createHash("sha256").update(json).digest("hex"));
+}
+
 async function listen(t, options) {
   const server = createWebServer(options);
   server.listen(0, "127.0.0.1");
@@ -92,7 +104,8 @@ test("consistent WAL snapshot excludes credentials, pending notifications and un
     if (entry.isFile()) assert.equal((await readFile(join(entry.parentPath, entry.name))).includes("fixture-secret"), false);
   }
   const plugins = JSON.parse(await readFile(join(destination, "plugins-inventory.json")));
-  assert.deepEqual(plugins, [{ id: "demo", dataSettings: ["stateFile"], data: [{ key: "stateFile", kind: "external" }], included: false }]);
+  assert.deepEqual(plugins, [{ id: "demo", dataSettings: ["stateFile"],
+    data: [{ key: "stateFile", kind: "unknown", nested: false }], included: false, notice: "仅清单，需另行备份" }]);
   await mkdir(restored);
   await restoreBackup({ source: destination, destination: restored });
   const copy = openStore(join(restored, "workbench.sqlite"));
@@ -377,4 +390,119 @@ test("a database commit or same-size Wiki edit during copying prevents publishin
       assert.deepEqual(await readdir(destination), []);
     } finally { clearInterval(timer); }
   }
+});
+
+test("cleanup explains retained Wiki copies and checks a live Wiki lease at preview and confirmation", async t => {
+  const fixture = await setup(t);
+  const { dataDirectory, db, add, workbench, destination, restored } = fixture;
+  const id = await add(second);
+  db.exec(`CREATE TABLE IF NOT EXISTS wiki_jobs(id TEXT PRIMARY KEY, title TEXT, fingerprint TEXT,
+    status TEXT, updated_at TEXT, error TEXT, token TEXT, deadline INTEGER)`);
+  const future = Date.now() + 240000;
+  db.prepare("INSERT INTO wiki_jobs VALUES(?, '合成任务', 'v1', 'running', ?, NULL, 'private-lease', ?)")
+    .run(id, new Date().toISOString(), future);
+  const inspect = () => previewCleanup(dataDirectory, { id, action: "delete" });
+  const apply = plan => confirmCleanup(dataDirectory, plan, workbench);
+  const lease = db.prepare("UPDATE wiki_jobs SET token=?,deadline=? WHERE id=?");
+  const live = inspect();
+  assert.match(live.retained, /Wiki 的私人文字、Wiki 历史版本和已有备份/);
+  assert.match(live.blocked, /正在整理/);
+  assert.throws(() => apply(live), /正在整理/);
+  lease.run(null, future, id);
+  assert.equal(inspect().blocked, undefined);
+  lease.run("private-lease", Date.now() - 1, id);
+  const expired = inspect();
+  assert.equal(expired.blocked, undefined);
+  lease.run("private-lease", future, id);
+  assert.throws(() => apply(expired), /正在整理/);
+
+  await createBackup({ dataDirectory, destination });
+  assert.equal(db.prepare("SELECT token FROM wiki_jobs WHERE id=?").get(id).token, "private-lease");
+  const file = join(destination, "workbench.sqlite");
+  assert.equal((await readFile(file)).includes("private-lease"), false);
+  const snapshot = new DatabaseSync(file);
+  try {
+    const row = snapshot.prepare("SELECT status,token,deadline FROM wiki_jobs WHERE id=?").get(id);
+    assert.deepEqual({ ...row }, { status: "queued", token: null, deadline: null });
+    // An older v1 writer cleared the token without returning the job to the queue.
+    snapshot.prepare("UPDATE wiki_jobs SET status='running', deadline=? WHERE id=?").run(future, id);
+  } finally { snapshot.close(); }
+  await updateDatabaseDigest(destination, { legacy: true });
+  await restoreBackup({ source: destination, destination: restored });
+  const copy = new DatabaseSync(join(restored, "workbench.sqlite"), { readOnly: true });
+  try {
+    const row = copy.prepare("SELECT status,token,deadline FROM wiki_jobs WHERE id=?").get(id);
+    assert.deepEqual({ ...row }, { status: "queued", token: null, deadline: null });
+  } finally { copy.close(); }
+  const recovered = openStore(join(restored, "workbench.sqlite"));
+  try {
+    if (recovered.wikiState) {
+      const job = recovered.wikiState.claim();
+      assert.equal(job.id, id);
+      assert.ok(job.token && job.token !== "private-lease");
+    }
+  } finally { recovered.close(); }
+  lease.run("private-lease", Date.now() - 1, id);
+  apply(inspect());
+  assert.equal(db.prepare("SELECT 1 FROM wiki_jobs WHERE id=?").get(id), undefined);
+});
+
+test("plugin inventory flags nested, default and unresolvable settings without exposing private configuration", async t => {
+  const { dataDirectory, destination } = await setup(t);
+  const hidden = join(dataDirectory, "private-config");
+  const module = "./private-module.mjs";
+  await writeFile(hidden, "private-credential");
+  await writeFile(join(dataDirectory, "plugins.json"), JSON.stringify({ plugins: [
+    { id: "nested-demo", module, config: { weeklyDigest: { directory: hidden, apiKey: "private-credential" } } },
+    { id: "default-demo", module, config: {} },
+    { id: "declared-demo", module, config: { stateFile: hidden, password: "private-credential" } },
+    { id: "unknown-demo", module, config: { dataDirectory: hidden } },
+  ] }));
+  const summary = await createBackup({ dataDirectory, destination });
+  assert.equal(summary.plugins, 4);
+  const raw = await readFile(join(destination, "plugins-inventory.json"), "utf8");
+  assert.doesNotMatch(raw, /private-|weeklyDigest|password|apiKey|wb-storage-/);
+  const plugins = JSON.parse(raw);
+  assert.ok(plugins.every(entry => entry.included === false && entry.notice === "仅清单，需另行备份"));
+  assert.deepEqual(plugins[0].data, [{ key: "directory", kind: "unknown", nested: true }]);
+  assert.deepEqual(plugins[1].data, [{ kind: "unknown" }]);
+  assert.equal(plugins[2].data[0].bytes, Buffer.byteLength("private-credential"));
+  assert.equal(plugins[3].data[0].kind, "unknown");
+});
+
+test("preserve existing stale Wiki sources with warnings, including references only present in undecided reviews", async t => {
+  const { dataDirectory, destination, restored, db, id } = await setup(t);
+  db.exec("CREATE TABLE IF NOT EXISTS wiki_reviews(id TEXT PRIMARY KEY, payload TEXT NOT NULL, decision INTEGER)");
+  const ext = "ext-" + "3".repeat(64);
+  const add = db.prepare("INSERT INTO wiki_reviews(id,payload,decision) VALUES(?,?,?)");
+  const payload = name => JSON.stringify({ name, refs: [{ task_id: ext, start: 2, end: 6 }] });
+  add.run("review", payload("缺少外部材料"), null);
+  add.run("resolved", payload("已处置意见"), 0);
+  db.prepare("UPDATE submissions SET transcript=NULL, note=json_set(note, '$.highlights[0].end', 1) WHERE id=?").run(id);
+  const result = await createBackup({ dataDirectory, destination });
+  assert.equal(result.warnings.length, 2);
+  assert.ok(result.warnings.some(warning => warning.includes("Wiki《创作》") && warning.includes(id)));
+  assert.ok(result.warnings.some(warning => warning.includes("Wiki 待复核《缺少外部材料》") && warning.includes(ext)));
+  assert.deepEqual(await verifyBackup(destination), result);
+  assert.deepEqual(await restoreBackup({ source: destination, destination: restored }), result);
+  const copy = new DatabaseSync(join(restored, "workbench.sqlite"), { readOnly: true });
+  try {
+    assert.equal(copy.prepare("SELECT payload FROM wiki_reviews WHERE decision IS NULL").get().payload, payload("缺少外部材料"));
+  } finally { copy.close(); }
+
+  const legacy = join(dataDirectory, "earlier-backup");
+  db.prepare("UPDATE submissions SET note=json_set(note, '$.highlights[0].end', 2) WHERE id=?").run(id);
+  await createBackup({ dataDirectory, destination: legacy });
+  await updateDatabaseDigest(legacy, { legacy: true });
+  const checked = await verifyBackup(legacy);
+  assert.equal(checked.warnings.length, 1);
+  assert.match(checked.warnings[0], /待复核《缺少外部材料》/);
+
+  // Even if file hashes are regenerated, newly missing review sources must fail the baseline comparison.
+  const broken = new DatabaseSync(join(destination, "workbench.sqlite"));
+  try { broken.exec("UPDATE wiki_reviews SET decision=NULL WHERE id='resolved'"); }
+  finally { broken.close(); }
+  await updateDatabaseDigest(destination);
+  await assert.rejects(verifyBackup(destination), /引用检查结果不一致/);
+  await assert.rejects(restoreBackup({ source: destination, destination: join(restored, "unused") }), /引用检查结果不一致/);
 });
