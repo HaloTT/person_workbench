@@ -10,6 +10,40 @@ function invalid(statusCode, message) {
   throw Object.assign(new Error(message), { statusCode });
 }
 
+// Imported source IDs identify an immutable document version. Keep original text, filenames and URLs out of the results.
+export function importedDocuments(wiki) {
+  if (!wiki.transfer?.list || !wiki.verify) return [];
+  return wiki.transfer.list().filter(row => !row.error && /^ext-[a-z\d-]+$/iu.test(row.id))
+    .map(({ id, title, created_at }) => ({ task_id: id, title, archived_at: Date.parse(created_at) }));
+}
+
+export function importedRanges(wiki, documents, terms, offset, limit) {
+  const hits = [];
+  for (const document of documents) {
+    const { task_id, title } = document;
+    let transcript;
+    try { ({ transcript } = wiki.source(task_id)); }
+    catch { continue; } // A removed or damaged document cannot invalidate other results.
+    const label = title.normalize("NFKC").toLowerCase();
+    const sources = new Map();
+    const rows = terms.length ? transcript.filter(row => {
+      const text = row.text.normalize("NFKC").toLowerCase();
+      return terms.some(term => text.includes(term)) && terms.every(term => text.includes(term) || label.includes(term));
+    }) : [];
+    // A title-only hit and an unfiltered listing each show one entry per document.
+    if (!rows.length && transcript.length && terms.every(term => label.includes(term))) rows.push(transcript[0]);
+    for (const { start, end } of rows) {
+      if (offset > 0) { offset--; continue; }
+      try {
+        const [ref] = wiki.verify([{ task_id, start, end }], { sources });
+        if (ref?.digest) hits.push({ ...document, start, end, digest: ref.digest });
+      } catch { continue; }
+      if (hits.length === limit) return hits;
+    }
+  }
+  return hits;
+}
+
 export function createLibraryStore(db, transaction, findById) {
   // A correction belongs to this exact pair of clips and this version of the recommendation.
   // Keep it out of the exported note, plugin views and model inputs.

@@ -30,6 +30,24 @@
 #library-results { display: grid; gap: 1rem; margin-top: 1rem; }
 .library-result { padding: .85rem 1rem; }
 .library-result + .library-result { border-top: 1px solid var(--line); }
+.library-citation { margin-block: .25rem; }
+.library-citation summary {
+  cursor: pointer;
+  color: var(--green);
+  font-weight: 600;
+  padding-block: .65rem;
+  overflow-wrap: anywhere;
+}
+.library-version { display: inline-block; margin-inline-start: .65rem; color: var(--muted); font-size: .8rem; font-weight: 400; }
+.library-quote {
+  border-inline-start: 3px solid var(--green);
+  background: var(--ui-input);
+  margin: .4rem 0 .75rem;
+  padding: .65rem 1rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.library-citation .error { color: var(--ui-error); }
 .library-result h3 { font-size: 1rem; line-height: 1.45; margin: 0; }
 .library-result :is(.action-link, a), .library-compare a {
   display: inline-block;

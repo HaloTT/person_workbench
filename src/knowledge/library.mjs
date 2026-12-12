@@ -1,7 +1,8 @@
 import { knowledgeTerms, searchWiki } from "./search.mjs";
 import { comparisonLabels } from "./personalization.mjs";
+import { importedDocuments, importedRanges } from "./library-store.mjs";
 
-const kinds = ["notes", "clips", "points", "questions", "feedback", "observations", "personal", "comparisons"];
+const kinds = ["notes", "clips", "external", "points", "questions", "feedback", "observations", "personal", "comparisons"];
 
 function invalid(message) {
   throw Object.assign(new Error(message), { statusCode: 400 });
@@ -56,6 +57,24 @@ export function createLibrary({ store, wiki }) {
     const { terms, goalId, source, tag, read, kind, page, start, end } = filters(input);
     const catalog = library.notes();
     const linked = goalId && library.linkedNotes(goalId);
+    const documents = importedDocuments(wiki);
+    if (goalId && documents.length) {
+      for (const name of wiki.names()) {
+        let page;
+        try { page = wiki.read(name); } catch { continue; }
+        if (!page.goals?.includes(goalId)) continue;
+        for (const item of [...page.points, ...page.questions]) {
+          for (const ref of item.refs) {
+            if (!ref.task_id.startsWith("ext-") || linked.has(ref.task_id)) continue;
+            try { if (wiki.verify([ref]).length) linked.add(ref.task_id); }
+            catch { /* Only current source versions establish a goal link. */ }
+          }
+        }
+      }
+    }
+    const external = tag || read || (source && source !== "external") ? [] : documents.filter(item =>
+      (!goalId || linked.has(item.task_id)) && (start === null || item.archived_at >= start) &&
+      (end === null || item.archived_at < end));
     const notes = catalog.filter(note =>
       (!goalId || linked.has(note.task_id) || note.points.some(point => point.goal_id === goalId)) &&
       (!source || note.platform === source) && (!tag || note.tags.includes(tag)) &&
@@ -65,15 +84,17 @@ export function createLibrary({ store, wiki }) {
     const noteFilter = Boolean(source || tag || read || start !== null || end !== null);
     const taskIds = noteFilter || goalId ? new Set(notes.map(note => note.task_id)) : null;
     const ids = taskIds && [...taskIds];
-    const byId = new Map(catalog.map(note => [note.task_id, note]));
+    for (const document of external) taskIds?.add(document.task_id);
+    const byId = new Map([...catalog, ...documents].map(note => [note.task_id, note]));
     const facet = values => [...new Set(values.filter(Boolean))].sort((a, b) => a.localeCompare(b, "zh-CN"));
     const facets = {
       goals: store.goals.list().map(({ id, title }) => ({ id, title })),
-      sources: facet(catalog.map(note => note.platform)), tags: facet(catalog.flatMap(note => note.tags))
+      sources: facet([...catalog.map(note => note.platform), documents.length && "external"]),
+      tags: facet(catalog.flatMap(note => note.tags))
     };
     // Browsing starts with one result per note. A keyword also searches inside every kind of source.
-    const selected = kind ? [kind] : terms.length ? kinds : ["notes"];
-    const size = selected.length === 1 ? 15 : 4;
+    const selected = kind ? [kind] : terms.length ? kinds : ["notes", "external"];
+    const size = terms.length && !kind ? 4 : 15;
     const offset = (page - 1) * size;
     const limit = size + 1;
     const groups = {};
@@ -91,7 +112,7 @@ export function createLibrary({ store, wiki }) {
       return { task_id, title, platform, tags, read: read_at !== null, archived_at };
     }
     function references(refs) {
-      return refs.map(ref => ({ ...ref, title: byId.get(ref.task_id)?.title }));
+      return refs.map(ref => ({ ...ref, title: ref.title || byId.get(ref.task_id)?.title }));
     }
     if (selected.includes("notes")) {
       collect("notes", notes.filter(note => matches([note.title, note.summary, ...note.tags].join(" ")))
@@ -106,6 +127,9 @@ export function createLibrary({ store, wiki }) {
     if (selected.includes("clips")) {
       collect("clips", store.searchArchivedClips(terms, limit, { ids, offset }), row =>
         ({ ...noteMeta(byId.get(row.task_id)), text: snippet(row.text, terms), start: row.start, end: row.end }));
+    }
+    if (selected.includes("external") && external.length) {
+      collect("external", importedRanges(wiki, external, terms, offset, limit), row => row);
     }
     if (selected.includes("comparisons")) {
       const pairs = [];
@@ -136,7 +160,9 @@ export function createLibrary({ store, wiki }) {
     if (selected.includes("observations")) {
       // An observation can belong to a goal without citing a video.
       collect("observations", observations(store, terms, goalId, noteFilter ? taskIds : null, offset, limit), row => ({
-        title: row.topic, text: row.text, goal_title: row.goal_title, observed_at: row.observed_at, refs: references(row.refs)
+        title: row.topic, text: row.text, goal_title: row.goal_title, observed_at: row.observed_at, refs: references(row.refs),
+        ...(row.practice && { practice: { channel: row.practice.channel, stage: row.practice.stage,
+          stage_title: row.practice.stage_title, review: row.practice.review } })
       }));
     }
     return { groups, facets, more, page, comparisonLabels };
