@@ -5,15 +5,15 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import test from "node:test";
 import { launchLocalChromium } from "../src/submissions/local-chromium.mjs";
-import { fixture, finished, query, subtitles } from "./fixtures/video-batches.mjs";
+import { fixture, finished, item, query, subtitles } from "./fixtures/video-batches.mjs";
 
 const target = process.env.BATCH_ACCEPTANCE_ROOT;
 const sources = target ? pathToFileURL(join(target, "src/")) : undefined;
 // Use the same Mediabunny installation for the test file and the server's duration check.
 const { syntheticWebm } = await import(sources ? new URL("../test/fixtures/video-batches.mjs", sources) : "./fixtures/video-batches.mjs");
 
-function addLaterVideos(store, count) {
-  for (let i = 0; i < count; i++) {
+function addLaterVideos(store, count, offset = 0) {
+  for (let i = offset; i < offset + count; i++) {
     const source = { platform: "douyin", id: String(9000 + i), title: "合成分页 " + i, url: "https://example.test/video/" + i };
     const { id } = store.registerSource(source.url, source);
     store.markTranscriptReady(id, store.claimTranscription(id), [{ start: 0, end: 1, text: "合成时间稿" }]);
@@ -71,6 +71,106 @@ async function testRecording(page, seconds) {
 }
 
 for (const width of [1280, 360]) {
+  for (const single of [true, false]) {
+    const scenario = single ? "deduplicated note" : "multi-video search during a competing refresh";
+    test("stale pending card focuses the completed " + scenario + " at " + width + "px", { timeout: 60_000 }, async t => {
+      const browser = await launchLocalChromium();
+      t.after(() => browser.close());
+      const { origin, workbench, discovery, store } = await fixture(t, { sources, inMemory: true });
+      if (!target && !workbench.taskBoard) return t.skip("Requires a checkout with the task board");
+      const start = single ? discovery.submitLink(item("102").url) : discovery.submit(query);
+      const initial = await finished(discovery, start.id);
+      const index = single ? 0 : 1;
+      assert.equal(initial.completed, single ? 0 : 2);
+      assert.ok(initial.notes[index].error);
+      addLaterVideos(store, 51);
+
+      const mobile = width === 360;
+      const page = await browser.newPage({ viewport: { width, height: 820 }, hasTouch: mobile, isMobile: mobile,
+        reducedMotion: "reduce", locale: "zh-CN" });
+      page.setDefaultTimeout(15_000);
+      await page.clock.install();
+      const errors = [], filters = [];
+      page.on("pageerror", error => errors.push(error.message));
+      const boardRequest = request => new URL(request.url()).pathname === "/api/task-board";
+      const focusRequest = request => boardRequest(request) && new URL(request.url()).searchParams.get("search") === String(start.id);
+      const release = Promise.withResolvers();
+      await page.route("**/*", async route => {
+        const request = route.request();
+        const url = new URL(request.url());
+        if (url.origin !== origin) return route.abort();
+        if (focusRequest(request)) {
+          filters.push(url.searchParams.get("filter"));
+          if (!single && filters.length === 1) await release.promise;
+        }
+        return route.continue();
+      });
+      await page.goto(origin + "/");
+      const pending = page.locator("#pending-tasks .task-inbox").filter({ hasText: initial.query });
+      await pending.waitFor();
+      assert.equal(await page.locator("#tasks [data-discovery-row]").count(), 0);
+
+      // Finish the failed item in another session while this tab still shows its pending card.
+      const other = await browser.newContext();
+      const response = await other.request.post(origin + "/api/video-discoveries/" + start.id + "/items/" + (index + 1) + "/subtitles", {
+        data: { original: initial.notes[index].original, confirmed: true, duration_seconds: 2, subtitles }
+      });
+      assert.equal(response.status(), 202);
+      const result = await finished(discovery, start.id);
+      assert.equal(result.completed, single ? 1 : 3);
+      const note = result.notes[index].note_id;
+      assert.ok(note);
+      assert.ok(await pending.isVisible());
+
+      const loaded = page.waitForResponse(focusRequest);
+      try {
+        const button = pending.getByRole("button");
+        const started = page.waitForRequest(focusRequest);
+        if (mobile) await button.tap(); else await button.click();
+        await started;
+        // The newer request must carry the same search ID even before the click request returns.
+        if (!single) await page.evaluate(() => document.dispatchEvent(new Event("workbench:home")));
+        await loaded;
+      } finally {
+        release.resolve();
+      }
+      const board = await (await loaded).json();
+      assert.deepEqual(filters, single ? ["pending"] : ["pending", "pending"]);
+      assert.equal(board.filter, "all");
+      assert.equal(board.page, 3);
+      assert.equal(board.current.id, start.id);
+      assert.equal(board.current.completed, result.completed);
+      assert.equal(board.pendingCount, 0);
+
+      const row = page.locator(single ? '#tasks [data-note-task="' + note + '"]' : '#tasks [data-discovery-row="' + start.id + '"]');
+      await row.waitFor();
+      assert.equal(await row.evaluate(node => node === document.activeElement), true);
+      assert.equal(new URL(page.url()).hash, "#history");
+      assert.equal(new URL(page.url()).searchParams.get("page"), "3");
+      assert.equal(new URL(page.url()).searchParams.has("tasks"), false);
+      assert.equal(await page.locator("#task-filters [data-filter=all]").getAttribute("aria-pressed"), "true");
+      if (single) assert.equal(await page.locator("#tasks [data-discovery-row]").count(), 0);
+      const reading = origin + "/notes/" + note + "/";
+      assert.equal(await row.locator('a[href="' + reading + '"]').count(), 1);
+      assert.equal(await row.locator('a[href^="' + origin + '/notes/"]').count(), result.completed);
+      assert.equal((await other.request.get(reading)).status(), 200);
+      assert.ok(await row.evaluate(node => {
+        const rect = node.getBoundingClientRect();
+        return rect.top < innerHeight && rect.bottom > 0 && document.documentElement.scrollWidth <= innerWidth;
+      }));
+
+      // Force a real list rebuild on the next automatic poll, then check the replacement row.
+      addLaterVideos(store, 1, 51);
+      const refreshed = page.waitForResponse(response => boardRequest(response) && !focusRequest(response));
+      await page.clock.fastForward(17_000);
+      const next = await (await refreshed).json();
+      assert.equal(next.total, board.total + 1);
+      await page.waitForFunction(count => document.querySelector("#history-total").textContent.includes(String(count)), next.total);
+      assert.equal(await row.evaluate(node => node === document.activeElement), true, "Keep focus after polling");
+      assert.deepEqual(errors, []);
+    });
+  }
+
   test("favorite batches follow search availability at " + width + "px", { timeout: 60_000 }, async t => {
     const browser = await launchLocalChromium();
     t.after(() => browser.close());
