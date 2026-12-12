@@ -48,14 +48,6 @@ export function activityTimestamp(timestamp) {
 }
 
 const wechatMarkup = `
-  <button id="wechat-launcher" class="wechat-launcher" type="button" aria-label="微信会话" aria-haspopup="dialog" aria-controls="wechat-panel" aria-expanded="false" title="微信会话">
-    <svg width="30" height="30" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-      <path d="M10.7 22a12 12 0 0 1-3.2-.8l-3.9 1.3 1-3.4A8.3 8.3 0 0 1 2 13.3C2 8.7 6.4 5 11.9 5c4.7 0 8.6 2.7 9.6 6.3"/>
-      <path d="M21.1 12.5c4.9 0 8.9 3.2 8.9 7.1 0 1.9-.9 3.6-2.4 4.9l.8 2.9-3.4-1.2a10.7 10.7 0 0 1-3.9.7c-4.9 0-8.9-3.2-8.9-7.3 0-3.9 4-7.1 8.9-7.1Z"/>
-      <path stroke-width="2.4" d="M8.4 12h.1m6.6 0h.1m2.7 6.7h.1m6.2 0h.1"/>
-    </svg>
-    <span id="wechat-unread" class="unread-count" aria-hidden="true" hidden></span>
-  </button>
   <dialog id="wechat-panel" class="wechat-panel wb-glass" aria-labelledby="wechat-title">
     <header id="wechat-head" class="wechat-head">
       <button id="wechat-close" class="wechat-close" type="button" aria-label="关闭微信会话" autofocus>×</button>
@@ -158,7 +150,11 @@ function enableWechatPanelDrag(panel, handle) {
   if ("ResizeObserver" in window) new ResizeObserver(keepInView).observe(panel);
 }
 
-function enableWechatLauncherDrag(button, activate) {
+export function openAgent(fresh = false) {
+  window.dispatchEvent(new CustomEvent("agent:open", { detail: { fresh } }));
+}
+
+function enableAgentLauncher(button) {
   let drag;
   let moved = false;
   let touchTap;
@@ -181,8 +177,8 @@ function enableWechatLauncherDrag(button, activate) {
       if (!button.hasPointerCapture(event.pointerId)) button.setPointerCapture(event.pointerId);
       button.classList.add("is-dragging");
     }
-    button.style.setProperty("--wechat-x", `${drag.centerX + dx}px`);
-    button.style.setProperty("--wechat-y", `${drag.centerY + dy}px`);
+    button.style.setProperty("--agent-x", `${drag.centerX + dx}px`);
+    button.style.setProperty("--agent-y", `${drag.centerY + dy}px`);
   }, { passive: true });
   function finishDrag(event) {
     if (drag?.id !== event.pointerId) return;
@@ -190,22 +186,22 @@ function enableWechatLauncherDrag(button, activate) {
     if (!moved) {
       if (event.type === "pointerup" && event.pointerType === "touch" && button.contains(event.target)) {
         touchTap = { id: event.pointerId, time: event.timeStamp };
-        activate();
+        openAgent();
       }
       return;
     }
     const { left, top, width, height } = button.getBoundingClientRect();
-    button.style.setProperty("--wechat-x", `${left + width / 2}px`);
-    button.style.setProperty("--wechat-y", `${top + height / 2}px`);
+    button.style.setProperty("--agent-x", `${left + width / 2}px`);
+    button.style.setProperty("--agent-y", `${top + height / 2}px`);
     button.classList.remove("is-dragging");
   }
   window.addEventListener("pointerup", finishDrag);
   window.addEventListener("pointercancel", finishDrag);
   button.addEventListener("click", event => {
-    if (event.detail === 0) { activate(); return; }
+    if (event.detail === 0) { openAgent(); return; }
     if (moved || (touchTap && (event.pointerId === touchTap.id ||
         (!event.pointerType && event.timeStamp - touchTap.time < 500)))) return;
-    activate();
+    openAgent();
   });
 }
 
@@ -552,8 +548,14 @@ export function setupWechatPanel({ onActivity, onActivityUnavailable } = {}) {
   }
 
   enableWechatPanelDrag(panel, $("wechat-head"));
-  enableWechatLauncherDrag(launcher, () => {
+  window.addEventListener("agent:open", () => {
+    setMenu(false);
+    panel.close();
+  });
+  launcher.addEventListener("click", () => {
     if (panel.open) { panel.close(); return; }
+    setMenu(false);
+    window.dispatchEvent(new Event("wechat:open"));
     panel.show();
     composer.update();
     launcher.setAttribute("aria-expanded", "true");
@@ -585,6 +587,10 @@ export function setupWechatPanel({ onActivity, onActivityUnavailable } = {}) {
   document.addEventListener("visibilitychange", refresh);
   refresh();
 }
+
+const agentLauncher = $("agent-launcher");
+const agentPage = $("agent-page");
+enableAgentLauncher(agentLauncher);
 
 const rail = document.querySelector(".workspace-rail");
 const toggle = document.querySelector(".rail-toggle");
@@ -714,8 +720,13 @@ function renderRoute() {
   const wasPlugin = document.body.classList.contains("plugin-shell");
   const wasWiki = !$("wiki").hidden;
   const wiki = !id && /^#wiki(?:\/|$)/.test(location.hash);
+  const wasAgent = !agentPage.hidden;
+  const agent = !id && location.hash === "#agent";
   $("wiki").hidden = !wiki;
-  $("top").hidden = wiki;
+  $("top").hidden = wiki || agent;
+  agentPage.hidden = !agent;
+  agentLauncher.hidden = agent;
+  document.body.classList.toggle("agent-shell", agent);
   document.body.classList.toggle("plugin-shell", Boolean(id));
   const plugin = pluginNavigation?.plugins.find(item => encodeURIComponent(item.id) === id);
   const page = pageId ? plugin?.pages.find(item => item.id === pageId) : plugin?.pages[0];
@@ -725,14 +736,16 @@ function renderRoute() {
     if (link.getAttribute("href") === selected) link.setAttribute("aria-current", "page");
   }
   for (const group of menus.querySelectorAll(".rail-group")) group.firstElementChild.classList.toggle("is-active", group.dataset.pluginId === id);
-  document.title = page ? `${page.title} · ${plugin.title} · 个人工作台` : wiki ? "知识库 · 个人工作台" : homeTitle;
+  const title = page ? `${page.title} · ${plugin.title}` : wiki ? "知识库" : agent ? "Agent 对话" : "";
+  document.title = title ? `${title} · 个人工作台` : homeTitle;
+  if (wasAgent !== agent) window.dispatchEvent(new Event("agent:route"));
   if (wiki || wasWiki) document.dispatchEvent(new Event("workbench:wiki"));
   if (!id) {
     discardPendingFrame();
     activeFrame?.remove();
     activeFrame = undefined;
     framePath = undefined;
-    if (!wiki && (wasPlugin || wasWiki)) document.dispatchEvent(new Event("workbench:home"));
+    if (!wiki && !agent && (wasPlugin || wasWiki || wasAgent)) document.dispatchEvent(new Event("workbench:home"));
   } else if (page) {
     const ownerForm = pluginNavigation.remoteSession && page.remoteForm === true;
     const base = ownerForm ? "/api" : pluginNavigation.frameBase ?? "/api";
@@ -753,7 +766,7 @@ export function openWorkspaceRoute(path, focus = true) {
   setMenu(false);
   if (url.href !== location.href) history.pushState(null, "", url.href);
   renderRoute();
-  const target = !$("wiki").hidden ? $("wiki") : url.hash && document.getElementById(url.hash.slice(1));
+  const target = !agentPage.hidden ? agentPage : !$("wiki").hidden ? $("wiki") : url.hash && document.getElementById(url.hash.slice(1));
   if (target) target.scrollIntoView();
   else window.scrollTo(0, 0);
   if (focus) {
@@ -807,4 +820,5 @@ async function loadPluginNavigation() {
 
 retry.addEventListener("click", () => pluginNavigation ? renderRoute() : loadPluginNavigation());
 renderRoute();
+document.addEventListener("DOMContentLoaded", () => window.dispatchEvent(new Event("agent:route")), { once: true });
 loadPluginNavigation();

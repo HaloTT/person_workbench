@@ -34,6 +34,10 @@ const assets = new Map([
   ["/", [workspaceShell, "text/html"]],
   ["/styles.css", [new URL("./web/styles.css", import.meta.url), "text/css"]],
   ["/navigation.js", [new URL("./web/navigation.js", import.meta.url), "text/javascript"]],
+  ["/agent.js", [new URL("./web/agent.js", import.meta.url), "text/javascript"]],
+  ["/agent.css", [new URL("./web/agent.css", import.meta.url), "text/css"]],
+  ["/agent-markdown.js", [new URL("./web/agent-markdown.js", import.meta.url), "text/javascript"]],
+  ["/agent-markdown.css", [new URL("./web/agent-markdown.css", import.meta.url), "text/css"]],
   ["/workspace-shortcuts.js", [new URL("./web/workspace-shortcuts.js", import.meta.url), "text/javascript"]],
   ["/plugin-live.js", [new URL("./web/plugin-live.js", import.meta.url), "text/javascript"]],
   ["/wechat-compose.js", [new URL("./web/wechat-compose.js", import.meta.url), "text/javascript"]],
@@ -69,6 +73,7 @@ async function readMediaLibrary(pathname, gzip) {
   return version;
 }
 const uuid = "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}";
+const noteId = new RegExp(`^${uuid}$`, "i");
 const taskPath = new RegExp(`^/api/tasks/(${uuid})(?:/(retry|summarize))?$`, "i");
 const goalPath = new RegExp(`^/api/goals/(${uuid})(?:/(interview|evidence))?$`, "i");
 const feedbackPath = new RegExp(`^/api/reading-feedback/(${uuid})(/personal-text)?$`, "i");
@@ -157,7 +162,7 @@ function webTask(task) {
     ...(has_transcript ? { transcript_url: `/transcripts/${task_id}/` } : {}) };
 }
 
-async function sendReadingPage(res, workbench, id, url, { feedback, ownerAccess, refreshPlayback, signedUploadUrl }) {
+async function sendReadingPage(res, workbench, id, url, { feedback, ownerAccess, askAgent, refreshPlayback, signedUploadUrl }) {
   const download = url.searchParams.get("download") === "html";
   const html = await workbench.renderReadingPage(id, { online: !download, refreshPlayback, signedUploadUrl });
   if (!html) throw error(404, "阅读页尚未生成。");
@@ -168,7 +173,8 @@ async function sendReadingPage(res, workbench, id, url, { feedback, ownerAccess,
   const parameters = new URLSearchParams(url.searchParams);
   parameters.set("download", "html");
   const href = url.pathname + "?" + parameters.toString().replaceAll("&", "&amp;");
-  let page = html.replace("</header>", () => `<a href="${href}" download>下载 HTML</a></header>`);
+  const ask = askAgent ? `<a href="/?agent-note=${id}#agent" target="_blank" rel="noopener noreferrer">问 Agent</a> ` : "";
+  let page = html.replace("</header>", () => `${ask}<a href="${href}" download>下载 HTML</a></header>`);
   if (feedback) page = renderReadingFeedbackPanel(page, id, ownerAccess && Boolean(workbench.readingFeedback.savePersonalText));
   if (ownerAccess && workbench.renameVideoNote) page = renderReadingTitleEditor(page, id);
   return response(res, 200, "text/html", page);
@@ -287,7 +293,7 @@ export function workspaceAccess(lanInterfaces = []) {
 }
 
 export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBytes, readingLinks, readingOnly = false, remoteWorkspace,
-  uploads = { active: 0, draining: false }, pluginWorkspaces = [],
+  uploads = { active: 0, draining: false }, pluginWorkspaces = [], agentChat,
   wechatConversation = createWechatConversationViewer(dataDirectory) }) {
   const canOpenWorkspace = workspaceAccess(lanInterfaces);
   const forms = pluginForms();
@@ -411,12 +417,32 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
       } else if (!canOpenWorkspace(req)) {
         throw error(403, "请从本机或同一局域网直接打开工作台地址。");
       }
-      if (workbench.wiki && (pathname === "/api/wiki" || pathname === "/api/wiki/source")) {
-        // A signed reading link, plugin frame token or LAN connection alone never grants Wiki access.
-        const loopback = ["127.0.0.1", "::1"].includes(req.socket.remoteAddress?.replace(/^::ffff:/iu, ""));
-        const owner = remoteWorkspace ? remoteWorkspace.hasSession(req) : !readingOnly && loopback && canOpenWorkspace(req);
-        if (!owner || (mutation && !fromWorkspace)) throw error(403, "请在本机或已登录的工作台使用知识库。");
+      const wikiRoute = workbench.wiki && (pathname === "/api/wiki" || pathname === "/api/wiki/source");
+      const agentRoute = agentChat && pathname === "/api/agent";
+      // A reading link, plugin frame token or LAN connection alone never grants access to private records.
+      const isOwner = () => remoteWorkspace ? remoteWorkspace.hasSession(req) : !readingOnly && canOpenWorkspace(req) &&
+        ["127.0.0.1", "::1"].includes(req.socket.remoteAddress?.replace(/^::ffff:/iu, ""));
+      if (wikiRoute || agentRoute) {
+        const owner = isOwner();
+        if (!owner || (mutation && !fromWorkspace)) throw error(403, agentRoute
+          ? "请在本机或已登录的工作台使用 Agent 对话。" : "请在本机或已登录的工作台使用知识库。");
         res.setHeader("Cache-Control", "private, no-store");
+      }
+      if (agentRoute) {
+        if (req.method === "GET") {
+          const data = agentChat.snapshot(url.searchParams.get("id"));
+          const note = url.searchParams.get("note");
+          if (note && noteId.test(note)) {
+            const title = workbench.readArchivedNote(note)?.title;
+            if (title) data.reference = { id: note, type: "task", title };
+          }
+          return json(res, data);
+        }
+        if (req.method !== "POST") throw error(405, "不支持此对话操作。");
+        if (req.headers["content-type"]?.split(";", 1)[0] !== "application/json") throw error(415, "请使用工作台对话框。");
+        return json(res, agentChat.action(await jsonBody(req, 64 * 1024)));
+      }
+      if (wikiRoute) {
         if (pathname.endsWith("/source")) {
           if (req.method !== "GET") throw error(405, "请读取来源。");
           if (url.searchParams.has("start") && url.searchParams.has("end")) {
@@ -724,7 +750,7 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
           return response(res, 200, "text/html", renderTimedTranscript(transcript, { hasUpload }));
         }
         return await sendReadingPage(res, workbench, id.toLowerCase(), url,
-          { feedback: workbench.readingFeedback, ownerAccess: true, refreshPlayback: Boolean(remoteWorkspace) });
+          { feedback: workbench.readingFeedback, ownerAccess: true, askAgent: agentChat && isOwner(), refreshPlayback: Boolean(remoteWorkspace) });
       }
       const media = mediaPath.exec(pathname);
       if (media && (head || req.method === "GET")) return await streamVideo(req, res, await workbench.getUpload(media[1]));

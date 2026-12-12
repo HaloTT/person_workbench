@@ -1,4 +1,4 @@
-import { $, element, onWorkspaceKey, openWorkspaceRoute, workspacePluginPages } from "./navigation.js";
+import { $, element, onWorkspaceKey, openAgent, openWorkspaceRoute, workspacePluginPages } from "./navigation.js";
 
 const searchText = value => value.normalize("NFKC").toLowerCase();
 
@@ -26,6 +26,7 @@ export function setupWorkspaceShortcuts({ createGoal, refreshTasks }) {
   const actions = [
     { mode: "link", mark: "↗", style: "command-link", label: "视频解析", hint: "描述要找的视频，或粘贴链接", terms: "投递 抖音 B站 YouTube douyin url link" },
     { mode: "upload", mark: "▶", style: "command-upload", label: "选择本地视频", hint: "从设备上传视频或录屏", terms: "文件 upload video" },
+    { mark: "✦", style: "command-agent", label: "新建 Agent 对话", run: () => openAgent(true), terms: "聊天 助手 提问 chat AI" },
     { key: "1", mark: "≡", style: "command-history", label: "最近任务", hint: "查看任务状态与阅读笔记", route: "/#history", terms: "历史 history tasks" },
     { key: "2", mark: "▥", style: "command-dashboard", label: "图表看板", hint: "查看任务与投递来源分布", route: "/#dashboard", terms: "统计 dashboard chart" },
     { key: "3", mark: "◎", label: "我的目标", route: "/#goals", terms: "goal 学习 知识" },

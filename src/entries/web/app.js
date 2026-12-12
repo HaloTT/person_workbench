@@ -424,6 +424,16 @@ $("tasks").addEventListener("click", async event => {
   }
 });
 
+function askAgent(type, id, title) {
+  const button = element("button", "text-btn", "问 Agent");
+  button.type = "button";
+  button.setAttribute("aria-label", "问 Agent「" + title + "」");
+  button.addEventListener("click", () => window.dispatchEvent(new CustomEvent("agent:open", {
+    detail: { fresh: true, reference: { type, id, title } }
+  })));
+  return button;
+}
+
 function renderGoals() {
   const list = $("goal-list");
   const expanded = new Set([...list.querySelectorAll("details[data-evidence-goal][open]")].map(panel => panel.dataset.evidenceGoal));
@@ -447,6 +457,7 @@ function renderGoals() {
       button.setAttribute("aria-label", label + "目标「" + goal.title + "」");
       actions.append(button);
     }
+    actions.append(askAgent("goal", goal.id, goal.title));
     row.append(details, state, actions, goalEvidencePanel(goal.id, expanded.has(goal.id)));
     return row;
   }));
@@ -773,6 +784,7 @@ function renderTask(task, scope, upgradeId) {
   for (const link of [localLink(task.transcript_url, "查看时间稿"), localLink(task.reading_url, "阅读笔记")]) {
     if (link) actions.append(link);
   }
+  if (scope === "history") actions.append(askAgent("task", task.task_id, taskTitle(task)));
   if (upgradeId) actions.append(discoveryButton(upgradeId, "upgrade", "用完整版重做"));
   if (canSummarize || task.status === "failed" || archive?.state === "failed") {
     const button = element("button", "text-btn",

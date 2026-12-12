@@ -35,7 +35,7 @@ button:disabled { opacity: .55; cursor: default; }
 .brand-mark::after { width: .55rem; top: .88rem; }
 .header-actions { display: flex; align-items: center; gap: .35rem; }
 .wechat-close, .wechat-settings-toggle { display:grid; place-items:center; width:44px; height:44px; padding:0; border:0; border-radius:50%; color:var(--green); background:transparent; }
-.wechat-launcher, .wb-settings-toggle {
+.agent-launcher, .wb-settings-toggle {
   position: fixed;
   z-index: 4;
   display: grid;
@@ -46,22 +46,61 @@ button:disabled { opacity: .55; cursor: default; }
   box-shadow: var(--wb-glass-shadow);
 }
 .wechat-launcher {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--ui-success);
+}
+.agent-launcher, .command-mark.command-agent {
+  color: #fff;
+  background: linear-gradient(145deg, #ff9276, #e25153 52%, #b63650);
+}
+.agent-launcher {
   --radius: 27px;
   --edge: 8px;
   z-index: 6;
-  left: clamp(calc(var(--radius) + max(var(--edge), env(safe-area-inset-left))), var(--wechat-x, 100%), calc(100% - var(--radius) - max(3px, env(safe-area-inset-right))));
-  top: clamp(calc(var(--radius) + max(var(--edge), env(safe-area-inset-top))), var(--wechat-y, 60%), calc(100% - var(--radius) - max(var(--edge), env(safe-area-inset-bottom))));
+  left: clamp(calc(var(--radius) + max(var(--edge), env(safe-area-inset-left))), var(--agent-x, 100%), calc(100% - var(--radius) - max(3px, env(safe-area-inset-right))));
+  top: clamp(calc(var(--radius) + max(var(--edge), env(safe-area-inset-top))), var(--agent-y, 60%), calc(100% - var(--radius) - max(var(--edge), env(safe-area-inset-bottom))));
   width: calc(2 * var(--radius));
   height: calc(2 * var(--radius));
   transform: translate(-50%, -50%);
   border-radius: 50%;
-  color: var(--ui-success);
+  border-color: #ffffff52;
+  box-shadow: inset 0 1px 2px #fff4, 0 2px 5px #74213735, 0 6px 20px #df53604d;
   touch-action: none;
   user-select: none;
 }
-.wechat-launcher.is-dragging { cursor: grabbing; }
-.wechat-launcher:focus-visible { outline-offset: -4px; }
-.wechat-launcher svg, .wechat-launcher .unread-count { pointer-events: none; }
+.agent-launcher:is(:hover, [aria-expanded="true"]) { box-shadow: inset 0 1px 2px #fff4, 0 0 0 4px #e2515329, 0 6px 20px #df536066; }
+.agent-launcher.is-dragging { cursor: grabbing; }
+.agent-launcher:focus-visible { outline: 2px solid currentColor; outline-offset: -5px; }
+.agent-launcher svg, .wechat-launcher svg, .wechat-launcher .unread-count { pointer-events: none; }
+.agent-launcher.busy::before {
+  content: "";
+  position: absolute;
+  inset: 3px;
+  border: 2px solid #ffffff45;
+  border-top-color: currentColor;
+  border-radius: 50%;
+  animation: agent-busy 1s linear infinite;
+}
+@keyframes agent-busy { to { transform: rotate(1turn); } }
+.agent-launcher.unread::after {
+  content: "";
+  position: absolute;
+  top: 1px;
+  right: 1px;
+  width: 14px;
+  height: 14px;
+  border: 2px solid white;
+  border-radius: 50%;
+  background: #157665;
+}
 .wb-settings-toggle {
   left: max(.75rem, env(safe-area-inset-left));
   bottom: max(.75rem, env(safe-area-inset-bottom));
@@ -310,12 +349,13 @@ progress::-webkit-progress-value { background: var(--green); }
 .rail-link:hover, .rail-sublink:hover, .rail-link.is-active { background: #eaf0e8; color: var(--green); }
 .rail-link[aria-current="page"], .rail-sublink[aria-current="page"] { background: #e0ebdf; color: #164a35; font-weight: 760; }
 .rail-toggle { display: none; padding: .45rem .75rem; border: 1px solid var(--line); border-radius: 7px; background: #fff; color: var(--green); }
-.plugin-shell { display: flex; flex-direction: column; height: 100vh; height: 100dvh; overflow: hidden; }
-.plugin-shell > .masthead { flex: none; }
-.plugin-shell .workspace-shell { min-height: 0; flex: 1; }
-.plugin-shell .workspace-rail { overflow-y: auto; }
-.plugin-shell .workspace-rail nav { position: static; }
+:is(.plugin-shell, .agent-shell) { display: flex; flex-direction: column; height: 100vh; height: 100dvh; overflow: hidden; }
+:is(.plugin-shell, .agent-shell) > .masthead { flex: none; }
+:is(.plugin-shell, .agent-shell) .workspace-shell { min-height: 0; flex: 1; }
+:is(.plugin-shell, .agent-shell) .workspace-rail { overflow-y: auto; }
+:is(.plugin-shell, .agent-shell) .workspace-rail nav { position: static; }
 .plugin-shell #top { display: none; }
+#agent-page { display: flex; flex: 1; flex-direction: column; min-height: 0; padding: 0; }
 .plugin-workspace { display: none; position: relative; flex-direction: column; min-height: 0; max-width: none; padding: 0; }
 .plugin-shell .plugin-workspace { display: flex; }
 .plugin-status { display: flex; align-items: center; gap: .75rem; padding: .75rem 1rem; color: var(--muted); }
@@ -329,8 +369,8 @@ progress::-webkit-progress-value { background: var(--green); }
   .workspace-rail.is-open { display: block; }
   .workspace-rail nav { position: static; }
   .bar { gap: .65rem; }
-  .plugin-shell .workspace-shell { display: flex; flex-direction: column; }
-  .plugin-shell .workspace-rail { flex: none; }
+  :is(.plugin-shell, .agent-shell) .workspace-shell { display: flex; flex-direction: column; }
+  :is(.plugin-shell, .agent-shell) .workspace-rail { flex: none; }
   .plugin-workspace { flex: 1; }
 }
 @media (max-width: 46rem) {
@@ -538,9 +578,14 @@ progress, progress::-webkit-progress-bar, .plan-body { background: var(--ui-wash
 .submission-panel .upload-card, .submission-panel .link-card { border: 0; border-top: 1px solid var(--line); border-radius: 0; background: transparent; }
 @media (max-width: 55rem) {
   .workspace-rail nav { position: static; }
-  .workspace-rail.is-open { max-height: min(55dvh, 25rem); overflow: auto; }
-  .masthead { position: relative; }
-  #dashboard, #history, #goals { scroll-margin-top: 1rem; }
+  .workspace-rail.is-open {
+    position: sticky;
+    top: 4.2rem;
+    z-index: 4;
+    max-height: min(55dvh, 25rem);
+    overflow: auto;
+    background: var(--wb-glass-overlay);
+  }
 }
 @media (max-width: 46rem) {
   .bar { display: flex; flex-wrap: wrap; gap: .1rem .4rem; padding-block: .3rem; }
@@ -550,6 +595,10 @@ progress, progress::-webkit-progress-bar, .plan-body { background: var(--ui-wash
   .home-intro h1 { font-size: clamp(1.25rem, 6vw, 1.75rem); }
   .compose-button { padding-inline: .55rem; font-size: .82rem; }
   .workspace-shortcut-toggle kbd { display: none; }
+  .workspace-rail.is-open { top: 3.6rem; }
+  .header-actions { gap: .15rem; }
+  .header-actions .text-btn, .rail-toggle { min-width: 44px; padding-inline: .25rem; }
+  .rail-toggle { font-size: .88rem; }
   .home-card-head { padding-inline: .75rem; }
   .home-tasks .task { grid-template-columns: minmax(0, 1fr) auto; padding-inline: .75rem; }
   .home-tasks .task .task-actions { display: flex; grid-column: 1 / -1; justify-content: flex-start; }
@@ -558,7 +607,12 @@ progress, progress::-webkit-progress-bar, .plan-body { background: var(--ui-wash
   .dashboard-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .4rem; }
   .submission-panel { inset-block-start: max(.65rem, env(safe-area-inset-top)); max-height: calc(100dvh - max(.65rem, env(safe-area-inset-top)) - max(.65rem, env(safe-area-inset-bottom))); }
 }
+@media (max-width: 22rem) {
+  .bar { padding-inline: max(.5rem, env(safe-area-inset-left)) max(.5rem, env(safe-area-inset-right)); }
+  .brand-mark { display: none; }
+}
 @media (prefers-reduced-motion: reduce) {
+  .agent-launcher.busy::before { animation: none; }
   .submission-panel[open] { animation: none; }
 }
 .task-discovery-detail { display: grid; justify-items: start; gap: .35rem; margin-top: .4rem; overflow-wrap: anywhere; }

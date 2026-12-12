@@ -1,0 +1,47 @@
+.agent-markdown {
+  min-width: 0;
+  max-width: 100%;
+  line-height: 1.72;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.agent-markdown > * { margin: 0; }
+.agent-markdown > * + * { margin-top: .7em; }
+.agent-markdown :is(h3, h4, h5, h6) { font-size: 1.05em; line-height: 1.45; }
+.agent-markdown h3 { font-size: 1.18em; }
+.agent-markdown :is(p, blockquote) { white-space: pre-wrap; }
+.agent-markdown blockquote { padding-left: .8em; border-left: 3px solid var(--wb-accent); color: var(--wb-muted); }
+.agent-markdown :is(ol, ul) { padding-left: 1.6em; }
+.agent-markdown li + li { margin-top: .25em; }
+.agent-markdown a { color: var(--wb-accent); text-decoration: underline; }
+.agent-markdown code { font: .92em/1.6 ui-monospace, Consolas, monospace; }
+.agent-markdown :not(pre) > code { padding: .12em .3em; border-radius: 4px; background: var(--wb-wash); }
+.agent-markdown :is(.agent-code, .agent-table) {
+  border: 1px solid var(--wb-border);
+  border-radius: 10px;
+  background: var(--wb-glass);
+}
+.agent-markdown :is(pre, .agent-table) { overflow: auto; overscroll-behavior-x: contain; }
+.agent-markdown pre { margin: 0; padding: .75em; white-space: pre; }
+.agent-markdown .agent-code > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 .9em;
+  border-bottom: 1px solid var(--wb-border);
+  color: var(--wb-muted);
+  font-size: .87em;
+}
+.agent-markdown .agent-copy {
+  flex: none;
+  border: 0;
+  padding: 6px 0;
+  color: var(--wb-accent);
+  background: transparent;
+}
+.agent-markdown .agent-copy:hover { text-decoration: underline; }
+.agent-markdown table { width: 100%; border-collapse: collapse; font-size: .94em; }
+.agent-markdown :is(th, td) { padding: .5em .75em; text-align: left; min-width: 6em; vertical-align: top; }
+.agent-markdown th { background: var(--wb-wash); }
+.agent-markdown td { border-top: 1px solid var(--wb-border); }

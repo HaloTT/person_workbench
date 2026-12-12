@@ -6,6 +6,7 @@ import { createWebServer, listLanInterfaces } from "../src/entries/web-server.mj
 import { configureReadingLinks } from "../src/entries/reading-links.mjs";
 import { configureRemoteWorkspace } from "../src/entries/remote-workspace.mjs";
 import { openLocalWorkbench } from "../src/local-workbench.mjs";
+import { openAgentChat } from "../src/agent/chat.mjs";
 import { summarizeWithCodex } from "../src/video-notes/codex-summary.mjs";
 
 const { values } = parseArgs({ options: { lan: { type: "boolean" } } });
@@ -28,6 +29,7 @@ const pluginWorkspaces = await loadPluginWorkspaces({ file: pluginsFile, dataDir
   return [];
 });
 const servers = [];
+const agentChat = openAgentChat({ workbench, dataDirectory });
 const uploads = { active: 0, draining: false };
 
 function listen(server, host, port, announce) {
@@ -40,12 +42,12 @@ function listen(server, host, port, announce) {
   server.listen(port, host, () => announce(server.address().port));
 }
 
-listen(createWebServer({ workbench, dataDirectory, lanInterfaces, readingLinks, uploads, pluginWorkspaces }), host, port, actualPort => {
+listen(createWebServer({ workbench, dataDirectory, lanInterfaces, readingLinks, uploads, pluginWorkspaces, agentChat }), host, port, actualPort => {
   console.log(`电脑  http://127.0.0.1:${actualPort}/`);
   for (const { address } of lanInterfaces) console.log(`局域网  http://${address}:${actualPort}/`);
 });
 if (publicPortValue) {
-  listen(createWebServer({ workbench, dataDirectory, readingLinks, readingOnly: true, remoteWorkspace, uploads, pluginWorkspaces }), "127.0.0.1", publicPort,
+  listen(createWebServer({ workbench, dataDirectory, readingLinks, readingOnly: true, remoteWorkspace, uploads, pluginWorkspaces, agentChat }), "127.0.0.1", publicPort,
     actualPort => console.log(`公网转发端口  http://127.0.0.1:${actualPort}/`));
 }
 
@@ -66,6 +68,7 @@ function stop() {
   Promise.all(servers.map(server => new Promise(resolve => server.close(resolve)))).then(async () => {
     remoteWorkspace?.close();
     readingLinks?.close();
+    await agentChat.close();
     await workbench.close();
   }).catch(error => {
     console.error(error.message);
