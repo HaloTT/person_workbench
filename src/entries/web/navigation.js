@@ -721,7 +721,12 @@ function renderRoute() {
     if (link.getAttribute("href") === selected) link.setAttribute("aria-current", "page");
   }
   for (const group of menus.children) group.firstElementChild.classList.toggle("is-active", group.dataset.pluginId === id);
-  document.title = page ? `${page.title} · ${plugin.title} · 个人工作台` : homeTitle;
+  const library = !id && location.hash === "#library";
+  const enteringLibrary = library && $("library").hidden;
+  $("top").hidden = library;
+  $("library").hidden = !library;
+  if (enteringLibrary) document.dispatchEvent(new Event("workbench:library"));
+  document.title = page ? `${page.title} · ${plugin.title} · 个人工作台` : library ? "资料库 · 个人工作台" : homeTitle;
   if (!id) {
     discardPendingFrame();
     activeFrame?.remove();

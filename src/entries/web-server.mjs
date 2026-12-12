@@ -41,6 +41,9 @@ const assets = new Map([
   ["/plugin-live.js", [new URL("./web/plugin-live.js", import.meta.url), "text/javascript"]],
   ["/wechat-compose.js", [new URL("./web/wechat-compose.js", import.meta.url), "text/javascript"]],
   ["/task-history.js", [new URL("./web/task-history.js", import.meta.url), "text/javascript"]],
+  ["/library.js", [new URL("./web/library.js", import.meta.url), "text/javascript"]],
+  ["/library-comparisons.js", [new URL("./web/library-comparisons.js", import.meta.url), "text/javascript"]],
+  ["/library.css", [new URL("./web/library.css", import.meta.url), "text/css"]],
   ["/goal-evidence.js", [new URL("./web/goal-evidence.js", import.meta.url), "text/javascript"]],
   ["/video-notes/note-reference.js", [new URL("../video-notes/note-reference.js", import.meta.url), "text/javascript"]],
   ["/goal-progress.js", [new URL("./web/goal-progress.js", import.meta.url), "text/javascript"]],
@@ -183,6 +186,10 @@ async function sendReadingPage(res, workbench, id, url, { ownerAccess, readingLi
   if (ownerAccess && workbench.readingFeedback) page = renderReadingFeedbackPanel(page, id, Boolean(workbench.readingFeedback.savePersonalText));
   if (ownerAccess && workbench.renameVideoNote) page = renderReadingTitleEditor(page, id);
   if (ownerAccess && workbench.topics) page = renderReadingTopics(page, id);
+  if (ownerAccess && workbench.library && page.includes('id="personalPoints"')) {
+    page = page.replace("</head>", `<link rel="stylesheet" href="/library.css">
+      <script type="module" src="/library-comparisons.js" data-library-task="${id}"></script></head>`);
+  }
   return response(res, 200, "text/html", page);
 }
 
@@ -584,6 +591,16 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
           }
           return json(res, topics.save(await jsonBody(req)));
         }
+      }
+      if (workbench.library && (pathname === "/api/library/search" || pathname === "/api/library/comparisons")) {
+        if (req.method !== "POST" && !(pathname.endsWith("/comparisons") && req.method === "PUT")) {
+          throw error(405, "请从本人资料库查询或纠正。");
+        }
+        if (req.headers["content-type"]?.split(";", 1)[0] !== "application/json") throw error(415, "请使用资料库表单。");
+        const input = await jsonBody(req);
+        if (pathname.endsWith("/search")) return json(res, workbench.library.search(input));
+        if (req.method === "PUT") return json(res, workbench.library.correct(input ?? {}));
+        return json(res, workbench.library.comparisons(input?.task_id));
       }
       if (pathname === "/api/goals") {
         if (req.method === "GET") return json(res, { goals: await workbench.listGoals() });

@@ -11,6 +11,8 @@
   <link rel="stylesheet" href="/topics.css">
   <script type="module" src="/topics.js"></script>
   <link rel="stylesheet" href="/goal-progress.css">
+  <link rel="stylesheet" href="/library.css">
+  <script type="module" src="/library.js"></script>
   <script src="/appearance.js" defer></script>
   <script type="module" src="/navigation.js"></script>
   <script type="module" src="/app.js"></script>
@@ -182,6 +184,7 @@
       <nav aria-label="工作台导航">
         <span class="rail-label">工作区</span>
         <a class="rail-link" href="/" aria-current="page"><span class="rail-icon" aria-hidden="true">⌂</span>工作台首页</a>
+        <a class="rail-link" href="/#library"><span class="rail-icon" aria-hidden="true">▥</span>资料库</a>
         <a class="rail-link" href="/#history"><span class="rail-icon rail-icon--list" aria-hidden="true"></span>最近任务</a>
         <a class="rail-link" href="/#dashboard"><span class="rail-icon rail-icon--chart" aria-hidden="true"></span>图表看板</a>
         <a class="rail-link" href="/#goals"><span class="rail-icon" aria-hidden="true">◎</span>我的目标</a>
@@ -297,6 +300,32 @@
         <button type="button" class="text-btn" id="history-next">下一页</button>
       </nav>
     </section>
+  </main>
+  <main id="library" aria-labelledby="library-title" tabindex="-1" hidden>
+    <header class="home-intro"><h1 id="library-title">资料库</h1><button type="button" class="text-btn" id="library-clear">清空条件</button></header>
+    <form class="home-card wb-glass" id="library-form" role="search" autocomplete="off" method="post">
+      <div class="library-search">
+        <input name="query" id="library-query" type="search" maxlength="300" aria-label="资料关键词" placeholder="搜片段、笔记、问答…">
+        <button class="btn primary" type="submit">搜索</button>
+      </div>
+      <div class="library-filters">
+        <label>目标<select name="goal"><option value="">全部目标</option></select></label>
+        <label>来源<select name="source"><option value="">全部来源</option></select></label>
+        <label>标签<select name="tag"><option value="">全部标签</option></select></label>
+        <label>阅读状态<select name="read"><option value="">不限</option><option value="read">已读</option><option value="unread">未读</option></select></label>
+        <label>归档起日<input name="from" type="date"></label>
+        <label>归档止日<input name="to" type="date"></label>
+        <label>资料类型<select name="kind"><option value="">全部类型</option></select></label>
+      </div>
+    </form>
+    <p class="form-message" id="library-status" role="status"></p>
+    <button class="text-btn" type="button" id="library-retry" hidden>重新查询</button>
+    <div id="library-results"></div>
+    <nav id="library-pages" aria-label="资料库分页" hidden>
+      <button class="btn secondary" type="button" id="library-prev">上一页</button>
+      <span id="library-page"></span>
+      <button class="btn secondary" type="button" id="library-next">下一页</button>
+    </nav>
   </main>
   <main id="plugin-workspace" class="plugin-workspace" tabindex="-1">
     <div class="plugin-status" id="plugin-status">

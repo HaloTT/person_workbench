@@ -41,6 +41,7 @@ async function writeArtifact(path, content) {
 }
 
 export function createWorkbench({ store, dataDirectory, extractShareUrl, resolveSource, transcribe, summarize,
+  library,
   autoSummarizeUploads = false, personalizationContext, recommend, goalInterviews, readingFeedback, searchKnowledge, rememberKnowledgeAnswer, discoverySearch,
   enableDiscovery = false, makeUploadRendition, now = Date.now }) {
   const activeJobs = new Map();
@@ -437,5 +438,6 @@ export function createWorkbench({ store, dataDirectory, extractShareUrl, resolve
     saveVideoStorage: store.uploadMedia.saveSettings, listGoals: store.goals.list, saveGoal: store.goals.save,
     getGoalEvidence: (goalId, query) => readGoalEvidence(store, goalId, query),
     goalProgress: store.goalProgress,
+    library,
     getGoalInterview: goalInterviews?.get, advanceGoalInterview: goalInterviews?.advance, readingFeedback, videoDiscovery, close };
 }
