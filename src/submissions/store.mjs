@@ -7,6 +7,7 @@ import { createMasteryStore } from "../knowledge/mastery.mjs";
 import { createReadingFeedbackStore } from "../knowledge/reading-feedback.mjs";
 import { openVideoDiscoveryStore } from "./video-discoveries.mjs";
 import { createUploadMediaStore } from "./upload-media-store.mjs";
+import { createNoteRevisionStore } from "./note-revision-store.mjs";
 import { createArchivedNoteQuery } from "./archived-notes.mjs";
 
 const leaseDuration = 60 * 1000;
@@ -388,6 +389,7 @@ export function openStore(path) {
     goals: createGoalStore(db),
     mastery: createMasteryStore(db, findById, transaction),
     readingFeedback: createReadingFeedbackStore(db),
+    noteRevisions: createNoteRevisionStore(db, transaction),
     findByShareUrl, findById, findBySource, listRecent, findPendingUploadSummary,
     nextWechatUploadResult: () => pendingWechatUploadResult.get(),
     markWechatUploadResultQueued: id => queuedWechatUploadResult.run(id),

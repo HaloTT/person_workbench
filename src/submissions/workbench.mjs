@@ -7,6 +7,7 @@ import { readGoalEvidence } from "../knowledge/goals.mjs";
 import { renderVideoNote, validatePersonalPoints, validateVideoNote } from "../video-notes/render.mjs";
 import { createVideoDiscovery } from "./video-discoveries.mjs";
 import { archivedNoteView } from "./archived-notes.mjs";
+import { createNoteRevisions } from "./note-revisions.mjs";
 import { createUploadArchive } from "./upload-archive.mjs";
 import { dayMs, defaultRetentionDays } from "./upload-media-store.mjs";
 
@@ -419,6 +420,7 @@ export function createWorkbench({ store, dataDirectory, extractShareUrl, resolve
 
   return { submitVideo, submitUpload, getVideoTask, saveVideoNote, renameVideoNote, renderReadingPage, exportReadingPage,
     nextWechatUploadResult: store.nextWechatUploadResult, markWechatUploadResultQueued: store.markWechatUploadResultQueued,
+    noteRevisions: createNoteRevisions({ store, dataDirectory }),
     readArchivedNote, listArchivedNotes: store.listArchivedNotes, searchKnowledge, rememberKnowledgeAnswer, listTasks, listReadingNotes, retryTask, summarizeTask, deleteTask,
     getTranscript, getUpload, pruneExpiredUploads, videoStorage: store.uploadMedia.settings,
     saveVideoStorage: store.uploadMedia.saveSettings, listGoals: store.goals.list, saveGoal: store.goals.save,
