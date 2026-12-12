@@ -19,6 +19,7 @@ export function setupWorkspaceShortcuts({ createGoal, refreshTasks }) {
   const modifier = isApple ? "Meta" : "Control";
   const keyLabel = key => isApple ? `⌘⌥ ${key}` : `Ctrl Alt ${key}`;
   let mode;
+  let submissionOnly = false;
   let previousFocus = opener;
   let choices = [];
   let visible = [];
@@ -32,17 +33,18 @@ export function setupWorkspaceShortcuts({ createGoal, refreshTasks }) {
     { key: "2", mark: "▥", style: "command-dashboard", label: "图表看板", hint: "查看任务与投递来源分布", route: "/#dashboard", terms: "统计 dashboard chart" },
     { key: "3", mark: "◎", label: "我的目标", route: "/#goals", terms: "goal 学习 知识" },
     { key: "4", mark: "▤", label: "微信会话", run: () => openWechat(), terms: "微信助手 聊天 消息 wechat" },
-    { key: "5", mark: "⚙", label: "工作台设置", run: () => document.querySelector(".wb-settings-toggle").click(), terms: "界面 主题 深色 浅色 透明度 视频与存储 原片保留 settings" },
+    { key: "5", mark: "⚙", label: "工作台设置", run: () => $("settings").hidden ? document.querySelector(".wb-settings-toggle").click() : $("settings").focus(), terms: "界面 主题 深色 浅色 透明度 视频与存储 原片保留 settings" },
     { mark: "▥", label: "搜资料", hint: "找片段、我的笔记、问答与推荐对照", terms: "资料库 搜索 检索 知识 library", run: () => {
       openWorkspaceRoute("/#library");
       $("library-query").focus();
     } },
     { mark: "▤", label: "知识库", hint: "查主题、问资料或审阅知识更新", route: "/#wiki", terms: "wiki 知识图谱 来源 问答" },
+    { mark: "▤", label: "知识整理", route: "/#knowledge", terms: "主题 来源检查 待核实" },
+    { mark: "⊞", label: "全部插件", route: "/#plugins", terms: "插件 固定 手机 导航" },
     { mark: "＋", label: "新增目标", run: createGoal, terms: "新建 创建 goal" },
     { mark: "↻", label: "刷新任务", run: () => {
-      const alreadyHome = location.pathname === "/";
-      openWorkspaceRoute("/#history");
-      if (alreadyHome) refreshTasks();
+      if (!$("task-records").hidden) refreshTasks();
+      else openWorkspaceRoute("/#history");
     }, terms: "更新 reload refresh" },
     { mark: "⚙", label: "微信助手设置", run: () => openWechat(true), terms: "能力 开关 wechat settings" },
     { mark: "⌂", label: "工作台首页", route: "/", terms: "返回 home" },
@@ -50,7 +52,8 @@ export function setupWorkspaceShortcuts({ createGoal, refreshTasks }) {
 
   function commands() {
     let key = 6;
-    return [...actions, ...workspacePluginPages().map(page => ({
+    const favorites = $("batch-link").hidden ? [] : [{ mark: "☷", label: "收藏投递", hint: "预览收藏夹并勾选作品", route: "/#batches", terms: "批次 抖音" }];
+    return [...actions, ...favorites, ...workspacePluginPages().map(page => ({
       key: page.overview || key > 9 ? undefined : String(key++),
       mark: "◇", label: page.title, hint: page.plugin, route: page.path, terms: page.id,
     }))];
@@ -101,7 +104,8 @@ export function setupWorkspaceShortcuts({ createGoal, refreshTasks }) {
   }
 
   function loadChoices() {
-    choices = commands().map((action, index) => {
+    const items = commands().filter(action => !submissionOnly || action.mode || action.route === "/#batches");
+    choices = items.map((action, index) => {
       const option = element("li", "submission-command");
       option.id = `workspace-command-${index}`;
       option.setAttribute("role", "option");
@@ -129,7 +133,7 @@ export function setupWorkspaceShortcuts({ createGoal, refreshTasks }) {
     $("submission-menu").hidden = !menu;
     $("submission-forms").hidden = menu;
     $("submission-back").hidden = menu;
-    $("submission-title").textContent = menu ? "快捷操作" : "新建投递";
+    $("submission-title").textContent = menu && !submissionOnly ? "快捷操作" : "新建投递";
     $("submission-upload").hidden = mode !== "upload";
     $("submission-link").hidden = mode !== "link";
     if (menu) {
@@ -144,13 +148,14 @@ export function setupWorkspaceShortcuts({ createGoal, refreshTasks }) {
     panel.scrollTop = 0;
   }
 
-  function open() {
+  function open(next = "menu", submit = false) {
     if (panel.open) return;
     closeGuide();
     previousFocus = document.activeElement;
     search.value = "";
+    submissionOnly = submit;
     panel.showModal();
-    show();
+    show(next);
   }
 
   function select(action) {
@@ -164,7 +169,23 @@ export function setupWorkspaceShortcuts({ createGoal, refreshTasks }) {
 
   if (isApple) $("submission-key").textContent = "⌘ K";
   opener.setAttribute("aria-keyshortcuts", `${modifier}+K`);
-  for (const button of [opener, $("open-submission")]) button.addEventListener("click", open);
+  opener.addEventListener("click", () => open());
+  for (const button of [$("open-submission"), $("mobile-submission")]) {
+    button.addEventListener("click", () => open("menu", true));
+  }
+  document.addEventListener("home:submit", ({ detail }) => {
+    if (panel.open || !["link", "upload"].includes(detail?.mode)) return;
+    open(detail.mode, true);
+    if (detail.mode === "link" && detail.text?.trim()) {
+      $("share-text").value = detail.text;
+      $("link-form").requestSubmit();
+    }
+  });
+  document.addEventListener("workbench:board", () => {
+    if (!panel.open || mode !== "menu") return;
+    const hasBatch = choices.some(item => item.action.route === "/#batches");
+    if (hasBatch !== !$("batch-link").hidden) loadChoices();
+  });
   $("submission-close").addEventListener("click", () => panel.close());
   $("submission-back").addEventListener("click", () => show());
   search.addEventListener("input", filter);

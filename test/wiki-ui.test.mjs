@@ -101,7 +101,8 @@ for (const width of [1280, 360]) {
     await check("overview");
     await click(wiki.getByText("知识增长与覆盖情况"));
     await check("growth");
-    await click(tab.locator(".wb-settings-toggle"));
+    await click(tab.locator("#open-shortcuts"));
+    await click(tab.locator("#submission-commands").getByText("工作台设置"));
     await click(tab.locator('.wb-mode-switch label:has([value="dark"])'));
     await tab.keyboard.press("Escape");
     assert.equal(await tab.locator("html").getAttribute("data-wb-theme"), "dark");

@@ -146,7 +146,7 @@ async function fixture(t) {
       errors.push(req.method() + " " + url.pathname);
       return route.abort();
     });
-    await page.goto(origin);
+    await page.goto(origin + "/#history");
     return page;
   }
   return { db, store, plan, receiver, viewer, errors, attempts, retries, read, pending, device };

@@ -39,7 +39,7 @@ async function check(browser, width) {
   const fits = async () => assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   try {
     const origin = "http://127.0.0.1:" + server.address().port;
-    await page.goto(origin);
+    await page.goto(origin + "/#history");
     await page.waitForSelector("#pending-tasks .task");
     await fits();
     assert.equal(await page.textContent("#pending-count"), "2");

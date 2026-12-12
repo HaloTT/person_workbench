@@ -107,7 +107,7 @@ for (const width of [1280, 360]) {
     const panel = tab.locator("#agent-panel");
     const ball = tab.locator("#agent-launcher");
     const wechat = tab.locator(".masthead #wechat-launcher");
-    await tab.goto(url);
+    await tab.goto(url + "/#history");
     await tab.locator("#history").scrollIntoViewIfNeeded();
     const { y } = await wechat.boundingBox();
     assert.ok(y >= 0 && y < 50);

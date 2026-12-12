@@ -11,7 +11,7 @@ const status = $("wiki-status");
 const refresh = $("wiki-refresh");
 const sections = [
   ["", "概览"], ["topics", "主题"], ["ask", "问答"], ["map", "知识图谱"],
-  ["sources", "来源资料"], ["review", "待确认"], ["history", "更新历史"], ["tools", "维护"]
+  ["sources", "来源资料"], ["review", "待确认"], ["history", "更新历史"], ["knowledge", "知识整理"], ["tools", "维护"]
 ];
 const href = key => key ? "/#wiki/" + key : "/#wiki";
 let data;
@@ -32,7 +32,7 @@ function route() {
 function menu(section) {
   const active = section === "page" ? "topics" : section === "source" ? "sources" : section;
   nav.replaceChildren(...sections.map(([key, label]) => {
-    const tab = link(label, href(key), "wk-tab");
+    const tab = link(label, key === "knowledge" ? "/#knowledge" : href(key), "wk-tab");
     if (key === active) tab.setAttribute("aria-current", "page");
     if (key === "review" && data?.reviews.length) tab.append(element("span", "wk-counter", data.reviews.length));
     return tab;

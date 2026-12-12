@@ -101,6 +101,7 @@ async function check(browser, width, directory, onExit) {
     assert.equal(pluginWorkspaces.length, plugins.length);
     assert.ok(pluginWorkspaces.every(plugin => !plugin.unavailable && plugin.pages.length));
     await page.goto(root);
+    await linkTo("history");
     await find("#tasks .task").first().waitFor();
     await linkTo("library");
     await find("#library-query").fill("仅本人检索");
@@ -117,9 +118,13 @@ async function check(browser, width, directory, onExit) {
     await linkTo("wiki");
     assert.equal(await find("#library").isVisible(), false);
     await find("#wiki-content > *").first().waitFor();
-    await linkTo("knowledge");
+    await find('#wiki-nav a[href="/#knowledge"]').click();
+    await find("#knowledge").waitFor();
     assert.equal(await find("#wiki").isVisible(), false);
-    await linkTo("batches");
+    await linkTo("history");
+    await find("#batch-link").click();
+    await find("#batches").waitFor();
+    await fits("batches");
     await linkTo("history");
 
     await fits("历史任务");

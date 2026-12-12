@@ -19,7 +19,10 @@
   <link rel="stylesheet" href="/agent.css">
   <link rel="stylesheet" href="/agent-attachments.css">
   <link rel="stylesheet" href="/agent-tools.css">
+  <link rel="stylesheet" href="/workspace-pages.css">
+  <link rel="stylesheet" href="/home.css">
   <script type="module" src="/navigation.js"></script>
+  <script type="module" src="/home.js"></script>
   <link rel="stylesheet" href="/storage.css">
   <script type="module" src="/storage.js"></script>
   <script type="module" src="/app.js"></script>
@@ -41,7 +44,6 @@
           <span id="wechat-unread" class="unread-count" aria-hidden="true" hidden></span>
         </button>
         <form id="remote-logout" method="post" action="/session/logout" hidden><button class="text-btn" type="submit">退出</button></form>
-        <button class="rail-toggle" type="button" aria-expanded="false" aria-controls="workspace-nav" disabled>菜单</button>
       </div>
     </div>
   </header>
@@ -206,63 +208,39 @@
   <div class="workspace-shell">
     <aside class="workspace-rail wb-glass" id="workspace-nav">
       <nav aria-label="工作台导航">
-        <span class="rail-label">工作区</span>
-        <a class="rail-link" href="/" aria-current="page"><span class="rail-icon" aria-hidden="true">⌂</span>工作台首页</a>
-        <a class="rail-link" href="/#agent"><span class="rail-icon" aria-hidden="true">✦</span>Agent 对话</a>
-        <a class="rail-link" href="/#library"><span class="rail-icon" aria-hidden="true">▥</span>资料库</a>
-        <a class="rail-link" href="/#history"><span class="rail-icon rail-icon--list" aria-hidden="true"></span>最近任务</a>
-        <a class="rail-link" href="/#batches" id="batch-link" hidden><span class="rail-icon" aria-hidden="true">☷</span>收藏投递</a>
-        <a class="rail-link" href="/#dashboard"><span class="rail-icon rail-icon--chart" aria-hidden="true"></span>图表看板</a>
-        <a class="rail-link" href="/#goals"><span class="rail-icon" aria-hidden="true">◎</span>我的目标</a>
+        <button id="open-submission" class="btn primary compose-button" type="button" aria-haspopup="dialog" aria-controls="submission-panel"><span aria-hidden="true">＋</span> 新建投递</button>
+        <a class="rail-link" href="/" aria-current="page"><svg class="rail-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 10 12 3l9 7v10H3Z M9 20v-7h6v7"/></svg>首页</a>
+        <a class="rail-link" href="/#library"><svg class="rail-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 4v16m5-16v16m5-15 6 14"/></svg>资料库</a>
         <a class="rail-link" href="/#wiki"><span class="rail-icon" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M2 3q5-1 8 2 3-3 8-2v13q-5-1-8 1-3-2-8-1zM10 5v12"/></svg></span>知识库</a>
-        <a class="rail-link" href="/#knowledge"><span class="rail-icon" aria-hidden="true">▤</span>知识整理</a>
+        <a class="rail-link" href="/#goals"><svg class="rail-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-9-9m4 9a4 4 0 1 1-4-4m0 4 9-9"/></svg>我的目标</a>
+        <a class="rail-link" href="/#agent"><svg class="rail-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 2Q13 11 22 12 13 13 12 22 11 13 2 12 11 11 12 2Z"/></svg>AI 助手</a>
         <div id="plugin-menus"></div>
+        <a class="rail-link" href="/#plugins"><svg class="rail-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z"/></svg>全部插件</a>
+        <a class="rail-link" href="/#history"><span class="rail-icon rail-icon--list" aria-hidden="true"></span>任务<span class="nav-count" data-task-count hidden></span></a>
+        <a class="rail-link" href="/#settings"><svg class="rail-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M10 3h4l1 3 3-1 2 4-2 2v2l2 2-2 4-3-1-1 3h-4l-1-3-3 1-2-4 2-2v-2L4 9l2-4 3 1zM15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0"/></svg>设置</a>
       </nav>
     </aside>
   <main id="storage" hidden tabindex="-1" aria-label="存储与备份"></main>
   <main id="top" tabindex="-1">
-    <header class="intro home-intro">
-      <div><h1>工作台首页</h1><p id="home-date"></p></div>
-      <button id="open-submission" class="btn primary compose-button" type="button" aria-haspopup="dialog" aria-controls="submission-panel"><span aria-hidden="true">＋</span> 新建投递</button>
-    </header>
-    <section class="home-overview" aria-label="工作台概览">
-      <p id="overview-status" class="form-message" role="status" hidden></p>
-      <div class="home-queues" id="home-queues" tabindex="-1">
-        <section class="home-card wb-glass" aria-labelledby="pending-title">
-          <div class="home-card-head"><span class="home-section-icon pending-icon" aria-hidden="true">◇</span><h2 id="pending-title">待处理</h2><span id="pending-count" class="home-count" aria-hidden="true"></span><a class="home-all" href="#history" aria-label="从最近任务查看全部待处理任务">查看全部 <span aria-hidden="true">→</span></a></div>
-          <p id="pending-notice" class="home-empty">正在读取任务…</p>
-          <ul class="tasks home-tasks" id="pending-tasks" aria-label="待处理任务"></ul>
-        </section>
-        <section class="home-card wb-glass" aria-labelledby="running-title">
-          <div class="home-card-head"><span class="home-section-icon running-icon" aria-hidden="true">∿</span><h2 id="running-title">正在运行</h2><span id="running-count" class="home-count" aria-hidden="true"></span><a class="home-all" href="#history" aria-label="从最近任务查看全部正在运行任务">查看全部 <span aria-hidden="true">→</span></a></div>
-          <p id="running-notice" class="home-empty">正在读取任务…</p>
-          <ul class="tasks home-tasks" id="running-tasks" aria-label="正在运行的任务"></ul>
-        </section>
-      </div>
-      <section class="home-card home-activity wb-glass" aria-labelledby="activity-title">
-        <div class="home-card-head"><span class="home-section-icon activity-icon" aria-hidden="true">◷</span><h2 id="activity-title">今天做了什么</h2></div>
-        <p id="activity-notice" class="home-empty">正在读取今日活动…</p>
-        <ol id="today-activity" class="home-activity-list"></ol>
-      </section>
-    </section>
-    <section class="history home-card home-dashboard wb-glass" id="dashboard" aria-labelledby="dashboard-title" tabindex="-1">
-      <div class="home-card-head"><span class="home-section-icon activity-icon rail-icon--chart" aria-hidden="true"></span><h2 id="dashboard-title">图表看板</h2></div>
-      <div class="dashboard-body">
-        <p class="dashboard-context">全部投递 · 每条按笔记处理进度统计一次</p>
-        <p class="dashboard-context" id="archive-metrics" hidden></p>
-        <p id="dashboard-notice" class="home-empty">正在读取任务…</p>
-        <div id="dashboard-content" hidden>
-          <dl class="dashboard-metrics" id="dashboard-metrics"></dl>
-          <div class="dashboard-controls" role="group" aria-label="图表维度">
-            <button type="button" data-chart="statuses" aria-pressed="true">任务状态</button>
-            <button type="button" data-chart="sources" aria-pressed="false">投递来源</button>
-          </div>
-          <ul class="dashboard-bars" id="dashboard-bars" aria-label="统计图表"></ul>
-        </div>
-      </div>
-    </section>
-    <section class="goals home-card wb-glass" id="goals" aria-labelledby="goals-title">
-      <div class="history-head"><h2 id="goals-title">我的目标</h2><button id="new-goal" class="btn secondary" type="button" aria-controls="goal-form" aria-expanded="false" disabled>新增目标</button></div>
+    <p id="home-date" hidden></p>
+    <div id="home-composer"></div>
+  </main>
+  <main id="settings" class="workspace-page" tabindex="-1" hidden>
+    <header class="home-intro"><h1>设置</h1></header>
+    <div id="settings-content" class="home-card wb-glass wb-settings-panel"></div>
+  </main>
+  <main id="plugins" class="workspace-page" tabindex="-1" hidden>
+    <header class="home-intro"><h1>全部插件</h1></header>
+    <label class="mobile-entry-picker home-card wb-glass" for="mobile-entry">手机底栏快捷入口
+      <select id="mobile-entry" disabled></select>
+    </label>
+    <p id="plugin-list-status" role="status">正在读取已安装的插件…</p>
+    <p id="navigation-status" class="form-message" role="status" hidden></p>
+    <div id="plugin-list"></div>
+  </main>
+  <main id="goals-page" class="workspace-page" tabindex="-1" hidden>
+    <section class="goals home-card wb-glass" id="goals" tabindex="-1" aria-labelledby="goals-title">
+      <div class="history-head"><h1 id="goals-title">我的目标</h1><button id="new-goal" class="btn secondary" type="button" aria-controls="goal-form" aria-expanded="false" disabled>新增目标</button></div>
       <p class="goal-intro">在目标对话中确认计划后，选择当前阶段并记录实践。阶段完成由你确认，已读和收藏不计入掌握证据。</p>
       <form id="goal-form" class="goal-editor" hidden>
         <fieldset id="goal-fields">
@@ -299,6 +277,9 @@
       <button id="reload-goals" type="button" class="text-btn" hidden>重新读取目标</button>
       <ul id="goal-list" class="tasks" aria-label="已保存的目标"></ul>
     </section>
+  </main>
+  <main id="knowledge-page" class="workspace-page" tabindex="-1" hidden>
+    <header class="home-intro"><h1>知识库</h1><a href="/#wiki">返回知识库</a></header>
     <section id="knowledge" class="home-card wb-glass topic-ui" aria-labelledby="topics-title" tabindex="-1">
       <div class="history-head"><h2 id="topics-title">知识整理</h2><button type="button" id="topics-reload">刷新</button></div>
       <div class="topic-actions" role="group" aria-label="整理视图">
@@ -309,8 +290,17 @@
       <p id="topics-status" role="status">从笔记中的重点片段或逐字稿选择「整理到主题」。</p>
       <div id="topics-content"></div>
     </section>
+  </main>
+  <main id="task-page" class="workspace-page" tabindex="-1" hidden>
+    <header class="home-intro"><h1>任务</h1><button id="refresh" class="text-btn" type="button">刷新</button></header>
+    <nav id="task-nav" aria-label="任务导航">
+      <a href="/#history">任务记录</a>
+      <a href="/#dashboard">图表看板</a>
+      <a href="/#batches" id="batch-link" hidden>收藏投递</a>
+    </nav>
+    <div id="task-records" hidden>
     <section class="history home-card wb-glass" id="history" aria-labelledby="history-title" tabindex="-1">
-      <div class="history-head"><h2 id="history-title">最近任务</h2><button id="refresh" class="text-btn" type="button">刷新</button></div>
+      <div class="history-head"><h2 id="history-title">最近任务</h2></div>
       <div class="history-toolbar">
         <div id="task-filters" class="dashboard-controls" role="group" aria-label="筛选任务">
           <button type="button" data-filter="all" aria-pressed="true">全部</button>
@@ -328,6 +318,45 @@
         <button type="button" class="text-btn" id="history-next">下一页</button>
       </nav>
     </section>
+    <section class="home-overview" aria-label="工作台概览">
+      <p id="overview-status" class="form-message" role="status" hidden></p>
+      <div class="home-queues" id="home-queues" tabindex="-1">
+        <section class="home-card wb-glass" aria-labelledby="pending-title">
+          <div class="home-card-head"><span class="home-section-icon pending-icon" aria-hidden="true">◇</span><h2 id="pending-title">待处理</h2><span id="pending-count" class="home-count" aria-hidden="true"></span><a class="home-all" href="#history" aria-label="从最近任务查看全部待处理任务">查看全部 <span aria-hidden="true">→</span></a></div>
+          <p id="pending-notice" class="home-empty">正在读取任务…</p>
+          <ul class="tasks home-tasks" id="pending-tasks" aria-label="待处理任务"></ul>
+        </section>
+        <section class="home-card wb-glass" aria-labelledby="running-title">
+          <div class="home-card-head"><span class="home-section-icon running-icon" aria-hidden="true">∿</span><h2 id="running-title">正在运行</h2><span id="running-count" class="home-count" aria-hidden="true"></span><a class="home-all" href="#history" aria-label="从最近任务查看全部正在运行任务">查看全部 <span aria-hidden="true">→</span></a></div>
+          <p id="running-notice" class="home-empty">正在读取任务…</p>
+          <ul class="tasks home-tasks" id="running-tasks" aria-label="正在运行的任务"></ul>
+        </section>
+      </div>
+      <section class="home-card home-activity wb-glass" aria-labelledby="activity-title">
+        <div class="home-card-head"><span class="home-section-icon activity-icon" aria-hidden="true">◷</span><h2 id="activity-title">今天做了什么</h2></div>
+        <p id="activity-notice" class="home-empty">正在读取今日活动…</p>
+        <ol id="today-activity" class="home-activity-list"></ol>
+      </section>
+    </section>
+    </div>
+    <section class="history home-card home-dashboard wb-glass" id="dashboard" aria-labelledby="dashboard-title" tabindex="-1">
+      <div class="home-card-head"><span class="home-section-icon activity-icon rail-icon--chart" aria-hidden="true"></span><h2 id="dashboard-title">图表看板</h2></div>
+      <div class="dashboard-body">
+        <p class="dashboard-context">全部投递 · 每条按笔记处理进度统计一次</p>
+        <p class="dashboard-context" id="archive-metrics" hidden></p>
+        <p id="dashboard-notice" class="home-empty">正在读取任务…</p>
+        <div id="dashboard-content" hidden>
+          <dl class="dashboard-metrics" id="dashboard-metrics"></dl>
+          <div class="dashboard-controls" role="group" aria-label="图表维度">
+            <button type="button" data-chart="statuses" aria-pressed="true">任务状态</button>
+            <button type="button" data-chart="sources" aria-pressed="false">投递来源</button>
+          </div>
+          <ul class="dashboard-bars" id="dashboard-bars" aria-label="统计图表"></ul>
+        </div>
+      </div>
+    </section>
+    <div id="task-batches" hidden>
+      <p id="batch-availability" class="form-message" role="status">正在检查收藏投递是否可用…</p>
     <section class="history home-card wb-glass" id="batches" aria-labelledby="batch-title" tabindex="-1" hidden>
       <div class="history-head"><h2 id="batch-title">收藏投递</h2><button id="batch-refresh" class="text-btn" type="button">刷新记录</button></div>
       <form id="batch-preview">
@@ -360,6 +389,7 @@
         <button id="batch-older" class="text-btn" type="button" hidden>更早批次</button>
       </div>
     </section>
+    </div>
   </main>
   <main id="library" aria-labelledby="library-title" tabindex="-1" hidden>
     <header class="home-intro"><h1 id="library-title">资料库</h1><button type="button" class="text-btn" id="library-clear">清空条件</button></header>
@@ -423,5 +453,14 @@
     </div>
   </main>
   </div>
+  <nav id="mobile-nav" class="wb-glass" aria-label="手机导航">
+    <a href="/"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10 12 3l9 7v10H3Z M9 20v-7h6v7"/></svg>首页</a>
+    <a href="/#library"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4v16m5-16v16m5-15 6 14"/></svg>资料库</a>
+    <button id="mobile-submission" type="button" aria-label="新建投递" aria-haspopup="dialog" aria-controls="submission-panel"><span aria-hidden="true">＋</span></button>
+    <a id="mobile-destination" href="/#wiki"><svg viewBox="0 0 24 24" aria-hidden="true"><path id="mobile-glyph" d="M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5Q17 3 12 6v14"/></svg><span id="mobile-label">知识库</span></a>
+    <button class="rail-toggle" type="button" aria-expanded="false" aria-controls="workspace-nav">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg>更多<span class="nav-count" data-task-count hidden></span>
+    </button>
+  </nav>
 </body>
 </html>

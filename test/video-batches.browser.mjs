@@ -105,7 +105,7 @@ for (const width of [1280, 360]) {
         }
         return route.continue();
       });
-      await page.goto(origin + "/");
+      await page.goto(origin + "/#history");
       const pending = page.locator("#pending-tasks .task-inbox").filter({ hasText: initial.query });
       await pending.waitFor();
       assert.equal(await page.locator("#tasks [data-discovery-row]").count(), 0);
@@ -310,7 +310,7 @@ for (const width of [1280, 360]) {
       }
     }
 
-    await page.goto(origin + (boardEnabled ? "/" : "/#history"));
+    await page.goto(origin + "/#history");
     const row = page.locator("#tasks [data-discovery-row='" + task.id + "']");
     if (boardEnabled) {
       const pending = page.locator("#pending-tasks .task").filter({ hasText: query });
@@ -331,7 +331,8 @@ for (const width of [1280, 360]) {
     assert.deepEqual(calls.folders, []);
     await row.scrollIntoViewIfNeeded();
     await checkLayout("history");
-    await click(page.locator(".wb-settings-toggle"));
+    await click(page.locator("#open-shortcuts"));
+    await click(page.locator("#submission-commands").getByText("工作台设置"));
     await click(page.locator("#wb-settings input[value=dark]"));
     await page.locator("html[data-wb-theme=dark]").waitFor();
     await click(page.getByLabel("关闭设置"));
@@ -377,8 +378,7 @@ for (const width of [1280, 360]) {
     await row.getByText("已完成 3/3").waitFor();
     assert.deepEqual(calls.summaries, ["101", "103", "102"]);
 
-    if (mobile) await click(page.locator(".rail-toggle"));
-    await click(page.locator("a[href='/#batches']"));
+    await click(page.locator("#batch-link"));
     await click(page.locator("#batch-preview button"));
     await page.locator("#batch-more").waitFor();
     await click(page.locator("#batch-options label").first());

@@ -138,6 +138,22 @@ function choose(files) {
   void preparation.select(file);
 }
 
+function showReceipt(id, text, result) {
+  const target = $(id);
+  message(target, text);
+  const reading = localLink(result?.reading_url, "阅读笔记");
+  if (reading) target.append(reading);
+  else {
+    const progress = element("button", "text-btn", "查看任务进度");
+    progress.type = "button";
+    progress.onclick = () => {
+      $("submission-panel").close("action");
+      openWorkspaceRoute("/#history");
+    };
+    target.append(progress);
+  }
+}
+
 async function submitVideoFile(file, options) {
   if (uploading || checkingResume) return false;
   uploading = true;
@@ -153,7 +169,7 @@ async function submitVideoFile(file, options) {
     resetTaskFilter();
     progress.onProgress(file.size);
     progress.onStatus("已上传");
-    message($("upload-message"), "视频已接收，将自动转录并生成阅读笔记。可在最近任务中查看进度。");
+    showReceipt("upload-message", "视频已接收，将自动转录并生成阅读笔记。");
     await refreshTasks();
     return true;
   } catch (error) {
@@ -188,7 +204,7 @@ async function resumeSavedUpload(entry) {
   try {
     if (await resumable.recover(entry)) {
       $("transfer").hidden = true;
-      message($("upload-message"), "视频已接收，可在最近任务中查看。");
+      showReceipt("upload-message", "视频已接收。");
       await refreshTasks();
     } else {
       file = await resumable.fileFor(entry);
@@ -250,6 +266,7 @@ async function editVideoStorage(method, retentionDays) {
   }
 }
 
+document.addEventListener("workbench:settings", () => editVideoStorage("GET"));
 document.addEventListener("click", event => {
   if (event.target.closest?.(".wb-settings-toggle")) void editVideoStorage("GET");
 });
@@ -313,10 +330,10 @@ $("link-form").addEventListener("submit", async (event) => {
     }
     resetTaskFilter();
     if ($("share-text").value.trim() === shareText) $("share-text").value = "";
-    message($("link-message"), result.discovery ? `视频任务 #搜${result.discovery.id} 已受理。` : "链接已接收，可在最近任务中查看。");
+    if (!result.discovery) showReceipt("link-message", "链接已接收。", result);
     if (result.discovery) {
       currentDiscovery = result.discovery.id;
-      $("submission-panel").close();
+      $("submission-panel").close("action");
       openWorkspaceRoute("/#history");
     }
     await refreshTasks();
@@ -1052,9 +1069,10 @@ $("dashboard").addEventListener("click", event => {
 
 function scheduleRefresh() {
   clearTimeout(timer);
-  if (document.hidden || $("top").hidden || document.body.classList.contains("plugin-shell")) return;
+  if (document.hidden) return;
   const active = board?.runningCount || board?.stats?.running || board?.stats?.archiveRunning;
-  timer = setTimeout(refreshTasks, active ? 2400 : 16000);
+  const watching = !$("task-page").hidden || !$("top").hidden;
+  timer = setTimeout(refreshTasks, active && watching ? 2400 : 16000);
 }
 
 function resetTaskFilter() {
@@ -1077,7 +1095,8 @@ async function showTaskPage(filter, page, focus) {
   historyFilter = filter;
   historyPage = page;
   pendingSearchFocus = currentDiscovery = focus;
-  openWorkspaceRoute(taskLocation());
+  taskRoute = taskLocation();
+  openWorkspaceRoute(taskRoute);
   await refreshTasks();
 }
 
@@ -1127,10 +1146,12 @@ async function refreshTasks() {
     historyPage = board.page;
     tasks = [...data.history, ...data.pending, ...data.running].filter(task => task.task_id);
     if (location.pathname === "/" && location.hash === "#history") {
-      history.replaceState(history.state, "", taskLocation());
+      taskRoute = taskLocation();
+      history.replaceState(history.state, "", taskRoute);
     }
     syncDiscoveryAvailability(data.searchEnabled);
     renderTasks();
+    document.dispatchEvent(new CustomEvent("workbench:board", { detail: board }));
     message($("overview-status"), data.wechatError ? "暂时无法读取微信待办，已显示其他任务。" : "", data.wechatError);
     showHistoryNotice();
     if (focus) {
@@ -1142,6 +1163,7 @@ async function refreshTasks() {
     if (sequence === refreshSequence) {
       message($("history-notice"), error.message, true);
       message($("overview-status"), error.message, true);
+      if (!board) message($("batch-availability"), error.message, true);
       if (!lastList) for (const id of ["pending-notice", "running-notice", "dashboard-notice"]) message($(id), "任务暂不可用。");
     }
   } finally {
@@ -1154,24 +1176,35 @@ async function refreshTasks() {
 
 $("refresh").addEventListener("click", refreshTasks);
 function refreshHome() {
-  if (document.hidden || $("top").hidden || document.body.classList.contains("plugin-shell")) return clearTimeout(timer);
-  if ($("goal-form").hidden && !savingGoal) goalsRequest = loadGoals();
+  if (document.hidden) return clearTimeout(timer);
+  if (!$("goals-page").hidden && $("goal-form").hidden && !savingGoal) goalsRequest = loadGoals();
   refreshTasks();
 }
 document.addEventListener("visibilitychange", refreshHome);
 document.addEventListener("workbench:home", refreshHome);
+let taskRoute;
 function restoreTaskPage() {
+  taskRoute = $("task-records").hidden ? undefined : location.pathname + location.search + location.hash;
+  if (!taskRoute) return;
   pendingSearchFocus = undefined;
-  if (location.pathname !== "/" || location.hash !== "#history") return;
   const params = new URLSearchParams(location.search);
   const filter = params.get("tasks");
   historyFilter = ["pending", "running", "complete"].includes(filter) ? filter : "all";
   historyPage = /^[1-9]\d{0,8}$/.test(params.get("page")) ? Number(params.get("page")) : 1;
 }
 restoreTaskPage();
-window.addEventListener("popstate", () => {
-  restoreTaskPage();
-  if (location.hash === "#history") refreshTasks();
+let lastView = document.querySelector(".workspace-shell > main:not([hidden])");
+document.addEventListener("workbench:route", () => {
+  const view = document.querySelector(".workspace-shell > main:not([hidden])");
+  const changed = lastView !== view;
+  lastView = view;
+  if (!$("task-records").hidden && taskRoute !== location.pathname + location.search + location.hash) {
+    restoreTaskPage();
+    refreshTasks();
+  } else if ($("task-records").hidden) {
+    taskRoute = undefined;
+    if (changed && (view === $("top") || view === $("goals-page") || view === $("task-page"))) refreshHome();
+  }
 });
 refreshHome();
 renderTodayActivity();

@@ -1,3 +1,4 @@
+import { setupWorkspacePages } from "./workspace-pages.js";
 import { setupWechatComposer, wechatComposerMarkup } from "./wechat-compose.js";
 import { setupWechatTasks, wechatTaskMarkup } from "./wechat-tasks.js";
 import { followLiveRegions } from "./plugin-live.js";
@@ -618,9 +619,7 @@ const agentLauncher = $("agent-launcher");
 const agentPage = $("agent-page");
 enableAgentLauncher(agentLauncher);
 
-const rail = document.querySelector(".workspace-rail");
-const toggle = document.querySelector(".rail-toggle");
-const menus = $("plugin-menus");
+const { setMenu, render, setPlugins, showError } = setupWorkspacePages({ $, element, pluginMenu });
 const pluginRegion = $("plugin-workspace");
 const pageStatus = $("plugin-status");
 const retry = $("plugin-retry");
@@ -647,21 +646,6 @@ export function workspacePluginPages() {
       path: `/plugins/${encodeURIComponent(plugin.id)}/${page.id}`,
     })));
 }
-
-function setMenu(open) {
-  rail.classList.toggle("is-open", open);
-  toggle.setAttribute("aria-expanded", String(open));
-}
-toggle.addEventListener("click", () => setMenu(toggle.getAttribute("aria-expanded") !== "true"));
-document.addEventListener("keydown", event => {
-  if (event.key === "Escape" && rail.classList.contains("is-open") && toggle.getClientRects().length) {
-    setMenu(false);
-    toggle.focus();
-  }
-});
-rail.addEventListener("click", event => {
-  if (event.target.closest("a")) setMenu(false);
-});
 
 function menuLink(href, title, className) {
   const link = document.createElement("a");
@@ -743,31 +727,20 @@ function showPluginFrame(path, title, { ownerForm, liveRegions }) {
 
 function renderRoute() {
   const [, id, pageId] = pluginPath.exec(location.pathname) || [];
-  const wasPlugin = document.body.classList.contains("plugin-shell");
   const wasWiki = !$("wiki").hidden;
   const wasLibrary = !$("library").hidden;
   const wasAgent = !agentPage.hidden;
-  const wiki = !id && /^#wiki(?:\/|$)/.test(location.hash);
-  const agent = !id && location.hash === "#agent";
-  const library = !id && location.hash === "#library";
-  const storage = !id && location.hash === "#storage";
-  $("wiki").hidden = !wiki;
-  $("library").hidden = !library;
-  $("top").hidden = wiki || library || storage || agent;
-  agentPage.hidden = !agent;
+  const plugin = pluginNavigation?.plugins.find(item => encodeURIComponent(item.id) === id);
+  const page = pageId ? plugin?.pages.find(item => item.id === pageId) : plugin?.pages[0];
+  const name = render(id, page?.id);
+  const wiki = !$("wiki").hidden;
+  const library = !$("library").hidden;
+  const agent = !agentPage.hidden;
   agentLauncher.hidden = agent;
   document.body.classList.toggle("agent-shell", agent);
   document.body.classList.toggle("plugin-shell", Boolean(id));
-  const plugin = pluginNavigation?.plugins.find(item => encodeURIComponent(item.id) === id);
-  const page = pageId ? plugin?.pages.find(item => item.id === pageId) : plugin?.pages[0];
-  const selected = id ? page && `/plugins/${id}/${page.id}` : wiki ? "/#wiki" : `/` + location.hash;
-  for (const link of rail.querySelectorAll("a[aria-current]")) link.removeAttribute("aria-current");
-  for (const link of rail.querySelectorAll("a")) {
-    if (link.getAttribute("href") === selected) link.setAttribute("aria-current", "page");
-  }
-  for (const group of menus.querySelectorAll(".rail-group")) group.firstElementChild.classList.toggle("is-active", group.dataset.pluginId === id);
-  const title = page ? `${page.title} · ${plugin.title}` : wiki ? "知识库" : library ? "资料库" : agent ? "Agent 对话" : "";
-  document.title = title ? `${title} · 个人工作台` : homeTitle;
+  const title = page ? page.title + " · " + plugin.title : name;
+  document.title = title ? title + " · 个人工作台" : homeTitle;
   if (wasAgent !== agent) window.dispatchEvent(new Event("agent:route"));
   if (library && !wasLibrary) document.dispatchEvent(new Event("workbench:library"));
   if (wiki || wasWiki) document.dispatchEvent(new Event("workbench:wiki"));
@@ -776,7 +749,6 @@ function renderRoute() {
     activeFrame?.remove();
     activeFrame = undefined;
     framePath = undefined;
-    if (!$("top").hidden && (wasPlugin || wasWiki || wasLibrary || wasAgent)) document.dispatchEvent(new Event("workbench:home"));
   } else if (page) {
     const ownerForm = pluginNavigation.remoteSession && page.remoteForm === true;
     const base = ownerForm ? "/api" : pluginNavigation.frameBase ?? "/api";
@@ -798,20 +770,16 @@ export function openWorkspaceRoute(path, focus = true) {
   setMenu(false);
   if (url.href !== location.href) history.pushState(null, "", url.href);
   renderRoute();
-  const target = !agentPage.hidden ? agentPage : !$("wiki").hidden ? $("wiki") : url.hash && document.getElementById(url.hash.slice(1));
-  if (target) target.scrollIntoView();
-  else window.scrollTo(0, 0);
-  if (focus) {
-    (url.pathname === "/" ? target || $("top") : pluginRegion).focus({ preventScroll: true });
-  }
+  window.scrollTo(0, 0);
+  if (focus) document.querySelector(".workspace-shell > main:not([hidden])")?.focus({ preventScroll: true });
   return true;
 }
 
 document.addEventListener("click", event => {
-  const link = event.target.closest(".workspace-rail a, a.brand, #wiki a[href^='/#']");
+  const link = event.target.closest(".workspace-rail a, #mobile-nav a, a.brand, #plugin-list a, #home-composer a, #task-nav a, #wiki a, #knowledge-page a");
   if (!link || event.defaultPrevented || event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey ||
       (link.target && link.target !== "_self")) return;
-  if (openWorkspaceRoute(link.href, Boolean(toggle.getClientRects().length))) event.preventDefault();
+  if (openWorkspaceRoute(link.href, event.detail === 0 || matchMedia("(max-width: 55rem)").matches)) event.preventDefault();
 });
 window.addEventListener("popstate", renderRoute);
 window.addEventListener("hashchange", renderRoute);
@@ -836,17 +804,12 @@ async function loadPluginNavigation() {
   try {
     pluginNavigation = await api("/api/workbench/plugins");
     logout.hidden = !pluginNavigation.remoteSession;
-    menus.replaceChildren(...pluginNavigation.plugins.map(pluginMenu));
+    setPlugins(pluginNavigation.plugins);
     renderRoute();
     document.dispatchEvent(new Event("workbench:plugins-loaded"));
   } catch {
-    const retryMenu = element("button", "text-btn", "重试读取插件菜单");
-    retryMenu.type = "button";
-    retryMenu.addEventListener("click", loadPluginNavigation, { once: true });
-    menus.replaceChildren(retryMenu);
+    showError(loadPluginNavigation);
     showStatus("暂时无法读取插件页面。", true);
-  } finally {
-    toggle.disabled = false;
   }
 }
 
