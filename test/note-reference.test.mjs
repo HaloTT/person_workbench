@@ -44,8 +44,8 @@ test("legacy owner notes include missing original rows and linked comparisons if
   assert.ok(html.includes(`href="${noteReference(second)}"`));
   assert.ok(html.includes(source.url));
   assert.match(html, /data-original-row>.*被省略的时间稿 &lt;原话&gt;/);
-  assert.doesNotMatch(html, /开头的原始文字/);
+  assert.match(html, /<span class="reference-original">原始时间稿 · 开头的原始文字<\/span>/);
   assert.match(html, /整理后的开头/);
   const shared = await workbench.renderReadingPage(task.id, { online: true });
-  assert.doesNotMatch(shared, /被省略的时间稿|早期采访/);
+  assert.doesNotMatch(shared, /被省略的时间稿|早期采访|开头的原始文字/);
 });

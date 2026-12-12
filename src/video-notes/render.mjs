@@ -170,10 +170,14 @@ function renderPersonalPoints(points, videoUrl, embeddedVideo, online) {
   if (!points?.length) return "";
   const rows = points.map(({ start, end, title, goal_title, reason, coverage, comparison }) => {
     const times = `${clock(start, true)}–${clock(end, true)}`;
-    const action = videoUrl
-      ? `<a class="time" data-personal-start="${start}" href="${escapeHtml(videoUrl.split("#", 1)[0] + `#t=${start},${end}`)}" target="_blank" rel="noopener noreferrer" aria-label="从 ${times} 开始播放">▶ ${times}</a>`
-      : online && !embeddedVideo ? `<a class="time" href="${noteReference({ start, end }, "")}">${times}</a>`
-        : `<span class="time">${times}</span>${embeddedVideo ? ` <button class="time personal-play" type="button" data-personal-start="${start}" hidden>从这里播放</button>` : ""}`;
+    const fragment = noteReference({ start, end }, "");
+    let action = `<span class="time">${times}</span>`;
+    if (videoUrl) {
+      const link = online ? fragment : noteReference({ start, end }, videoUrl);
+      action = `<a class="time" data-personal-start="${start}" href="${escapeHtml(link)}" target="_blank" rel="noopener noreferrer" aria-label="从 ${times} 开始播放">▶ ${times}</a>`;
+    } else if (embeddedVideo) {
+      action += ` <button class="time personal-play" type="button" data-personal-start="${start}" hidden>从这里播放</button>`;
+    } else if (online) action = `<a class="time" href="${fragment}">${times}</a>`;
     const label = comparison && `参照${comparison.type === "wiki" ? "主题" : "视频"}《${escapeHtml(comparison.title)}》 · ${clock(comparison.start, true)}–${clock(comparison.end, true)}`;
     const prior = comparison ? `<p class="comparison">${online ? `<a href="${escapeHtml(noteReference(comparison))}">${label}</a>` : label}</p>` : "";
     return `<li><div class="personal-meta">${action}<span>${escapeHtml(goal_title)} · ${coverageLabel[coverage]}</span></div><h3>${escapeHtml(title)}</h3><p>${escapeHtml(reason)}</p>${prior}</li>`;
@@ -200,25 +204,34 @@ function renderTranscript(sections, note) {
 }
 
 function readingRows(cleaned = [], original = []) {
-  // The archive can cite a row omitted during cleanup. Supplement the owner's view only.
+  // Search can match a row omitted or reworded during cleanup. The source transcript
+  // is supplied only on the owner's page, including when following a signed link.
   if (!original.length) return cleaned;
-  const known = new Set(cleaned.map(row => row.start + "/" + row.end));
-  const missing = original.filter(({ start, end, text }) => Number.isFinite(start) && start >= 0 &&
-    Number.isFinite(end) && end > start && typeof text === "string" && text.trim() && !known.has(start + "/" + end));
-  if (!missing.length) return cleaned;
-  return [...cleaned, ...missing.map(({ start, end, text }) => ({ start, end, text, original: true }))]
-    .sort((a, b) => a.start - b.start);
+  const raw = new Map();
+  for (const { start, end, text } of original) {
+    if (Number.isFinite(start) && start >= 0 && Number.isFinite(end) && end > start && typeof text === "string" && text.trim()) {
+      raw.set(start + "/" + end, { start, end, text, original: true });
+    }
+  }
+  const rows = cleaned.map(row => {
+    const key = row.start + "/" + row.end;
+    const source = raw.get(key);
+    raw.delete(key);
+    return source && source.text.trim() !== row.text.trim() ? { ...row, originalText: source.text } : row;
+  });
+  return raw.size ? [...rows, ...raw.values()].sort((a, b) => a.start - b.start) : rows;
 }
 
 function renderCleanedTranscript(rows, note, playable) {
   if (!rows?.length) return "";
   const marks = transcriptEmphasis(rows, note);
-  const paragraphs = rows.map(({ start, end, text, translation, speaker, original }, i) => {
+  const paragraphs = rows.map(({ start, end, text, translation, speaker, original, originalText }, i) => {
     const times = clock(start, true) + "–" + clock(end, true);
     const time = playable
       ? `<button class="time" type="button" data-transcript-play aria-label="播放逐字稿 ${times}">▶ ${times}</button>`
       : `<span class="time">${times}</span>`;
-    return `<p class="transcript-line" data-start="${start}" data-end="${end}"${original ? " data-original-row" : ""}>${time} ${speaker ? `<strong>${escapeHtml(speaker)} </strong>` : ""}${highlightedText(text, marks[i])}${translation ? `<br><span lang="zh-CN">${escapeHtml(translation)}</span>` : ""}</p>`;
+    const source = originalText ? `<span class="reference-original">原始时间稿 · ${escapeHtml(originalText)}</span>` : "";
+    return `<p class="transcript-line" data-start="${start}" data-end="${end}"${original ? " data-original-row" : ""}>${time} ${speaker ? `<strong>${escapeHtml(speaker)} </strong>` : ""}${highlightedText(text, marks[i])}${translation ? `<br><span lang="zh-CN">${escapeHtml(translation)}</span>` : ""}${source}</p>`;
   });
   return '<details id="transcript"><summary>逐字稿</summary>\n        '
     + paragraphs.join("\n        ") + "\n      </details>";
