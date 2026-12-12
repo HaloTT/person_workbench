@@ -23,24 +23,53 @@ function within(parent, child) {
 
 const videoFile = /^([a-f0-9]{64})\.mp4$/u;
 const invalid = "备份清单或文件校验失败，请检查备份是否完整。";
-const dataKeys = ["stateFile", "dataDirectory", "dataDir", "database", "dbPath", "databasePath", "storageDir"];
+const dataKeys = ["stateFile", "dataDirectory", "dataDir", "directory", "database", "dbPath", "databasePath", "storageDir"];
+
+// Configuration may contain credentials and provider-specific relative paths. Report only
+// allowlisted field names and metadata for unambiguous local files.
+function pluginSlots(root, config) {
+  const pending = [config];
+  const slots = [];
+  while (pending.length) {
+    const object = pending.pop();
+    if (!object || typeof object !== "object") continue;
+    for (const [key, value] of Object.entries(object)) {
+      if (value && typeof value === "object") pending.push(value);
+      if (!dataKeys.includes(key) || typeof value !== "string") continue;
+      if (object !== config || !isAbsolute(value)) {
+        slots.push({ key, kind: "unknown", nested: object !== config });
+        continue;
+      }
+      const path = resolve(value);
+      if (!within(root, path)) {
+        slots.push({ key, kind: "external" });
+        continue;
+      }
+      try {
+        if (/dir(?:ectory)?$/iu.test(key)) slots.push({ key, kind: "directory", present: directory(path) });
+        else {
+          const info = fileInfo(path);
+          slots.push({ key, kind: "file", present: Boolean(info), bytes: info?.size ?? 0 });
+        }
+      } catch {
+        slots.push({ key, kind: "unknown" });
+      }
+    }
+  }
+  return slots;
+}
 
 async function pluginInventory(root, pluginsFile) {
   const local = join(root, "plugins.json");
   const plugins = await readConfiguredPlugins(pluginsFile || (fileInfo(local) && local));
-  // Record only logical slots and file metadata. Never export config values, absolute paths or state.
-  return plugins.map(({ id, config }) => {
-    const dataSettings = dataKeys.filter(key => typeof config?.[key] === "string");
-    const data = dataSettings.map(key => {
-      const path = resolve(config[key]);
-      if (!within(root, path)) return { key, kind: "external" };
-      if (key.toLowerCase().endsWith("dir") || key === "dataDirectory") {
-        return { key, kind: "directory", present: directory(path) };
-      }
-      const info = fileInfo(path);
-      return { key, kind: "file", present: Boolean(info), bytes: info?.size ?? 0 };
-    });
-    return { id, included: false, dataSettings, data };
+  return plugins.map(({ id, config }, index) => {
+    const slots = pluginSlots(root, config);
+    return {
+      id: /^[\p{L}\p{N}._-]{1,120}$/u.test(id) ? id : "插件" + (index + 1),
+      included: false, notice: "仅清单，需另行备份",
+      dataSettings: [...new Set(slots.map(slot => slot.key))],
+      data: slots.length ? slots : [{ kind: "unknown" }],
+    };
   });
 }
 
@@ -102,6 +131,7 @@ async function snapshot(root, stage) {
     const wiki = wikiFiles(root);
     const fingerprints = new Map();
     for (const path of wiki) fingerprints.set(path, await digest(join(root, path)));
+    const { warnings } = checkReferences(root, source, wiki);
     await backup(source, join(stage, database));
     for (const folder of new Set(wiki.map(dirname))) await mkdir(join(stage, folder), { recursive: true });
     for (const path of wiki) await copyManaged(root, stage, path);
@@ -109,8 +139,15 @@ async function snapshot(root, stage) {
       requireStorage(await digest(join(stage, path)) === hash && await digest(join(root, path)) === hash, changed, 409);
     }
     requireStorage(wikiFiles(root).join("\n") === wiki.join("\n") && version.get().data_version === before, changed, 409);
-    return wiki;
+    return { wiki, warnings };
   } finally { source.close(); }
+}
+
+function resetWikiLeases(db) {
+  if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='wiki_jobs'").get()) return;
+  db.exec(`UPDATE wiki_jobs SET token=NULL, deadline=NULL,
+      status=CASE WHEN status='running' THEN 'queued' ELSE status END
+    WHERE status='running' OR token IS NOT NULL OR deadline IS NOT NULL`);
 }
 
 // Perform all pruning in the private copy, then rebuild it to remove free-page contents.
@@ -118,9 +155,7 @@ function prepareSnapshot(stage, selected) {
   const db = openDatabase(stage, false);
   try {
     const media = selectedMedia(db, selected);
-    if (db.prepare("SELECT 1 FROM sqlite_schema WHERE name='wiki_jobs'").get()) {
-      db.exec("UPDATE wiki_jobs SET token=NULL, deadline=0 WHERE token IS NOT NULL");
-    }
+    resetWikiLeases(db);
     db.exec(`PRAGMA journal_mode=DELETE;
       PRAGMA secure_delete=ON;
       DELETE FROM web_upload_wechat_results;
@@ -145,7 +180,7 @@ async function copyManaged(source, stage, path) {
 
 export async function createBackup({ dataDirectory, destination, selected = [], pluginsFile }) {
   return buildInEmptyDirectory(destination, async stage => {
-    const wiki = await snapshot(dataDirectory, stage);
+    const { wiki, warnings } = await snapshot(dataDirectory, stage);
     const media = prepareSnapshot(stage, selected);
     const paths = [database, pluginName, ...wiki];
     const plugins = await pluginInventory(dataDirectory, pluginsFile);
@@ -159,7 +194,7 @@ export async function createBackup({ dataDirectory, destination, selected = [], 
     }
     const entries = [];
     for (const path of paths) entries.push(await describe(stage, path));
-    const manifest = { version: 1, createdAt: Date.now(), files: entries };
+    const manifest = { version: 1, createdAt: Date.now(), files: entries, warnings };
     await writeFile(join(stage, manifestName), JSON.stringify(manifest, null, 2), { flag: "wx", mode: 0o600 });
     await writeFile(join(stage, checksumName), await digest(join(stage, manifestName)), { flag: "wx", mode: 0o600 });
     return verifyBackup(stage);
@@ -195,6 +230,69 @@ async function readManifest(root) {
   return manifest;
 }
 
+// Capture pre-existing unresolved references separately from file integrity. A new
+// problem in the copy is never silently accepted as a source warning.
+function checkReferences(root, db, paths) {
+  const find = db.prepare(`SELECT task.id,task.source,task.note,task.transcript,task.status FROM submissions lookup
+    JOIN submissions task ON task.id=coalesce(lookup.merged_into,lookup.id) WHERE lookup.id=?`);
+  const sources = new Map();
+  const findTask = id => {
+    const row = find.get(id);
+    if (row) return { ...row, source: JSON.parse(row.source), note: JSON.parse(row.note), transcript: JSON.parse(row.transcript) };
+  };
+  // A writer may create pending.json after the directory walk. Never let journal
+  // initialization perform recovery as a side effect of a read-only backup.
+  const wikiState = { atomic() { requireStorage(false, "Wiki 更新尚未完成，请稍后重试。", 409); } };
+  const wiki = createKnowledgeWiki({ dataDirectory: root, store: { findById: findTask, wikiState } });
+  for (const path of paths) {
+    if (path.startsWith("wiki-sources/")) requireStorage(wiki.transfer?.get(path.slice(13, -5)), invalid);
+  }
+  const warnings = [];
+  function inspect(label, refs) {
+    requireStorage(Array.isArray(refs), "资料引用列表格式无效。");
+    for (const [index, ref] of refs.entries()) {
+      const { task_id: id, start, end } = ref;
+      const external = /^ext-[a-f0-9]{64}$/u.test(id);
+      requireStorage((external || taskIdPattern.test(id)) && Number.isFinite(start) && Number.isFinite(end),
+        "资料引用标识或范围无效。");
+      let problem;
+      if (external && !fileInfo(join(root, "wiki-sources", id + ".json"))) problem = "外部资料缺失";
+      else {
+        try {
+          if (wiki.verify) wiki.verify([ref], { sources });
+          else verifyVideoReferences([ref], findTask, sources);
+        } catch (error) {
+          if (error.code || error instanceof SyntaxError || error instanceof TypeError) throw error;
+          if (error.message.includes("已变化")) problem = "引用的原文已变化";
+          else if (error.message.includes("找不到")) problem = "引用的资料缺失";
+          else if (error.message.includes("区间")) problem = "原文区间已失效";
+          else throw error;
+        }
+      }
+      if (problem) {
+        const location = refs.length > 1 ? label + " 第 " + (index + 1) + " 条引用" : label;
+        warnings.push(location + " · " + problem + " · " + id + " · " + start + "–" + end + (external ? " 字符" : " 秒"));
+      }
+    }
+  }
+  const pages = paths.filter(path => /^wiki\/[^/]+\.md$/u.test(path));
+  for (const path of pages) {
+    const page = wiki.read(path.slice(5, -3));
+    page.points.forEach((item, index) => inspect("Wiki《" + page.name + "》知识点 " + (index + 1), item.refs));
+    page.questions.forEach((item, index) => inspect("Wiki《" + page.name + "》问答 " + (index + 1), item.refs));
+  }
+  if (db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='wiki_reviews'").get()) {
+    for (const row of db.prepare("SELECT payload FROM wiki_reviews WHERE decision IS NULL").iterate()) {
+      const review = JSON.parse(row.payload);
+      inspect("Wiki 待复核《" + review.name + "》", review.refs ?? []);
+    }
+  }
+  for (const row of db.prepare("SELECT topic,refs FROM mastery_observations").iterate()) {
+    inspect("掌握证据《" + row.topic + "》", JSON.parse(row.refs));
+  }
+  return { pages: pages.length, warnings: warnings.sort() };
+}
+
 async function checkContent(root, paths) {
   const db = openDatabase(root);
   try {
@@ -213,30 +311,10 @@ async function checkContent(root, paths) {
       validateVideoNote(JSON.parse(note));
       count++;
     }
-    const find = db.prepare(`SELECT task.id,task.source,task.note,task.transcript,task.status FROM submissions lookup
-      JOIN submissions task ON task.id=coalesce(lookup.merged_into,lookup.id) WHERE lookup.id=?`);
-    const sources = new Map();
-    const findTask = id => {
-      const row = find.get(id);
-      if (row) return { ...row, source: JSON.parse(row.source), note: JSON.parse(row.note), transcript: JSON.parse(row.transcript) };
-    };
-    const wiki = createKnowledgeWiki({ dataDirectory: root, store: { findById: findTask } });
     for (const path of paths) {
-      if (path.startsWith("wiki-sources/")) requireStorage(wiki.transfer?.get(path.slice(13, -5)), invalid);
       if (path.startsWith("wiki-state/") && path.endsWith(".json")) JSON.parse(await readFile(join(root, path), "utf8"));
     }
-    const pages = paths.filter(path => /^wiki\/[^/]+\.md$/u.test(path));
-    for (const path of pages) {
-      const page = wiki.read(path.slice(5, -3));
-      for (const item of [...page.points, ...page.questions]) {
-        if (wiki.verify) wiki.verify(item.refs, { sources });
-        else verifyVideoReferences(item.refs, findTask, sources);
-      }
-    }
-    for (const row of db.prepare("SELECT refs FROM mastery_observations").iterate()) {
-      verifyVideoReferences(JSON.parse(row.refs), findTask, sources);
-    }
-    return { notes: count, pages: pages.length, videos: videos.length };
+    return { notes: count, videos: videos.length, ...checkReferences(root, db, paths) };
   } finally { db.close(); }
 }
 
@@ -255,7 +333,14 @@ export async function verifyBackup(root) {
   const plugins = JSON.parse(await readFile(join(root, pluginName), "utf8"));
   requireStorage(Array.isArray(plugins) && plugins.every(entry => typeof entry?.id === "string" &&
     entry.included === false && Array.isArray(entry.dataSettings) && entry.dataSettings.every(key => dataKeys.includes(key))), invalid);
-  return { createdAt: manifest.createdAt, bytes, plugins: plugins.length, ...await checkContent(root, paths) };
+  const content = await checkContent(root, paths);
+  // Early v1 packages have file checksums, but no baseline for pending reviews.
+  if (Object.hasOwn(manifest, "warnings")) {
+    const baseline = manifest.warnings;
+    requireStorage(Array.isArray(baseline) && JSON.stringify(baseline) === JSON.stringify(content.warnings),
+      "备份与原有引用检查结果不一致，请核对来源并重新备份。");
+  }
+  return { createdAt: manifest.createdAt, bytes, plugins: plugins.length, ...content };
 }
 
 async function rebuildPages(root) {
@@ -290,6 +375,9 @@ export async function restoreBackup({ source, destination }) {
     const checked = await verifyBackup(stage);
     await rm(join(stage, manifestName));
     await rm(join(stage, checksumName));
+    // Earlier v1 snapshots could retain a running status even after clearing the token.
+    const restored = openDatabase(stage, false);
+    try { resetWikiLeases(restored); } finally { restored.close(); }
     await rebuildPages(stage);
     return checked;
   });
