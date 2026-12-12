@@ -329,6 +329,7 @@ $("link-form").addEventListener("submit", async (event) => {
 });
 
 let currentDiscovery;
+let pendingSearchFocus;
 const discoveryDrafts = new Map();
 const pendingDiscoveryActions = new Set();
 const discoveryLabels = { running: "正在搜索或生成笔记", clarification: "等待确认", complete: "部分来源未能处理", failed: "处理失败", no_match: "暂无符合条件的视频" };
@@ -751,6 +752,7 @@ function taskTitle(task) {
 
 function renderTask(task, scope, upgradeId) {
   const row = element("li", "task");
+  row.dataset.noteTask = task.task_id;
   const details = element("div", "task-details");
   details.append(element("h3", "task-title", taskTitle(task)));
   const meta = taskMeta(task);
@@ -925,6 +927,7 @@ function renderTasks() {
   lastList = signature;
   const active = document.activeElement;
   const activeDraft = active?.dataset?.discoveryDraft;
+  const focusedRow = active?.dataset?.discoveryRow;
   const activeDiscovery = active?.dataset?.discovery;
   const discoveryAction = active?.dataset?.discoveryAction;
   const selection = activeDraft && [active.selectionStart, active.selectionEnd];
@@ -948,6 +951,12 @@ function renderTasks() {
     const input = $("tasks").querySelector(`textarea[data-discovery-draft="${activeDraft}"]`);
     input?.focus({ preventScroll: true });
     if (selection) input?.setSelectionRange(...selection);
+  } else if (focusedRow) {
+    const row = $("tasks").querySelector(`[data-discovery-row="${focusedRow}"]`);
+    if (row) {
+      row.tabIndex = -1;
+      row.focus({ preventScroll: true });
+    }
   } else if (active?.dataset?.batchKey && active.closest("[data-discovery-row]")) {
     const button = [...$("tasks").querySelectorAll("button[data-batch-key]")].find(control => control.dataset.batchKey === active.dataset.batchKey);
     button?.focus({ preventScroll: true });
@@ -1032,13 +1041,16 @@ function scheduleRefresh() {
 }
 
 function resetTaskFilter() {
+  pendingSearchFocus = undefined;
   historyFilter = "all";
   historyPage = 1;
   currentDiscovery = undefined;
 }
 
 function taskLocation() {
-  const params = new URLSearchParams();
+  const params = new URLSearchParams(location.pathname === "/" ? location.search : "");
+  params.delete("tasks");
+  params.delete("page");
   if (historyFilter !== "all") params.set("tasks", historyFilter);
   if (historyPage > 1) params.set("page", historyPage);
   return "/" + (params.size ? "?" + params : "") + "#history";
@@ -1047,10 +1059,15 @@ function taskLocation() {
 async function showTaskPage(filter, page, focus) {
   historyFilter = filter;
   historyPage = page;
-  currentDiscovery = undefined;
+  pendingSearchFocus = currentDiscovery = focus;
   openWorkspaceRoute(taskLocation());
-  if (!await refreshTasks(focus)) return;
-  const row = focus && $("tasks").querySelector(`[data-discovery-row="${focus}"]`);
+  await refreshTasks();
+}
+
+function focusSearchResult(focus) {
+  const note = board.current?.notes?.[0]?.note_id;
+  const row = $("tasks").querySelector(`[data-discovery-row="${focus}"]`)
+    || (note && [...$("tasks").children].find(item => item.dataset.noteTask === note));
   if (row) {
     row.tabIndex = -1;
     (row.querySelector("textarea") || row).focus();
@@ -1076,9 +1093,10 @@ $("history-prev").addEventListener("click", () => showTaskPage(board.filter, boa
 $("history-next").addEventListener("click", () => showTaskPage(board.filter, board.page + 1));
 document.addEventListener("workbench:wechat-tasks-changed", () => refreshTasks());
 
-async function refreshTasks(focus) {
+async function refreshTasks() {
   clearTimeout(timer);
   const sequence = ++refreshSequence;
+  const focus = pendingSearchFocus;
   $("refresh").disabled = true;
   try {
     const params = new URLSearchParams({ filter: historyFilter, page: historyPage });
@@ -1088,6 +1106,7 @@ async function refreshTasks(focus) {
     if (sequence !== refreshSequence) return;
     if (!Array.isArray(data?.history)) throw new Error("任务列表暂时无法读取，请刷新重试。");
     board = data;
+    historyFilter = board.filter;
     historyPage = board.page;
     tasks = [...data.history, ...data.pending, ...data.running].filter(task => task.task_id);
     if (location.pathname === "/" && location.hash === "#history") {
@@ -1097,6 +1116,10 @@ async function refreshTasks(focus) {
     renderTasks();
     message($("overview-status"), data.wechatError ? "暂时无法读取微信待办，已显示其他任务。" : "", data.wechatError);
     showHistoryNotice();
+    if (focus) {
+      pendingSearchFocus = undefined;
+      if (location.pathname === "/" && location.hash === "#history") focusSearchResult(focus);
+    }
     return true;
   } catch (error) {
     if (sequence === refreshSequence) {
@@ -1121,6 +1144,7 @@ function refreshHome() {
 document.addEventListener("visibilitychange", refreshHome);
 document.addEventListener("workbench:home", refreshHome);
 function restoreTaskPage() {
+  pendingSearchFocus = undefined;
   if (location.pathname !== "/" || location.hash !== "#history") return;
   const params = new URLSearchParams(location.search);
   const filter = params.get("tasks");

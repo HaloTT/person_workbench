@@ -42,7 +42,7 @@ function received(row) {
 }
 
 export async function taskBoardPage(params, workbench, wechatConversation, webTask) {
-  const filter = params.get("filter") ?? "all";
+  let filter = params.get("filter") ?? "all";
   const number = params.get("page") ?? "1";
   const focus = params.get("search");
   const currentId = Number(params.get("current"));
@@ -59,10 +59,17 @@ export async function taskBoardPage(params, workbench, wechatConversation, webTa
   rows.sort((a, b) => received(b) - received(a));
   const pending = rows.filter(row => queueFor(row) === "pending");
   const running = rows.filter(row => queueFor(row) === "running");
+  const focused = focus && discoveries?.find(item => item.id === Number(focus));
+  // A search can change queues between the preview click and this request.
+  // A single successful result is already represented by its note.
+  const focusRow = focused && (rows.find(row => row.discovery === focused)
+    ?? (focused.notes?.length === 1 && focused.notes[0].note_id
+      ? rows.find(row => row.task_id === focused.notes[0].note_id) : null));
+  if (focused && filter !== "all" && (!focusRow || queueFor(focusRow) !== filter)) filter = "all";
   const filtered = filter === "all" ? rows : filter === "complete" ? submissions.filter(row => row.state === "complete")
     : filter === "pending" ? pending : running;
   const pages = Math.max(1, Math.ceil(filtered.length / pageSize));
-  const target = focus ? filtered.findIndex(row => row.discovery?.id === Number(focus)) : -1;
+  const target = focusRow ? filtered.indexOf(focusRow) : -1;
   const page = target >= 0 ? 1 + Math.floor(target / pageSize) : Math.min(Number(number), pages);
   const history = filtered.slice((page - 1) * pageSize, page * pageSize);
   const preview = { pending: pending.slice(0, previewSize), running: running.slice(0, previewSize) };
@@ -81,7 +88,7 @@ export async function taskBoardPage(params, workbench, wechatConversation, webTa
     pending: present(preview.pending), running: present(preview.running),
     pendingCount: pending.length, runningCount: running.length, stats: countSubmissions(submissions),
     searchEnabled: Boolean(discoveries), wechatError,
-    current: currentId ? discoveries?.find(item => item.id === currentId) : undefined,
+    current: focused || (currentId ? discoveries?.find(item => item.id === currentId) : undefined),
     activity: activity.map(({ kind, event, time, detail }) => ({
       time, detail, title: activityTitles[kind]?.[event] ?? "任务有更新"
     })),

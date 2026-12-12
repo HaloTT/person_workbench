@@ -98,6 +98,25 @@ test("a clarification older than 50 searches and WeChat tasks remain accessible 
   assert.equal(next.pendingCount, 51);
   assert.equal(next.runningCount, 1);
   assert.equal(next.history[0].discovery.id, 1);
+  const changed = await page("?filter=pending&search=1");
+  assert.equal(changed.filter, "all");
+  assert.equal(changed.page, 3);
+  assert.equal(changed.current.id, 1);
+  assert.ok(changed.history.some(row => row.discovery?.id === 1));
+});
+
+test("a search completed while opening the queue focuses its existing note without duplicating it", async t => {
+  const { store, page } = await fixture(t);
+  const { id } = store.discovery.create("找到采访原片");
+  const note = complete(store, 1);
+  store.discovery.finish(id, store.discovery.claim(id), "complete", { notes: [{ note_id: note }] });
+  for (let i = 2; i <= 52; i++) complete(store, i);
+  const changed = await page("?filter=running&search=" + id);
+  assert.equal(changed.filter, "all");
+  assert.equal(changed.total, 52);
+  assert.equal(changed.current.completed, 1);
+  assert.equal(changed.page, 3);
+  assert.ok(changed.history.some(row => row.task_id === note));
 });
 
 test("activity persists after reopen and a failing WeChat query cannot hide video work", async t => {
