@@ -8,6 +8,8 @@
   <title>工作台首页 · 视频工作台 · 个人工作台</title>
   <link rel="stylesheet" href="/appearance.css">
   <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/topics.css">
+  <script type="module" src="/topics.js"></script>
   <script src="/appearance.js" defer></script>
   <script type="module" src="/navigation.js"></script>
   <script type="module" src="/app.js"></script>
@@ -182,6 +184,7 @@
         <a class="rail-link" href="/#history"><span class="rail-icon rail-icon--list" aria-hidden="true"></span>最近任务</a>
         <a class="rail-link" href="/#dashboard"><span class="rail-icon rail-icon--chart" aria-hidden="true"></span>图表看板</a>
         <a class="rail-link" href="/#goals"><span class="rail-icon" aria-hidden="true">◎</span>我的目标</a>
+        <a class="rail-link" href="/#knowledge"><span class="rail-icon" aria-hidden="true">▤</span>知识整理</a>
         <div id="plugin-menus"></div>
       </nav>
     </aside>
@@ -262,6 +265,16 @@
       <p id="goals-notice" class="history-notice" role="status">正在读取目标…</p>
       <button id="reload-goals" type="button" class="text-btn" hidden>重新读取目标</button>
       <ul id="goal-list" class="tasks" aria-label="已保存的目标"></ul>
+    </section>
+    <section id="knowledge" class="home-card wb-glass topic-ui" aria-labelledby="topics-title" tabindex="-1">
+      <div class="history-head"><h2 id="topics-title">知识整理</h2><button type="button" id="topics-reload">刷新</button></div>
+      <div class="topic-actions" role="group" aria-label="整理视图">
+        <button type="button" data-topic-view="topics" aria-pressed="true">我的主题</button>
+        <button type="button" data-topic-view="pending" aria-pressed="false">待核实问答</button>
+        <button type="button" data-topic-view="check" aria-pressed="false">来源检查</button>
+      </div>
+      <p id="topics-status" role="status">从笔记中的重点片段或逐字稿选择「整理到主题」。</p>
+      <div id="topics-content"></div>
     </section>
     <section class="history home-card wb-glass" id="history" aria-labelledby="history-title" tabindex="-1">
       <div class="history-head"><h2 id="history-title">最近任务</h2><button id="refresh" class="text-btn" type="button">刷新</button></div>

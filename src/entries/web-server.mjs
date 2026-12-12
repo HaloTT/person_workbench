@@ -13,6 +13,7 @@ import { pipeline } from "node:stream/promises";
 import { renderReadingLibrary } from "./reading-library.mjs";
 import { renderReadingFeedbackPanel } from "./reading-feedback-panel.mjs";
 import { renderReadingTitleEditor } from "./reading-title-editor.mjs";
+import { renderReadingTopics } from "./reading-topics.mjs";
 import { pluginForms, pluginNavigation } from "./plugin-workspaces.mjs";
 import { readPluginReadingPage } from "./plugin-reading.mjs";
 import { pluginReadingRoute, shortReadingRoute } from "./reading-links.mjs";
@@ -40,6 +41,10 @@ const assets = new Map([
   ["/task-history.js", [new URL("./web/task-history.js", import.meta.url), "text/javascript"]],
   ["/goal-evidence.js", [new URL("./web/goal-evidence.js", import.meta.url), "text/javascript"]],
   ["/reading-title.js", [new URL("./web/reading-title.js", import.meta.url), "text/javascript"]],
+  ["/topics.css", [new URL("./web/topics.css", import.meta.url), "text/css"]],
+  ["/topic-tools.js", [new URL("./web/topic-tools.js", import.meta.url), "text/javascript"]],
+  ["/topics.js", [new URL("./web/topics.js", import.meta.url), "text/javascript"]],
+  ["/reading-topics.js", [new URL("./web/reading-topics.js", import.meta.url), "text/javascript"]],
   ["/reading-personal-text.js", [new URL("./web/reading-personal-text.js", import.meta.url), "text/javascript"]],
   ["/upload-preparation.js", [new URL("./web/upload-preparation.js", import.meta.url), "text/javascript"]],
   ["/upload-compression-worker.js", [new URL("./web/upload-compression-worker.js", import.meta.url), "text/javascript"]],
@@ -167,6 +172,7 @@ async function sendReadingPage(res, workbench, id, url, { feedback, ownerAccess,
   let page = html.replace("</header>", () => `<a href="${href}" download>下载 HTML</a></header>`);
   if (feedback) page = renderReadingFeedbackPanel(page, id, ownerAccess && Boolean(workbench.readingFeedback.savePersonalText));
   if (ownerAccess && workbench.renameVideoNote) page = renderReadingTitleEditor(page, id);
+  if (ownerAccess && workbench.topics) page = renderReadingTopics(page, id);
   return response(res, 200, "text/html", page);
 }
 
@@ -550,6 +556,24 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
           throw error(400, "无法识别这次的已读位置。");
         }
         return json(res, await wechatConversation.markSeen(body.through));
+      }
+      if (pathname === "/api/knowledge/topics" && workbench.topics) {
+        const topics = workbench.topics;
+        if (req.method === "GET") {
+          if (!url.search) return json(res, topics.list());
+          if (url.searchParams.size === 1) {
+            if (url.searchParams.has("name")) return json(res, topics.read(url.searchParams.get("name")));
+            if (url.searchParams.get("view") === "pending") return json(res, topics.pending());
+            if (url.searchParams.get("view") === "check") return json(res, topics.check());
+          }
+          throw error(400, "请选择主题、来源检查或待核实问答。");
+        }
+        if (req.method === "POST" && !url.search) {
+          if (req.headers["content-type"]?.split(";", 1)[0] !== "application/json") {
+            throw error(415, "请从工作台整理片段。");
+          }
+          return json(res, topics.save(await jsonBody(req)));
+        }
       }
       if (pathname === "/api/goals") {
         if (req.method === "GET") return json(res, { goals: await workbench.listGoals() });
