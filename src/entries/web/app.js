@@ -929,6 +929,7 @@ function renderTasks() {
   const active = document.activeElement;
   const activeDraft = active?.dataset?.discoveryDraft;
   const focusedRow = active?.dataset?.discoveryRow;
+  const focusedNote = active?.dataset?.noteTask;
   const activeDiscovery = active?.dataset?.discovery;
   const discoveryAction = active?.dataset?.discoveryAction;
   const selection = activeDraft && [active.selectionStart, active.selectionEnd];
@@ -952,8 +953,9 @@ function renderTasks() {
     const input = $("tasks").querySelector(`textarea[data-discovery-draft="${activeDraft}"]`);
     input?.focus({ preventScroll: true });
     if (selection) input?.setSelectionRange(...selection);
-  } else if (focusedRow) {
-    const row = $("tasks").querySelector(`[data-discovery-row="${focusedRow}"]`);
+  } else if (focusedRow || focusedNote) {
+    const row = [...$("tasks").children].find(item => focusedRow
+      ? item.dataset.discoveryRow === focusedRow : item.dataset.noteTask === focusedNote);
     if (row) {
       row.tabIndex = -1;
       row.focus({ preventScroll: true });
