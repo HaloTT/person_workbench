@@ -24,6 +24,7 @@ import { readPluginReadingPage } from "./plugin-reading.mjs";
 import { pluginReadingRoute, shortReadingRoute } from "./reading-links.mjs";
 import { renderTimedTranscript } from "./timed-transcript.mjs";
 import { receiveVideo } from "./video-upload.mjs";
+import { createVideoBatchRoutes } from "./video-batches.mjs";
 import { createResumableVideoUploads, uploadChunkBytes } from "./resumable-video-upload.mjs";
 import { createWechatConversationViewer } from "./wechat/activity.mjs";
 import { loadWechatCapabilities, saveWechatCapabilities } from "./wechat/capabilities.mjs";
@@ -48,6 +49,9 @@ const assets = new Map([
   ["/library.js", [new URL("./web/library.js", import.meta.url), "text/javascript"]],
   ["/library-comparisons.js", [new URL("./web/library-comparisons.js", import.meta.url), "text/javascript"]],
   ["/library.css", [new URL("./web/library.css", import.meta.url), "text/css"]],
+  ["/batches.js", [new URL("./web/batches.js", import.meta.url), "text/javascript"]],
+  ["/video-timeline.js", [new URL("../submissions/video-timeline.js", import.meta.url), "text/javascript"]],
+  ["/batches.css", [new URL("./web/batches.css", import.meta.url), "text/css"]],
   ["/goal-evidence.js", [new URL("./web/goal-evidence.js", import.meta.url), "text/javascript"]],
   ["/video-notes/note-reference.js", [new URL("../video-notes/note-reference.js", import.meta.url), "text/javascript"]],
   ["/goal-progress.js", [new URL("./web/goal-progress.js", import.meta.url), "text/javascript"]],
@@ -321,12 +325,16 @@ export function workspaceAccess(lanInterfaces = []) {
 }
 
 export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBytes, readingLinks, readingOnly = false, remoteWorkspace,
-  uploads = { active: 0, draining: false }, pluginWorkspaces = [],
+  uploads = { active: 0, draining: false }, pluginWorkspaces = [], favorites,
   wechatConversation = createWechatConversationViewer(dataDirectory) }) {
   const canOpenWorkspace = workspaceAccess(lanInterfaces);
   const forms = pluginForms();
   const listGoals = workbench?.listGoals && (async () =>
     (await workbench.listGoals()).map(({ id, title, active }) => ({ id, title, active })));
+  const batches = workbench.videoDiscovery && createVideoBatchRoutes({
+    discovery: workbench.videoDiscovery, favorites, dataDirectory, maxBytes, jsonBody, json,
+    upload: (res, action) => withUpload(res, uploads, action)
+  });
   let uploadingWechatAttachment = false;
   const resumable = dataDirectory && (uploads.resumable ??= createResumableVideoUploads({
     directory: join(dataDirectory, "uploads"), maxBytes,
@@ -766,6 +774,7 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
         const result = workbench.noteRevisions.save(id, await jsonBody(req, 1024 * 1024));
         return json(res, result, result.confirmation ? 409 : 200);
       }
+      if (batches && await batches.handle(req, res, url)) return;
       if (req.method === "POST" && pathname === "/api/upload") {
         return await withUpload(res, uploads, () => acceptWebUpload(req, res, {
           name: url.searchParams.get("name"), workbench, dataDirectory, maxBytes, remote: Boolean(remoteWorkspace),
@@ -874,6 +883,7 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
       json(res, { error: { message: failure.code || failure instanceof TypeError ? "工作台处理出错，请查看电脑上的日志。" : failure.message } }, failure.statusCode || (failure.code ? 500 : 400));
     }
   });
+  if (batches) server.on("close", batches.close);
   server.setTimeout(10 * 60_000);
   return server;
 }

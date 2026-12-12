@@ -1,4 +1,6 @@
 // A submission has one main state. Rendition work is a separate, actionable step.
+import { discoveryView } from "./video-discoveries.mjs";
+
 export function submissionState(task) {
   if (task.status === "complete") return "complete";
   if (task.status === "failed" || (task.status === "ready" && (task.platform !== "upload" || task.error))) return "pending";
@@ -63,8 +65,7 @@ export function createTaskBoardStore(db, fromRow) {
     details: ids => details.all(JSON.stringify(ids)).map(row => ({
       ...fromRow(row), ...(row.status === "complete" ? { note: { title: row.note_title } } : {})
     })),
-    searches: () => searches.all().map(row => ({ id: row.id, query: row.query, status: row.status,
-      created_at: row.created_at, ...(row.result ? JSON.parse(row.result) : {}) })),
+    searches: () => searches.all().map(row => ({ ...discoveryView(row), created_at: row.created_at })),
     recent: now => recent.all(now - 86400000),
   };
 }

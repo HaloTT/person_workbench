@@ -6,6 +6,7 @@ import { pathToFileURL } from "node:url";
 import { readGoalEvidence } from "../knowledge/goals.mjs";
 import { renderVideoNote, validatePersonalPoints, validateVideoNote } from "../video-notes/render.mjs";
 import { createVideoDiscovery } from "./video-discoveries.mjs";
+import { verifyDuration, subtitleSource } from "./video-recovery.mjs";
 import { archivedNoteView } from "./archived-notes.mjs";
 import { createNoteRevisions } from "./note-revisions.mjs";
 import { createUploadArchive } from "./upload-archive.mjs";
@@ -171,6 +172,26 @@ export function createWorkbench({ store, dataDirectory, extractShareUrl, resolve
   }
 
   async function submitVideo(shareText, options) { return submitSharedVideo(shareText, undefined, options); }
+
+  async function submitRecovery(recovery, discovery) {
+    if (closing) throw new Error("工作台正在关闭，请重新连接后投递。");
+    const { original, title } = discovery;
+    const fallback = subtitleSource(original);
+    const known = store.findByShareUrl(fallback.url);
+    if (known?.status === "complete") return taskView(known);
+    const source = known?.source ?? fallback;
+    verifyDuration(source.duration_seconds, recovery.duration_seconds);
+    if (recovery.recording) {
+      const prior = store.findBySource("upload", recovery.recording.id)?.source.discovery?.original;
+      if (prior && prior !== original) throw new Error("这份录播已关联另一条原作，请重新核对。");
+      return submitUpload({ ...recovery.recording, discovery });
+    }
+    const task = store.registerSource(fallback.url, { ...source, discovery, title: source.title || title,
+      duration_seconds: recovery.duration_seconds });
+    const token = store.claimTranscription(task.id, { replaceFailedSummary: true });
+    if (token) store.markTranscriptReady(task.id, token, recovery.transcript);
+    return taskView(store.findById(task.id));
+  }
 
   async function submitSharedVideo(shareText, retryId, { signal, evidenceUrl, discovery } = {}) {
     if (closing) throw new Error("工作台正在关闭，请重新连接后投递。");
@@ -435,7 +456,8 @@ export function createWorkbench({ store, dataDirectory, extractShareUrl, resolve
     void archiveInitialization.then(() => { if (!closing) void processArchives(); });
   }
   const videoDiscovery = enableDiscovery && summarize ? createVideoDiscovery({ store: store.discovery,
-    submitVideo, getVideoTask, summarizeTask, resolveSource, search: discoverySearch }) : null;
+    submitVideo, submitRecovery, linkRecoveredRecording: store.linkRecoveredRecording,
+    getVideoTask, summarizeTask, resolveSource, search: discoverySearch }) : null;
 
   return { wiki, submitVideo, submitUpload, getVideoTask, saveVideoNote, renameVideoNote, renderReadingPage, exportReadingPage, taskBoard,
     nextWechatUploadResult: store.nextWechatUploadResult, markWechatUploadResultQueued: store.markWechatUploadResultQueued,

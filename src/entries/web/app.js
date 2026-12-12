@@ -2,6 +2,7 @@ import { $, message, api, element, localLink, activityTimestamp, openWorkspaceRo
 import { goalEvidencePanel } from "./goal-evidence.js";
 import { goalProgressPanel } from "./goal-progress.js";
 import { setupWorkspaceShortcuts } from "./workspace-shortcuts.js";
+import { setupBatches, discoveryProgress } from "./batches.js";
 import { setupUploadPreparation } from "./upload-preparation.js";
 import { formatRemaining, trackProgressTime } from "./progress-time.js";
 import { createResumableUploader } from "./resumable-upload.js";
@@ -331,6 +332,7 @@ const discoveryDrafts = new Map();
 const pendingDiscoveryActions = new Set();
 const discoveryLabels = { running: "正在搜索或生成笔记", clarification: "等待确认", complete: "部分来源未能处理", failed: "处理失败", no_match: "暂无符合条件的视频" };
 const discoveryStages = { search: "正在搜索公开发言", source: "正在核对视频来源", transcript: "正在取得时间稿", summary: "正在整理阅读笔记" };
+const batches = setupBatches(refreshTasks);
 
 function syncDiscoveryAvailability(available) {
   $("link-form").querySelector("label").textContent = available ? "一句话请求或视频链接" : "抖音分享链接或文案";
@@ -370,14 +372,7 @@ function renderDiscoveryTask(task) {
     extra.append(element("p", "task-meta", task.question), input);
     actions.append(discoveryButton(task.id, "answer", "继续解析"));
   }
-  for (const note of task.notes ?? []) {
-    if (note.original) {
-      const link = discoveryLink(note.original, `原作 · ${note.title}`);
-      link.className = "action-link";
-      extra.append(link);
-    }
-    if (note.error) extra.append(element("p", "task-error", note.error));
-  }
+  batches.renderItems(extra, task);
   for (const [index, url] of (task.candidates ?? []).entries()) {
     const link = discoveryLink(url, `待核实首发日期的候选 ${index + 1}`);
     link.className = "action-link";
@@ -390,9 +385,13 @@ function renderDiscoveryTask(task) {
   }
   if (task.error) extra.append(element("p", "task-error", task.error));
   if (extra.childElementCount) details.append(extra);
-  if (task.status === "failed") actions.append(discoveryButton(task.id, "retry", "重试"));
-  const color = task.status === "running" ? "is-active" : task.status === "failed" ? "is-failed" : "";
-  row.append(details, element("span", `status ${color}`, discoveryStages[task.stage] || discoveryLabels[task.status]), actions);
+  const failed = task.notes?.filter(note => note.error).length || 0;
+  if (task.status === "failed" && !failed) actions.append(discoveryButton(task.id, "retry", "重试"));
+  if (task.status !== "running" && failed > 1) actions.append(discoveryButton(task.id, "retry", "重试全部失败项"));
+  const color = task.status === "running" ? "is-active" : task.status === "failed" || failed ? "is-failed" :
+    task.status === "complete" ? "is-done" : "";
+  const label = discoveryProgress(task) || discoveryStages[task.stage] || discoveryLabels[task.status];
+  row.append(details, element("span", `status ${color}`, label), actions);
   return row;
 }
 
@@ -948,6 +947,9 @@ function renderTasks() {
     const input = $("tasks").querySelector(`textarea[data-discovery-draft="${activeDraft}"]`);
     input?.focus({ preventScroll: true });
     if (selection) input?.setSelectionRange(...selection);
+  } else if (active?.dataset?.batchKey && active.closest("[data-discovery-row]")) {
+    const button = [...$("tasks").querySelectorAll("button[data-batch-key]")].find(control => control.dataset.batchKey === active.dataset.batchKey);
+    button?.focus({ preventScroll: true });
   } else if (discoveryAction) {
     const button = [...$("tasks").querySelectorAll("button[data-discovery-action]")].find(control =>
       control.dataset.discovery === activeDiscovery && control.dataset.discoveryAction === discoveryAction &&
@@ -967,7 +969,8 @@ function showHistoryNotice() {
       "还没有投递记录。新建投递后，任务会显示在这里。" : "当前筛选下没有任务。");
     return;
   }
-  const label = results.every(note => note.reused) ? "已复用已有笔记。" : "视频笔记已完成。";
+  const label = completion.notes.some(note => note.error) ? discoveryProgress(completion) + "，可逐条补救。" :
+    results.every(note => note.reused) ? "已复用已有笔记。" : "视频笔记已完成。";
   message(notice, `#搜${completion.id} ${label}`);
   for (const note of results) {
     if (board.history.some(task => task.task_id === note.note_id)) continue;

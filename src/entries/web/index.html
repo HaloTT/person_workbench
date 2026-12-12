@@ -14,6 +14,7 @@
   <link rel="stylesheet" href="/library.css">
   <script type="module" src="/library.js"></script>
   <link rel="stylesheet" href="/wiki.css">
+  <link rel="stylesheet" href="/batches.css">
   <script src="/appearance.js" defer></script>
   <script type="module" src="/navigation.js"></script>
   <script type="module" src="/app.js"></script>
@@ -188,6 +189,7 @@
         <a class="rail-link" href="/" aria-current="page"><span class="rail-icon" aria-hidden="true">⌂</span>工作台首页</a>
         <a class="rail-link" href="/#library"><span class="rail-icon" aria-hidden="true">▥</span>资料库</a>
         <a class="rail-link" href="/#history"><span class="rail-icon rail-icon--list" aria-hidden="true"></span>最近任务</a>
+        <a class="rail-link" href="/#batches"><span class="rail-icon" aria-hidden="true">☷</span>收藏投递</a>
         <a class="rail-link" href="/#dashboard"><span class="rail-icon rail-icon--chart" aria-hidden="true"></span>图表看板</a>
         <a class="rail-link" href="/#goals"><span class="rail-icon" aria-hidden="true">◎</span>我的目标</a>
         <a class="rail-link" href="/#wiki"><span class="rail-icon" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M2 3q5-1 8 2 3-3 8-2v13q-5-1-8 1-3-2-8-1zM10 5v12"/></svg></span>知识库</a>
@@ -303,6 +305,38 @@
         <button type="button" class="text-btn" id="history-next">下一页</button>
       </nav>
     </section>
+    <section class="history home-card wb-glass" id="batches" aria-labelledby="batch-title" tabindex="-1">
+      <div class="history-head"><h2 id="batch-title">收藏投递</h2><button id="batch-refresh" class="text-btn" type="button">刷新记录</button></div>
+      <form id="batch-preview">
+        <label for="batch-folder">抖音收藏夹名称</label>
+        <div class="batch-controls">
+          <input id="batch-folder" type="text" maxlength="100" placeholder="留空预览最近收藏" autocomplete="off">
+          <button class="btn secondary" type="submit">预览收藏</button>
+        </div>
+        <p class="task-meta">填入完整名称后，工作台电脑会打开抖音窗口。留空时使用本机已授权的官方 CLI。只投递你勾选的作品。</p>
+      </form>
+      <div id="batch-choice" hidden>
+        <div class="batch-controls">
+          <strong id="batch-name"></strong>
+          <button id="batch-cancel" type="button" class="text-btn">关闭预览</button>
+        </div>
+        <button id="batch-confirm" type="button" class="btn secondary" hidden>已滚动到底，读取作品</button>
+        <ul id="batch-options" class="tasks" aria-label="收藏作品"></ul>
+        <div class="batch-controls">
+          <button id="batch-more" type="button" class="text-btn" hidden>加载更多收藏</button>
+          <button id="batch-all" type="button" class="text-btn" hidden>全选</button>
+          <button id="batch-submit" type="button" class="btn primary" hidden>投递所选</button>
+        </div>
+      </div>
+      <p id="batch-notice" class="form-message" role="status" hidden></p>
+      <h3 class="task-title">批次记录</h3>
+      <p id="batch-record-notice" class="task-meta" role="status" hidden></p>
+      <div id="batch-records"></div>
+      <div class="batch-controls">
+        <button id="batch-newer" class="text-btn" type="button" hidden>较新批次</button>
+        <button id="batch-older" class="text-btn" type="button" hidden>更早批次</button>
+      </div>
+    </section>
   </main>
   <main id="library" aria-labelledby="library-title" tabindex="-1" hidden>
     <header class="home-intro"><h1 id="library-title">资料库</h1><button type="button" class="text-btn" id="library-clear">清空条件</button></header>
@@ -339,6 +373,25 @@
     <p id="wiki-status" role="status" hidden></p>
     <div id="wiki-content"></div>
   </main>
+  <dialog id="batch-recovery" class="wb-glass" aria-labelledby="recovery-title">
+    <form id="recovery-form">
+      <div class="history-head">
+        <h2 id="recovery-title">补交字幕或录播</h2>
+        <button class="text-btn" type="button" id="recovery-close">取消</button>
+      </div>
+      <a class="action-link" id="recovery-original" target="_blank" rel="noopener noreferrer"></a>
+      <label for="recovery-file">UTF-8 字幕（SRT、VTT）或录播（MP4、MOV、WebM、MKV）</label>
+      <input id="recovery-file" type="file" accept=".srt,.vtt,.mp4,.mov,.m4v,.webm,.mkv" required>
+      <video id="recovery-video" playsinline controls preload="metadata" hidden></video>
+      <p id="recovery-detail" class="task-meta" hidden></p>
+      <label for="recovery-duration">原作时长（秒）</label>
+      <input id="recovery-duration" type="number" min="0.001" step="any" placeholder="请打开原作核对后填写" required>
+      <label class="batch-check"><input type="checkbox" id="recovery-confirmed" required>我已核对开头、中段和结尾，确认是同一原作，时间码一致，没有增删片段或变速。</label>
+      <p class="task-meta">录播在本机转写。时间稿会交给笔记模型整理。</p>
+      <p id="recovery-notice" class="form-message" role="status" hidden></p>
+      <button type="submit" class="btn primary" id="recovery-submit" disabled>确认补交</button>
+    </form>
+  </dialog>
   <main id="plugin-workspace" class="plugin-workspace" tabindex="-1">
     <div class="plugin-status" id="plugin-status">
       <p id="plugin-message" role="status">正在读取插件页面…</p>

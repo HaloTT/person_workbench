@@ -14,7 +14,7 @@ test("repeated search receipts for one note leave one history row and one upgrad
 
   const { rows, upgrades } = buildTaskHistory([note, other], receipts);
   assert.deepEqual(rows, [
-    { discovery: { ...receipts[2], notes: [receipts[2].notes[1]] } },
+    { discovery: receipts[2] },
     { discovery: receipts[3] },
     note,
     other,

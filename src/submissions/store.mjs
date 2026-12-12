@@ -112,7 +112,9 @@ export function openStore(path) {
   const byUrl = db.prepare(`
     SELECT task.* FROM share_urls url
     JOIN submissions task ON task.id = url.submission_id WHERE url.url = ?`);
-  const bySource = db.prepare("SELECT * FROM submissions WHERE platform = ? AND source_id = ?");
+  const bySource = db.prepare(`SELECT task.* FROM submissions lookup
+    JOIN submissions task ON task.id = COALESCE(lookup.merged_into, lookup.id)
+    WHERE lookup.platform = ? AND lookup.source_id = ?`);
   const linkUrl = db.prepare(`
     INSERT INTO share_urls(url, submission_id) VALUES (?, ?)
     ON CONFLICT(url) DO UPDATE SET submission_id = excluded.submission_id`);
@@ -230,6 +232,20 @@ export function openStore(path) {
     db.prepare("UPDATE submissions SET deleted_at = NULL WHERE id = ? AND status = 'complete' AND deleted_at IS NOT NULL").run(id);
   }
 
+  // Only a completed, timeline-checked replacement can settle the failed receipt.
+  // Keep its original source and error in storage, as for merged share links.
+  function linkRecoveredRecording(original, noteId) {
+    transaction(() => {
+      const replacement = findById(noteId);
+      if (replacement?.status !== "complete" || replacement.source.platform !== "upload") return;
+      const prior = findByShareUrl(original);
+      if (!prior || (prior.status !== "failed" && !(prior.status === "ready" && prior.error))) return;
+      if (prior.source && prior.source.discovery?.original !== original) return;
+      db.prepare("UPDATE share_urls SET submission_id=? WHERE submission_id=?").run(noteId, prior.id);
+      db.prepare("UPDATE submissions SET merged_into=? WHERE id=? OR merged_into=?").run(noteId, prior.id, prior.id);
+    });
+  }
+
   function recordResolutionFailure(shareUrl, error) {
     return transaction(() => {
       const existing = findByShareUrl(shareUrl);
@@ -299,13 +315,14 @@ export function openStore(path) {
     });
   }
 
-  function claimTranscription(id) {
+  function claimTranscription(id, { replaceFailedSummary = false } = {}) {
     const token = randomUUID();
     const now = Date.now();
     const result = db.prepare(`UPDATE submissions SET status = 'transcribing', lease_token = ?, lease_until = ?
       WHERE id = (SELECT COALESCE(merged_into, id) FROM submissions WHERE id = ?) AND deleted_at IS NULL AND source IS NOT NULL AND
-        (status IN ('queued', 'failed') OR (status = 'transcribing' AND lease_until <= ?))`)
-      .run(token, now + leaseDuration, id, now);
+        (status IN ('queued', 'failed') OR (status = 'transcribing' AND lease_until <= ?)
+          OR (? AND status = 'ready' AND error IS NOT NULL AND (lease_token IS NULL OR lease_until <= ?)))`)
+      .run(token, now + leaseDuration, id, now, Number(replaceFailedSummary), now);
     return result.changes ? token : null;
   }
 
@@ -411,7 +428,7 @@ export function openStore(path) {
     archivedContent,
     readingPlayback: createReadingPlaybackStore(db),
     noteRevisions: createNoteRevisionStore(db, transaction),
-    findByShareUrl, findById, findBySource, listRecent, findPendingUploadSummary,
+    findByShareUrl, findById, findBySource, listRecent, findPendingUploadSummary, linkRecoveredRecording,
     nextWechatUploadResult: () => pendingWechatUploadResult.get(),
     markWechatUploadResultQueued: id => queuedWechatUploadResult.run(id),
     listArchivedSources, searchArchivedClips, recordResolutionFailure, registerSource, deleteTask, restoreArchivedTask,
