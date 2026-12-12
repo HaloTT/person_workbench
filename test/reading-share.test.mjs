@@ -60,8 +60,32 @@ async function sharedUpload(t) {
     assert.equal(response.status, 200);
     return response.text();
   };
-  return { id, other, goal, store, database, directory, links, issuer, request, page };
+  return { id, other, goal, store, database, directory, links, issuer, request, page, workbench };
 }
+
+test("the LAN workspace keeps direct reading but shared links get the visitor view without private tools", async t => {
+  const { id, links, issuer, workbench, directory } = await sharedUpload(t);
+  const server = createWebServer({ workbench: { ...workbench, topics: {}, library: {} },
+    readingLinks: links, dataDirectory: directory.path, lanInterfaces: [{ address: "192.168.7.1", prefix: 24 }] });
+  const [handle] = server.listeners("request");
+  const request = async url => {
+    const req = { method: "GET", url, complete: true, headers: { host: "192.168.7.1:8787" },
+      socket: { localAddress: "192.168.7.1", localPort: 8787, remoteAddress: "192.168.7.2" } };
+    const res = { setHeader() {}, writeHead(status) { this.status = status; }, end(body) { this.body = body; } };
+    await handle(req, res);
+    assert.equal(res.status, 200);
+    return res.body;
+  };
+  const url = new URL(issuer.urlFor(id));
+  const visitor = await request(url.pathname + url.search);
+  assert.match(visitor, /普通摘要/);
+  assert.doesNotMatch(visitor, privateText);
+  const direct = await request("/notes/" + id + "/");
+  assert.match(direct, /id="reading-feedback"/);
+  for (const html of [direct, visitor]) {
+    assert.doesNotMatch(html, /reading-topics\.js|reading-revision\.js|library-comparisons\.js/);
+  }
+});
 
 test("owner preview, downloads and signed links stay public-only, and rotating one note invalidates every old route", async t => {
   const { id, other, goal, directory, links, issuer, request, page } = await sharedUpload(t);

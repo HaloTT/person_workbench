@@ -188,9 +188,10 @@ function webTask(task) {
     ...(has_transcript ? { transcript_url: `/transcripts/${task_id}/` } : {}) };
 }
 
-async function sendReadingPage(res, workbench, id, url, { ownerAccess, readingLinks, refreshPlayback, signedUploadUrl }) {
+async function sendReadingPage(res, workbench, id, url, { ownerAccess, knowledgeAccess, readingLinks, refreshPlayback, signedUploadUrl }) {
   const download = url.searchParams.get("download") === "html";
   ownerAccess = Boolean(ownerAccess && !download && url.searchParams.get("preview") !== "share");
+  knowledgeAccess = ownerAccess && knowledgeAccess;
   const html = await workbench.renderReadingPage(id, { online: !download, ownerAccess, refreshPlayback,
     signedUploadUrl: ownerAccess ? undefined : signedUploadUrl });
   if (!html) throw error(404, "阅读页尚未生成。");
@@ -205,10 +206,10 @@ async function sendReadingPage(res, workbench, id, url, { ownerAccess, readingLi
   if (ownerAccess) page = renderReadingShare(page, id, Boolean(readingLinks?.revoke));
   if (ownerAccess && workbench.readingPlayback) page = renderReadingPlayback(page, id);
   if (ownerAccess && workbench.readingFeedback) page = renderReadingFeedbackPanel(page, id, Boolean(workbench.readingFeedback.savePersonalText));
-  if (ownerAccess && workbench.noteRevisions) page = renderReadingRevisionEditor(page, id);
+  if (knowledgeAccess && workbench.noteRevisions) page = renderReadingRevisionEditor(page, id);
   if (ownerAccess && workbench.renameVideoNote) page = renderReadingTitleEditor(page, id);
-  if (ownerAccess && workbench.topics) page = renderReadingTopics(page, id);
-  if (ownerAccess && workbench.library && page.includes('id="personalPoints"')) {
+  if (knowledgeAccess && workbench.topics) page = renderReadingTopics(page, id);
+  if (knowledgeAccess && workbench.library && page.includes('id="personalPoints"')) {
     page = page.replace("</head>", `<link rel="stylesheet" href="/library.css">
       <script type="module" src="/library-comparisons.js" data-library-task="${id}"></script></head>`);
   }
@@ -331,6 +332,8 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
   uploads = { active: 0, draining: false }, pluginWorkspaces = [], favorites,
   wechatConversation = createWechatConversationViewer(dataDirectory) }) {
   const canOpenWorkspace = workspaceAccess(lanInterfaces);
+  const canUseKnowledge = req => remoteWorkspace ? remoteWorkspace.hasSession(req)
+    : !readingOnly && ["127.0.0.1", "::1"].includes(req.socket.remoteAddress?.replace(/^::ffff:/iu, "")) && canOpenWorkspace(req);
   const readingId = workbench.resolveReadingId ?? (id => id);
   const forms = pluginForms();
   const listGoals = workbench?.listGoals && (async () =>
@@ -387,8 +390,9 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
           return await streamVideo(req, res, task.source.platform === "upload" && await workbench.getUpload(task.source.id));
         }
         const signedUploadUrl = `/results/${signedId}/video?${url.searchParams}`;
+        const ownerAccess = canUseKnowledge(req);
         return await sendReadingPage(res, workbench, id, url, { readingLinks, refreshPlayback: true, signedUploadUrl,
-          ownerAccess: remoteWorkspace ? remoteWorkspace.hasSession(req) : !readingOnly && canOpenWorkspace(req) });
+          ownerAccess, knowledgeAccess: ownerAccess });
       }
       const pathname = url.pathname;
       const uploadSession = uploadSessionPath.exec(pathname);
@@ -459,9 +463,7 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
       const wikiRoute = workbench.wiki && (pathname === "/api/wiki" || pathname === "/api/wiki/source");
       if (wikiRoute || pathname === "/api/knowledge/topics" || pathname.startsWith("/api/library/")) {
         // A signed reading link, plugin frame token or LAN connection alone never grants Wiki access.
-        const loopback = ["127.0.0.1", "::1"].includes(req.socket.remoteAddress?.replace(/^::ffff:/iu, ""));
-        const owner = remoteWorkspace ? remoteWorkspace.hasSession(req) : !readingOnly && loopback && canOpenWorkspace(req);
-        if (!owner || (mutation && !fromWorkspace)) throw error(403, "请在本机或已登录的工作台使用知识库。");
+        if (!canUseKnowledge(req) || (mutation && !fromWorkspace)) throw error(403, "请在本机或已登录的工作台使用知识库。");
         res.setHeader("Cache-Control", "private, no-store");
       }
       if (wikiRoute) {
@@ -773,7 +775,7 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
       const revision = revisionPath.exec(pathname);
       if (revision && workbench.noteRevisions) {
         // A review can expose private Wiki titles, even on a GET of an older revision.
-        if (!remoteWorkspace && !["127.0.0.1", "::1"].includes(req.socket.remoteAddress?.replace(/^::ffff:/iu, ""))) {
+        if (!canUseKnowledge(req)) {
           throw error(403, "请在本机或已登录的工作台修订笔记。");
         }
         const id = revision[1].toLowerCase();
@@ -887,7 +889,7 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
           return response(res, 200, "text/html", renderTimedTranscript(transcript, { hasUpload }));
         }
         return await sendReadingPage(res, workbench, readingId(id.toLowerCase()), url,
-          { readingLinks, ownerAccess: true, refreshPlayback: Boolean(remoteWorkspace) });
+          { readingLinks, ownerAccess: true, knowledgeAccess: canUseKnowledge(req), refreshPlayback: Boolean(remoteWorkspace) });
       }
       const media = mediaPath.exec(pathname);
       if (media && (head || req.method === "GET")) return await streamVideo(req, res, await workbench.getUpload(media[1]));
