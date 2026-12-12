@@ -8,9 +8,11 @@
   <title>工作台首页 · 视频工作台 · 个人工作台</title>
   <link rel="stylesheet" href="/appearance.css">
   <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/wiki.css">
   <script src="/appearance.js" defer></script>
   <script type="module" src="/navigation.js"></script>
   <script type="module" src="/app.js"></script>
+  <script type="module" src="/wiki.js"></script>
 </head>
 <body>
   <header class="masthead wb-glass">
@@ -182,6 +184,7 @@
         <a class="rail-link" href="/#history"><span class="rail-icon rail-icon--list" aria-hidden="true"></span>最近任务</a>
         <a class="rail-link" href="/#dashboard"><span class="rail-icon rail-icon--chart" aria-hidden="true"></span>图表看板</a>
         <a class="rail-link" href="/#goals"><span class="rail-icon" aria-hidden="true">◎</span>我的目标</a>
+        <a class="rail-link" href="/#wiki"><span class="rail-icon" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M2 3q5-1 8 2 3-3 8-2v13q-5-1-8 1-3-2-8-1zM10 5v12"/></svg></span>知识库</a>
         <div id="plugin-menus"></div>
       </nav>
     </aside>
@@ -268,6 +271,15 @@
       <div id="history-notice" class="history-notice" role="status">正在读取任务…</div>
       <ul class="tasks" id="tasks" aria-label="投递任务"></ul>
     </section>
+  </main>
+  <main id="wiki" tabindex="-1" hidden>
+    <header class="intro home-intro">
+      <h1>知识库</h1>
+      <button id="wiki-refresh" class="text-btn" type="button">刷新</button>
+    </header>
+    <nav id="wiki-nav" aria-label="知识库导航"></nav>
+    <p id="wiki-status" role="status" hidden></p>
+    <div id="wiki-content"></div>
   </main>
   <main id="plugin-workspace" class="plugin-workspace" tabindex="-1">
     <div class="plugin-status" id="plugin-status">

@@ -35,7 +35,8 @@ export async function readConfiguredPlugins(file) {
   }));
 }
 
-export async function startConfiguredPlugins({ file, signal, notify, readArchivedNote, listArchivedNotes, publishReadingPage, registerWechatCommand, registerWechatAgentTool }) {
+export async function startConfiguredPlugins({ file, signal, notify, readArchivedNote, listArchivedNotes, scoreKnowledgeRelevance,
+  publishReadingPage, registerWechatCommand, registerWechatAgentTool }) {
   const plugins = await readConfiguredPlugins(file);
   if (!plugins.length) return;
 
@@ -82,6 +83,10 @@ export async function startConfiguredPlugins({ file, signal, notify, readArchive
               lifecycle.throwIfAborted();
               return listArchivedNotes(query);
             }),
+            scoreKnowledgeRelevance: entry.config?.useWiki === true && scoreKnowledgeRelevance ? async texts => {
+              lifecycle.throwIfAborted();
+              return scoreKnowledgeRelevance(texts);
+            } : undefined,
             publishReadingPage: publishReadingPage && (async page => {
               lifecycle.throwIfAborted();
               return publishReadingPage(entry.id, page);

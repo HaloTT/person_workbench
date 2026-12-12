@@ -1,4 +1,4 @@
-import { selectCitedAnswer } from "../../knowledge/cited-answer.mjs";
+import { answerKnowledge } from "../../knowledge/cited-answer.mjs";
 
 function excerpt(text, limit = 120) {
   return String(text ?? "").replace(/\s+/gu, " ").trim().slice(0, limit);
@@ -18,12 +18,15 @@ function observationLines(records, references) {
   });
 }
 
-export async function knowledgeReply({ searchKnowledge, query, urlFor, answerRequested, rememberAnswer }) {
-  const result = await searchKnowledge(query, { limit: 2 });
+export async function knowledgeReply({ searchKnowledge, query, question, urlFor, sourceFor, answerRequested, rememberAnswer, signal, generate }) {
+  const draft = answerRequested && await answerKnowledge({ searchKnowledge, query, question, signal, generate });
+  const result = draft ? Object.fromEntries(Object.entries(draft.matches).map(([key, rows]) => [key, rows.slice(0, 2)]))
+    : await searchKnowledge(query, { limit: 2 });
   const { clips, points, questions, feedback, observations = [] } = result;
   const sources = new Map();
   function cite({ task_id: id, start, end }) {
     if (!sources.has(id)) sources.set(id, sources.size + 1);
+    if (id.startsWith("ext-")) return "[" + sources.get(id) + "] 字符 " + start + "–" + end;
     return `[${sources.get(id)}] ${time(start)}–${time(end)}`;
   }
   function references(refs) {
@@ -31,16 +34,23 @@ export async function knowledgeReply({ searchKnowledge, query, urlFor, answerReq
     const links = refs.slice(0, 2).map(cite).join("、");
     return refs.length > 2 ? `${links}（共 ${refs.length} 处，展示前两处）` : links;
   }
-  const draft = answerRequested && selectCitedAnswer(result, query);
   let sections;
-  if (draft) {
-    let answer = draft;
+  if (draft && draft.refs.length) {
+    const single = draft.claims.length === 1;
+    const saved = { answer: single ? draft.claims[0].text : draft.answer, refs: draft.refs, related: draft.related };
+    let answer = saved;
     let warning;
     if (rememberAnswer) {
-      try { answer = await rememberAnswer(draft) ?? draft; }
+      try { answer = await rememberAnswer(saved) ?? saved; }
       catch { warning = "这次问答未能存入知识库。"; }
     }
-    sections = [answer.answer, references(answer.refs)];
+    sections = [draft.mode === "synthesis" ? "根据本地资料归纳" : "本地资料摘录"];
+    if (answer.answer === saved.answer && JSON.stringify(answer.refs) === JSON.stringify(saved.refs)) {
+      for (const claim of draft.claims) sections.push(claim.text, references(claim.refs));
+    } else if (/\[\d+\]/u.test(answer.answer)) {
+      sections.push(answer.answer.replace(/\[(\d+)\]/gu, (label, i) => answer.refs[i - 1] ? "（" + cite(answer.refs[i - 1]) + "）" : label));
+    } else sections.push(answer.answer, references(answer.refs));
+    if (draft.warning) sections.push(draft.warning);
     if (warning) sections.push(warning);
   } else {
     sections = [
@@ -50,10 +60,15 @@ export async function knowledgeReply({ searchKnowledge, query, urlFor, answerReq
       ["首次作答", feedback.map(item => `${excerpt(item.topic, 60)} · ${item.correct ? "答对" : "答错"}\n${cite({ task_id: item.task_id, ...item.evidence })} ${excerpt(item.evidence.quote)}`)],
       ["掌握记录", observationLines(observations, references)],
     ].filter(([, lines]) => lines.length).map(([heading, lines]) => [heading, ...lines].join("\n"));
-    if (answerRequested && sections.length) sections.unshift("目前找到以下相关记录，原片中尚未找到能直接回答的摘录。");
+    if (answerRequested && sections.length) sections.unshift("目前找到以下相关记录，尚无足够的原始出处直接回答。");
   }
   if (!sections.length) return `知识库中还没有找到与「${query}」匹配的资料。`;
   const links = await Promise.all([...sources].map(async ([id, number]) => {
+    if (id.startsWith("ext-")) {
+      let title = clips.find(item => item.task_id === id)?.title;
+      try { title ??= sourceFor?.(id)?.title; } catch { /* The source may have been removed since lookup. */ }
+      return "[" + number + "] 本地资料 " + (title ? "《" + excerpt(title, 80) + "》" : id);
+    }
     let link;
     try { link = await urlFor?.(id); } catch { /* Keep the task reference if the reading link is unavailable. */ }
     return `[${number}] ${link || "笔记 " + id}`;

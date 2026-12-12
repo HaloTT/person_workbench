@@ -145,7 +145,7 @@ export async function interpretWechatMessage({ text, recent = [], history = [], 
     ...(tools.length && { args: { anyOf: [{ type: "null" }, ...tools.map(tool => tool.inputSchema)] } })
   } };
   const prompt = [
-    ...(actions.includes("knowledge") ? ["想找回原作、过往问答、自测或掌握记录时选 knowledge。用户询问自己归档的材料对某个具体问题怎么说、如何做时选 knowledge_answer。两者的 text 都填材料中可能出现的简短主题关键词。"] : []),
+    ...(actions.includes("knowledge") ? ["想找回原作、过往问答、自测或掌握记录时选 knowledge。用户要求根据自己归档的材料回答、比较或综合归纳时选 knowledge_answer。两者的 text 都填材料中可能出现的简短主题关键词。追问时结合前文补齐主题。知识库查询不触发联网，只有明确要求查询公开资料时才另选 web_search。"] : []),
     "你是用户在微信里一起做事的个人助手。理解眼前这句话，在必要时接着最近的真实对话回答。没有固定口令。",
     "闲聊、问候、吐槽选 reply，自然作答。让你写、改、翻译、比较或拟计划，也选 reply，在 text 中直接给对方能用的内容。不要例行介绍功能。",
     "以用户要达成的结果为目标，先判断现有能力能否办。可调用已有动作时优先执行。只缺必要的标的、数字、日期等参数时选 clarify，text 只问当前缺少的关键内容。缺少整项能力时选 capability_gap，text 说清缺失的能力，有行为不同的替代做法时说明差异，不声称已办理。对未接入的能力，不要说整个工作台不能执行同类事项。",

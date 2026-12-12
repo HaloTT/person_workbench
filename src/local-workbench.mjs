@@ -5,6 +5,8 @@ import { openStore } from "./submissions/store.mjs";
 import { createWorkbench } from "./submissions/workbench.mjs";
 import { makeUploadRendition } from "./submissions/upload-rendition.mjs";
 import { createKnowledgeWiki } from "./knowledge/wiki.mjs";
+import { createWikiService } from "./knowledge/wiki-service.mjs";
+import { searchWechatWeb } from "./entries/wechat/web-search.mjs";
 import { createKnowledgeSearch } from "./knowledge/search.mjs";
 import { createPersonalizationContext } from "./knowledge/personalization.mjs";
 import { createReadingFeedbackService } from "./knowledge/reading-exercises.mjs";
@@ -23,10 +25,13 @@ export function openLocalWorkbench(options = {}) {
   const dataDirectory = resolve(process.env.WORKBENCH_DATA_DIR || defaultDirectory);
   const store = openStore(join(dataDirectory, "workbench.sqlite"));
   const wiki = createKnowledgeWiki({ dataDirectory, store });
+  const searchKnowledge = createKnowledgeSearch({ wiki, store });
+  const wikiService = createWikiService({ store, wiki, searchKnowledge, searchWeb: searchWechatWeb,
+    generate: options.wikiGenerate, worker: options.wikiWorker });
   const workbench = createWorkbench({
     store, dataDirectory, personalizationContext: createPersonalizationContext({ goals: store.goals, wiki, store }),
     goalInterviews: createGoalInterviewService({ goals: store.goals, generateTurn: generateGoalInterviewTurn }),
-    readingFeedback: createReadingFeedbackService({ store }), searchKnowledge: createKnowledgeSearch({ wiki, store }),
+    readingFeedback: createReadingFeedbackService({ store }), searchKnowledge, wiki: wikiService,
     rememberKnowledgeAnswer: wiki.rememberAnswer,
     recommend: recommendWithCodex,
     extractShareUrl: extractPublicVideoUrl, resolveSource: resolvePublicVideo, transcribe: transcribePublicVideo,

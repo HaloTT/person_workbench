@@ -17,6 +17,7 @@
     "@modelcontextprotocol/sdk": "^1.29.0",
     "cordis": "4.0.0-rc.14",
     "mediabunny": "1.66.5",
+    "pdfjs-dist": "6.5.438",
     "qrcode": "^1.5.4",
     "saxes": "6.0.0",
     "zod": "^4.1.0"

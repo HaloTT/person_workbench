@@ -1,8 +1,8 @@
 import { setTimeout as wait } from "node:timers/promises";
 import { openTopicBrief } from "./brief.mjs";
 
-export function start({ config, signal, notify, registerWechatCommand, registerWechatAgentTool }) {
-  const brief = openTopicBrief(config, { notify });
+export function start({ config, signal, notify, scoreKnowledgeRelevance, registerWechatCommand, registerWechatAgentTool }) {
+  const brief = openTopicBrief(config, { notify, scoreKnowledgeRelevance });
   const stopped = new AbortController();
   const lifecycle = AbortSignal.any([signal, stopped.signal]);
   try {

@@ -33,7 +33,7 @@ function selectArticles(candidates, keywords, preferences, seen, limit, now) {
     const boosts = boosted.filter(pref => text.includes(pref.term));
     ranked.push({ ...item, matches, boosts });
   }
-  ranked.sort((a, b) => b.boosts.length - a.boosts.length || b.matches.length - a.matches.length ||
+  ranked.sort((a, b) => b.boosts.length - a.boosts.length || (b.wikiScore ?? 0) - (a.wikiScore ?? 0) || b.matches.length - a.matches.length ||
     b.time - a.time || a.key.localeCompare(b.key));
   const unique = new Map();
   for (const item of ranked) {
@@ -48,6 +48,7 @@ function formatBrief(topic, day, articles, missing) {
   for (const [index, item] of articles.entries()) {
     const reasons = [`命中「${item.matches.slice(0, 3).join("、")}」`];
     if (item.boosts.length) reasons.push(`偏好「${item.boosts[0].term}」`);
+    if (item.wikiScore) reasons.push(item.wikiScore === 2 ? "涉及待复核知识" : "适合补充现有知识");
     paragraphs.push(`${index + 1}. ${item.title}\n${item.source} · ${beijing.format(item.time)} 北京时间\n${reasons.join("，")}\n${item.url}`);
   }
   if (missing.length) paragraphs.push("本期未取得：" + missing.join("、"));
@@ -55,7 +56,7 @@ function formatBrief(topic, day, articles, missing) {
   return paragraphs.join("\n\n");
 }
 
-export function openTopicBrief(rawConfig, { notify, fetchFeed = readFeed }) {
+export function openTopicBrief(rawConfig, { notify, fetchFeed = readFeed, scoreKnowledgeRelevance }) {
   const config = checkConfig(rawConfig);
   mkdirSync(dirname(config.stateFile), { recursive: true });
   const db = new DatabaseSync(config.stateFile);
@@ -119,7 +120,14 @@ export function openTopicBrief(rawConfig, { notify, fetchFeed = readFeed }) {
     signal.throwIfAborted();
     const results = await Promise.allSettled(config.sources.map(source => fetchFeed(source, signal)));
     signal.throwIfAborted();
-    const candidates = results.flatMap(result => result.status === "fulfilled" ? result.value : []);
+    let candidates = results.flatMap(result => result.status === "fulfilled" ? result.value : []);
+    if (rawConfig.useWiki === true && scoreKnowledgeRelevance && candidates.length) {
+      try {
+        const scores = await scoreKnowledgeRelevance(candidates.map(item => (item.title + " " + item.summary).slice(0, 2000)));
+        candidates = candidates.map((item, i) => ({ ...item, wikiScore: scores[i] }));
+      } catch { /* Keep ordinary feed ranking available while the Wiki is unavailable. */ }
+      signal.throwIfAborted();
+    }
     const missing = config.sources.filter((_, index) => results[index].status === "rejected").map(source => source.name);
     transaction(() => {
       if (existing.get(day)) return;

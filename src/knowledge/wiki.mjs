@@ -1,8 +1,10 @@
-import { createHash, randomUUID } from "node:crypto";
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { parsePage, renderPage } from "./markdown.mjs";
-import { readKnowledgeSource, verifyVideoReferences } from "./video-references.mjs";
+import { evidenceDigest, readKnowledgeSource, verifyVideoReferences } from "./video-references.mjs";
+import { createWikiJournal } from "./wiki-journal.mjs";
+import { createWikiTransfer } from "./wiki-transfer.mjs";
 
 function plain(value, field) {
   if (typeof value !== "string" || !value.trim()) throw new Error(`请填写${field}。`);
@@ -27,14 +29,46 @@ function array(value, field) {
 
 function revision(content) { return createHash("sha256").update(content).digest("hex"); }
 
-export function createKnowledgeWiki({ dataDirectory, store }) {
+export function createKnowledgeWiki({ dataDirectory, store, transfer = createWikiTransfer({ dataDirectory }) }) {
   const directory = join(dataDirectory, "wiki");
 
-  function source(id) { return readKnowledgeSource(store.findById, id); }
+  function source(id) {
+    if (!/^ext-[a-z\d-]+$/i.test(id)) return readKnowledgeSource(store.findById, id);
+    const record = transfer.get(id);
+    if (!record) throw new Error("找不到已导入的资料。");
+    const { title, text, url } = record;
+    const transcript = [];
+    for (const match of text.matchAll(/[^\r\n]{1,800}/gu)) {
+      if (match[0].trim()) transcript.push({ start: match.index, end: match.index + match[0].length, text: match[0] });
+    }
+    return { task_id: id, source: { title, url }, transcript, text };
+  }
+
+  function verify(entries, { findById = store.findById, sources = new Map() } = {}) {
+    const result = new Map();
+    for (const item of array(entries, "refs")) {
+      const { task_id: id, start, end, digest } = item ?? {};
+      let ref;
+      if (/^ext-[a-z\d-]+$/i.test(id)) {
+        if (!sources.has(id)) {
+          const record = source(id);
+          sources.set(id, { ...record, title: record.source.title });
+        }
+        const text = sources.get(id).text;
+        if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || start >= end ||
+            end > text.length || !text.slice(start, end).trim()) throw new Error("资料原文区间无效。");
+        const actual = evidenceDigest(text.slice(start, end));
+        if (digest !== undefined && actual !== digest) throw new Error("引用的资料已变化。");
+        ref = { task_id: id, start, end, digest: actual };
+      } else [ref] = verifyVideoReferences([item], findById, sources);
+      result.set([ref.task_id, start, end].join("/"), ref);
+    }
+    return [...result.values()];
+  }
 
   function verifiedPage(input) {
     const sources = new Map();
-    const refs = entries => verifyVideoReferences(entries, store.findById, sources);
+    const refs = entries => verify(entries, { sources });
     const name = pageName(input?.name);
     const kind = input.kind ?? "topic";
     if (!["topic", "qa"].includes(kind)) throw new Error("kind 需要是 topic 或 qa。");
@@ -49,6 +83,18 @@ export function createKnowledgeWiki({ dataDirectory, store }) {
     if (!points.length && !questions.length) throw new Error("页面至少需要一个知识点或一组问答。");
     const related = [...new Set(array(input.related, "related").map(pageName))];
     const page = { name, kind, points, questions, related };
+    for (const field of ["goals", "aliases"]) {
+      const values = array(input[field], field).map(value => plain(value, field));
+      if (values.length) page[field] = [...new Set(values)];
+    }
+    if (input.summary?.trim()) page.summary = plain(input.summary, "主题摘要");
+    if (input.type) page.type = plain(input.type, "页面类型");
+    if (input.starred === true) page.starred = true;
+    const relations = array(input.relations, "relations").map(({ name, kind }) => ({ name: pageName(name), kind: plain(kind, "关系") }));
+    if (relations.length) {
+      page.relations = relations;
+      for (const relation of relations) if (!related.includes(relation.name)) related.push(relation.name);
+    }
     return { page, sourceTitle: (id) => sources.get(id).title };
   }
 
@@ -67,45 +113,38 @@ export function createKnowledgeWiki({ dataDirectory, store }) {
     } catch (error) { if (error.code === "ENOENT") return []; throw error; }
   }
 
+  function candidates(ordered, plan) {
+    return store.wikiState?.candidates(ordered, name => {
+      const stat = statSync(join(directory, pageName(name) + ".md"), { bigint: true });
+      return [stat.ino, stat.size, stat.ctimeNs, stat.mtimeNs].join("/");
+    }, read, plan);
+  }
+
   function list(query = "") {
     const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
     const matches = [];
     for (const name of names()) {
       const page = read(name);
-      const content = [page.name, ...page.related, ...page.points.map((p) => p.text), ...page.questions.flatMap((q) => [q.question, q.answer])];
+      const content = [page.name, page.summary, ...(page.aliases ?? []), ...page.related, ...page.points.map((p) => p.text), ...page.questions.flatMap((q) => [q.question, q.answer])];
       const haystack = content.join("\n").toLowerCase();
       if (terms.every((term) => haystack.includes(term))) matches.push({ name, kind: page.kind, revision: page.revision });
     }
     return matches;
   }
 
-  function save(input) {
-    const { page, sourceTitle } = verifiedPage(input);
-    const markdown = renderPage(page, sourceTitle);
-    mkdirSync(directory, { recursive: true });
-    const file = join(directory, page.name + ".md");
-    const guard = file + ".lock";
-    let handle;
-    try { handle = openSync(guard, "wx"); }
-    catch (error) {
-      if (error.code === "EEXIST") throw new Error(`页面写入锁已占用，请稍后重试。若写入进程已异常退出，可在确认后删除 ${guard}。`);
-      throw error;
-    }
-    const temporary = file + "." + randomUUID() + ".tmp";
-    try {
-      let previous;
-      try { previous = read(page.name); }
-      catch (error) { if (error.code !== "ENOENT") throw error; }
-      const next = revision(markdown);
-      if (previous?.revision === next) return { ...page, revision: next, changed: false };
-      if ((input.base_revision ?? null) !== (previous?.revision ?? null)) throw new Error("页面版本已变化，请 read 现有内容后带最新 base_revision 合并保存。");
-      writeFileSync(temporary, markdown, { flag: "wx", mode: 0o600 });
-      renameSync(temporary, file);
-      return { ...page, revision: next, changed: true };
-    } finally {
-      closeSync(handle);
-      try { rmSync(temporary, { force: true }); } finally { rmSync(guard, { force: true }); }
-    }
+  const journal = createWikiJournal({ directory, dataDirectory, names, read, pageName, revision, atomic: store.wikiState?.atomic });
+
+  function commit(changes, action = "保存") {
+    return journal.commit(changes.map(input => {
+      if (input.remove) return { name: pageName(input.name), base: input.base_revision, markdown: null };
+      const { page, sourceTitle } = verifiedPage(input);
+      return { name: page.name, base: input.base_revision, markdown: renderPage(page, sourceTitle) };
+    }), action);
+  }
+
+  function save(input, action) {
+    const changed = commit([{ ...input, remove: false }], action);
+    return { ...read(input.name), changed: Boolean(changed) };
   }
 
   function rememberAnswer({ messageId, question, answer, refs, related }) {
@@ -134,7 +173,9 @@ export function createKnowledgeWiki({ dataDirectory, store }) {
         verifiedPage(page);
         const cited = new Set([...page.points, ...page.questions].flatMap((item) => item.refs.map((ref) => ref.task_id)));
         for (const id of cited) {
-          if (!existsSync(join(dataDirectory, "notes", id, "index.html"))) errors.push(`${name} 引用的本地阅读页缺失：${id}。可从工作台重新打开该任务生成。`);
+          if (!id.startsWith("ext-") && !existsSync(join(dataDirectory, "notes", id, "index.html"))) {
+            warnings.push(`${name} 尚未导出离线阅读页（${id}）。可在工作台在线查看。`);
+          }
         }
         for (const target of page.related) {
           if (!all.has(target)) errors.push(`${name} 指向不存在的页面「${target}」。`);
@@ -145,5 +186,6 @@ export function createKnowledgeWiki({ dataDirectory, store }) {
     for (const name of all) if (!connected.has(name)) warnings.push(`${name} 尚未与其他 Wiki 页面关联。`);
     return { ok: !errors.length, errors, warnings };
   }
-  return { source, list, names, read, save, rememberAnswer, check };
+  return { source, verify, list, names, candidates, read, save, commit, rememberAnswer, check, transfer,
+    history: journal.history, undo: journal.undo, rebuild: journal.rebuild };
 }

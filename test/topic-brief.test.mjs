@@ -72,6 +72,21 @@ test("an edition waits for its time, filters fresh matches and changes future ra
   assert.equal(texts.length, 3);
 });
 
+test("opt-in Wiki ranking promotes review items without bypassing user blocks", async t => {
+  const notices = [];
+  const brief = openTopicBrief({ ...config, useWiki: true }, {
+    fetchFeed: async () => parseFeed(rss([article("a", "剪辑基础", at(10)), article("b", "剪辑字幕", at(10) - 100),
+      article("c", "剪辑收音", at(10) - 200)]), source),
+    scoreKnowledgeRelevance: async texts => texts.map(text => text.includes("字幕") ? 2 : text.includes("收音") ? 1 : 0),
+    notify: async notice => { notices.push(notice.text); return { id: notice.id, status: "queued" }; }
+  });
+  t.after(brief.close);
+  brief.command.handle({ id: "block", text: "主题晨报 屏蔽 字幕" });
+  await brief.run(at(10), signal);
+  assert.match(notices[0], /剪辑收音[\s\S]*适合补充现有知识/u);
+  assert.doesNotMatch(notices[0], /剪辑字幕/u);
+});
+
 test("failed sources retry and an unacknowledged edition reuses its original body after restart", async t => {
   const dir = await mkdtemp(join(tmpdir(), "workbench-brief-retry-"));
   const settings = { ...config, stateFile: join(dir, "brief.sqlite") };

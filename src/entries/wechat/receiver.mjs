@@ -793,7 +793,7 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
         if (reply.action === "knowledge") {
           try {
             const body = await knowledgeReply({ searchKnowledge: workbench.searchKnowledge, query: reply.query, urlFor,
-              answerRequested: reply.answerRequested,
+              answerRequested: reply.answerRequested, question: text, signal, generate, sourceFor: workbench.wiki?.external,
               rememberAnswer: rememberText && workbench.rememberKnowledgeAnswer && (answer => {
                 if (!readCapabilities()?.conversationHistory || signal?.aborted) return;
                 return workbench.rememberKnowledgeAnswer({ ...answer, question: rememberText,
@@ -1086,6 +1086,7 @@ export async function runReceiver({ account, directory, dataDirectory, signal })
     stopPlugins = await startConfiguredPlugins({
       file: process.env.WORKBENCH_PLUGINS_FILE, signal: stop,
       notify: receiver.notify, readArchivedNote: workbench.readArchivedNote, listArchivedNotes: workbench.listArchivedNotes,
+      scoreKnowledgeRelevance: workbench.wiki?.scoreKnowledgeRelevance,
       registerWechatCommand: receiver.registerWechatCommand,
       registerWechatAgentTool: receiver.registerWechatAgentTool,
       publishReadingPage: readingLinks && process.env.WORKBENCH_WECHAT_PUBLIC_PORT

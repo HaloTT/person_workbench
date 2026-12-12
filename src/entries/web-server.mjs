@@ -39,6 +39,10 @@ const assets = new Map([
   ["/wechat-compose.js", [new URL("./web/wechat-compose.js", import.meta.url), "text/javascript"]],
   ["/task-history.js", [new URL("./web/task-history.js", import.meta.url), "text/javascript"]],
   ["/goal-evidence.js", [new URL("./web/goal-evidence.js", import.meta.url), "text/javascript"]],
+  ["/wiki.js", [new URL("./web/wiki.js", import.meta.url), "text/javascript"]],
+  ["/wiki-tools.js", [new URL("./web/wiki-tools.js", import.meta.url), "text/javascript"]],
+  ["/wiki-ui.js", [new URL("./web/wiki-ui.js", import.meta.url), "text/javascript"]],
+  ["/wiki.css", [new URL("./web/wiki.css", import.meta.url), "text/css"]],
   ["/reading-title.js", [new URL("./web/reading-title.js", import.meta.url), "text/javascript"]],
   ["/reading-personal-text.js", [new URL("./web/reading-personal-text.js", import.meta.url), "text/javascript"]],
   ["/upload-preparation.js", [new URL("./web/upload-preparation.js", import.meta.url), "text/javascript"]],
@@ -406,6 +410,31 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
         }
       } else if (!canOpenWorkspace(req)) {
         throw error(403, "请从本机或同一局域网直接打开工作台地址。");
+      }
+      if (workbench.wiki && (pathname === "/api/wiki" || pathname === "/api/wiki/source")) {
+        // A signed reading link, plugin frame token or LAN connection alone never grants Wiki access.
+        const loopback = ["127.0.0.1", "::1"].includes(req.socket.remoteAddress?.replace(/^::ffff:/iu, ""));
+        const owner = remoteWorkspace ? remoteWorkspace.hasSession(req) : !readingOnly && loopback && canOpenWorkspace(req);
+        if (!owner || (mutation && !fromWorkspace)) throw error(403, "请在本机或已登录的工作台使用知识库。");
+        res.setHeader("Cache-Control", "private, no-store");
+        if (pathname.endsWith("/source")) {
+          if (req.method !== "GET") throw error(405, "请读取来源。");
+          if (url.searchParams.has("start") && url.searchParams.has("end")) {
+            return json(res, workbench.wiki.excerpt({ task_id: url.searchParams.get("id"),
+              start: Number(url.searchParams.get("start")), end: Number(url.searchParams.get("end")),
+              digest: url.searchParams.get("digest") ?? undefined }));
+          }
+          const source = workbench.wiki.external(url.searchParams.get("id"));
+          if (!source) throw error(404, "找不到该资料。");
+          return json(res, source);
+        }
+        if (req.method === "GET") return json(res, workbench.wiki.snapshot());
+        if (req.method !== "POST") throw error(405, "不支持此知识库操作。");
+        if (req.headers["content-type"]?.split(";", 1)[0] !== "application/json") {
+          throw error(415, "请从工作台知识库提交。");
+        }
+        const result = await workbench.wiki.action(await jsonBody(req, 9 * 1024 * 1024));
+        return json(res, { ...workbench.wiki.snapshot(), result });
       }
       if (assets.has(url.pathname) && req.method === "GET") {
         const [file, type] = assets.get(url.pathname);

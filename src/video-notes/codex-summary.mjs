@@ -57,7 +57,7 @@ export class CodexGenerationError extends Error {
 export class DoubaoFallbackError extends Error {}
 
 export async function runCodex(prompt, outputSchema, signal, { disableExtraTools = false, environment, onWebSearch,
-  mcpServers, model, reasoningEffort, onEvent, persistSession = false, resumeSession,
+  mcpServers, model, reasoningEffort, onEvent, persistSession = false, resumeSession, imagePath,
   command = process.env.WORKBENCH_CODEX || "codex", timeoutMs = 5 * 60_000 } = {}) {
   signal?.throwIfAborted();
   const directory = await mkdtemp(join(tmpdir(), "workbench-summary-"));
@@ -72,7 +72,9 @@ export async function runCodex(prompt, outputSchema, signal, { disableExtraTools
     const jsonEvents = Boolean(onEvent || onWebSearch);
     const args = [
       "-a", "never", "exec", ...(!persistSession ? ["--ephemeral"] : []), "--skip-git-repo-check", "--ignore-user-config", "--ignore-rules",
+      "-c", 'service_tier="fast"',
       ...(model ? ["--model", model] : []),
+      ...(imagePath ? ["--image", imagePath] : []),
       ...(reasoningEffort ? ["-c", "model_reasoning_effort=" + JSON.stringify(reasoningEffort)] : []),
       "--disable", "shell_tool", "--disable", "hooks", "--disable", "multi_agent", "--disable", "multi_agent_v2",
       ...(disableExtraTools || onWebSearch ? ["unified_exec", "apps", "plugins", "computer_use", "browser_use", "view_image",

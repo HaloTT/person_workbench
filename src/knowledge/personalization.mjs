@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { verifyVideoReferences } from "./video-references.mjs";
 
 const segmenter = new Intl.Segmenter("zh", { granularity: "word" });
 const common = new Set("如何 这个 那个 一个 进行 可以 我们 视频 内容 方法 个人 关注 以及 的是 这些 相关 什么 学习 了解 the and for with this that how from video".split(" "));
@@ -57,13 +58,13 @@ export function createPersonalizationContext({ goals, wiki, store }) {
     }
 
     const candidates = [];
-    function consider(type, title, text, task_id, range) {
-      if (typeof task_id !== "string" || task_id === taskId || !validRange(range)) return;
+    function consider(type, title, text, task_id, range, extra = 0) {
+      if (typeof task_id !== "string" || task_id.startsWith("ext-") || task_id === taskId || !validRange(range)) return;
       const label = compact(title, 100);
       const excerpt = compact(text, 300);
       if (!label || !excerpt) return;
-      const score = 2 * relevance(excerpt) + relevance(label);
-      if (score) candidates.push({ score, item: { type, title: label, text: excerpt, task_id, start: range.start, end: range.end } });
+      const score = 2 * relevance(excerpt) + relevance(label) + extra;
+      if (score) candidates.push({ score, ref: range, item: { type, title: label, text: excerpt, task_id, start: range.start, end: range.end } });
     }
 
     const archives = new Map();
@@ -92,26 +93,30 @@ export function createPersonalizationContext({ goals, wiki, store }) {
         if (error.code && error.code !== "ENOENT") throw error;
         continue;
       }
+      const aliases = relevance((page.aliases ?? []).join(" "));
+      const linked = page.goals?.some(id => selected.some(goal => goal.id === id));
+      const extra = aliases + (linked ? 1 : 0);
       for (const point of page.points) {
-        for (const ref of point.refs) consider("wiki", name, point.text, ref.task_id, ref);
+        for (const ref of point.refs) consider("wiki", name, point.text, ref.task_id, ref, extra);
       }
       for (const entry of page.questions) {
         const text = `问：${compact(entry.question, 90)} 答：${compact(entry.answer, 200)}`;
-        for (const ref of entry.refs) consider("wiki", name, text, ref.task_id, ref);
+        for (const ref of entry.refs) consider("wiki", name, text, ref.task_id, ref, extra);
       }
     }
 
     const evidence = [];
     const counts = new Map();
     const ids = new Set();
-    for (const { item } of candidates.sort((a, b) => b.score - a.score)) {
+    const origins = new Map();
+    for (const { item, ref } of candidates.sort((a, b) => b.score - a.score)) {
       if (item.type === "wiki") {
-        const origin = archive(item.task_id);
-        if (!origin || origin.id === taskId) continue;
-        const matches = row => row.start === item.start && row.end === item.end;
-        if (!origin.note.highlights.some(matches) && !origin.transcript?.some(matches) &&
-            !origin.note.cleaned_transcript?.some(matches)) continue;
-        item.task_id = origin.id;
+        try { item.task_id = verifyVideoReferences([ref], archive, origins)[0].task_id; }
+        catch (error) {
+          if (error.code) throw error;
+          continue;
+        }
+        if (item.task_id === taskId) continue;
       }
       const group = item.type === "wiki" ? `wiki:${item.title}` : `note:${item.task_id}`;
       if ((counts.get(group) ?? 0) >= 2) continue;

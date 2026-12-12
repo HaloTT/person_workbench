@@ -22,7 +22,9 @@
 
 ## 插件模块
 
-本机 ES 模块导出 `start({config, workspacePath, signal, notify, readArchivedNote, listArchivedNotes, generateStructured, publishReadingPage, registerWechatCommand, registerWechatAgentTool})`。可在其中安排定时任务，并返回可选的清理函数。退出或停用时，主体先触发 `signal`，再等待清理完成。请让启动尽快返回，并让后台请求和等待响应 `signal`。
+本机 ES 模块导出 `start({config, workspacePath, signal, notify, readArchivedNote, listArchivedNotes, scoreKnowledgeRelevance, generateStructured, publishReadingPage, registerWechatCommand, registerWechatAgentTool})`。可在其中安排定时任务，并返回可选的清理函数。退出或停用时，主体先触发 `signal`，再等待清理完成。请让启动尽快返回，并让后台请求和等待响应 `signal`。
+
+0.1.0 开发版为明确配置 `"useWiki": true` 的受信插件提供可选的 `await scoreKnowledgeRelevance(["剪辑采访中的停顿"])`。传入至多 2000 段候选文章文本，每段至多 2000 字符。返回同序数字数组。命中活跃目标下待复核的知识点得 2，只有收录、阅读或自述记录得 1，其余得 0。只在本机做词语匹配，不返回个人原文。分数也能反映用户兴趣，仅对可信模块开启。输入无效、插件停用或读取失败时抛错。旧版主体或未开启时服务为空，建议保留原有排序。可参考[主题晨报](../plugins/topic-brief/brief.mjs)。
 
 0.1.0 开发版开始向 `start` 提供 `workspacePath`，值与该实例页面的 `render` 收到的路径一致，形如 `/plugins/example-notice`。路径里的实例 ID 已进行 URL 编码。插件发布同站阅读页时，可在该路径后追加自己声明的页面 ID，例如 `${workspacePath}/history`，让读者打开对应的工作台页面。外网工作台的登录要求照常生效。兼容早期主体时，先检查 `workspacePath` 是否存在，再显示此入口。
 
