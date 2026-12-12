@@ -1,5 +1,6 @@
 import { $, message, api, element, localLink, activityTimestamp, openWorkspaceRoute, setupWechatPanel } from "./navigation.js";
 import { goalEvidencePanel } from "./goal-evidence.js";
+import { goalProgressPanel } from "./goal-progress.js";
 import { setupWorkspaceShortcuts } from "./workspace-shortcuts.js";
 import { setupUploadPreparation } from "./upload-preparation.js";
 import { formatRemaining, trackProgressTime } from "./progress-time.js";
@@ -57,7 +58,9 @@ function controls() {
   $("new-goal").disabled = !goalsLoaded || savingGoal || goalEditorOpen;
   $("goal-fields").disabled = savingGoal;
   $("reload-goals").disabled = savingGoal;
-  for (const button of $("goal-list").querySelectorAll("button")) button.disabled = savingGoal || goalEditorOpen;
+  for (const control of $("goal-list").querySelectorAll("button:not(.goal-progress button), fieldset.goal-progress")) {
+    control.disabled = savingGoal || goalEditorOpen;
+  }
   $("interview-text").readOnly = interviewBusy;
   for (const button of $("interview-form").querySelectorAll("button")) button.disabled = interviewBusy;
   $("reload-interview").disabled = interviewBusy;
@@ -448,7 +451,10 @@ function renderGoals() {
       button.setAttribute("aria-label", label + "目标「" + goal.title + "」");
       actions.append(button);
     }
-    row.append(details, state, actions, goalEvidencePanel(goal.id, expanded.has(goal.id)));
+    row.append(details, state, actions);
+    const evidence = goalEvidencePanel(goal.id, expanded.has(goal.id));
+    if (goal.plan) row.append(goalProgressPanel(goal, evidence));
+    row.append(evidence);
     return row;
   }));
   message($("goals-notice"), goals.length ? "" : "还没有目标，可以先记下一个想持续关注的方向。");
@@ -557,7 +563,7 @@ async function runInterview(action) {
       receiveInterview(await advance(action));
       if (sendsText) { input.value = ""; rememberDraft(); }
     }
-    const status = interview.status === "confirmed" ? "计划已确认并保存。" : "";
+    const status = interview.status === "confirmed" ? "计划已确认并保存。关闭对话后可在目标下选择当前阶段。" : "";
     message($("interview-status"), status);
   } catch (error) {
     let notice = error.message;

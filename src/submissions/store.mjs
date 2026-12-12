@@ -3,6 +3,7 @@ import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { createGoalStore } from "../knowledge/goals.mjs";
+import { createGoalProgressStore } from "../knowledge/goal-progress.mjs";
 import { createMasteryStore } from "../knowledge/mastery.mjs";
 import { createReadingFeedbackStore } from "../knowledge/reading-feedback.mjs";
 import { openVideoDiscoveryStore } from "./video-discoveries.mjs";
@@ -382,14 +383,16 @@ export function openStore(path) {
 
   function renameNote(id, title) { return Boolean(updateNoteTitle.run(title, id).changes); }
 
+  const goals = createGoalStore(db);
+  const mastery = createMasteryStore(db, findById, transaction);
+  const readingFeedback = createReadingFeedbackStore(db);
   return {
     listArchivedNotes: createArchivedNoteQuery(db),
     uploadMedia: createUploadMediaStore(db, transaction),
     discovery: openVideoDiscoveryStore(db),
     taskBoard: createTaskBoardStore(db, fromRow),
-    goals: createGoalStore(db),
-    mastery: createMasteryStore(db, findById, transaction),
-    readingFeedback: createReadingFeedbackStore(db),
+    goals, mastery, readingFeedback,
+    goalProgress: createGoalProgressStore(db, { goals, mastery, readingFeedback, transaction, searchArchivedClips }),
     findByShareUrl, findById, findBySource, listRecent, findPendingUploadSummary,
     nextWechatUploadResult: () => pendingWechatUploadResult.get(),
     markWechatUploadResultQueued: id => queuedWechatUploadResult.run(id),
