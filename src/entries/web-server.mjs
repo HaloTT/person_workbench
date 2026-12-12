@@ -331,6 +331,7 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
   uploads = { active: 0, draining: false }, pluginWorkspaces = [], favorites,
   wechatConversation = createWechatConversationViewer(dataDirectory) }) {
   const canOpenWorkspace = workspaceAccess(lanInterfaces);
+  const readingId = workbench.resolveReadingId ?? (id => id);
   const forms = pluginForms();
   const listGoals = workbench?.listGoals && (async () =>
     (await workbench.listGoals()).map(({ id, title, active }) => ({ id, title, active })));
@@ -377,14 +378,15 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
       }
       const sharedResult = resultPath.exec(url.pathname);
       if (sharedResult && (req.method === "GET" || (head && sharedResult[2]))) {
-        const [, id, video] = sharedResult;
-        if (!readingLinks?.verify(id, url.searchParams)) throw error(403, "结果链接无效或已过期。请在微信里查询结果。");
+        const [, signedId, video] = sharedResult;
+        const id = readingId(signedId);
+        if (!readingLinks?.verify(signedId, url.searchParams, id)) throw error(403, "结果链接无效或已过期。请在微信里查询结果。");
         if (video) {
           const task = await workbench.getVideoTask(id);
           if (task.status !== "complete") throw error(404, "阅读页尚未生成。");
           return await streamVideo(req, res, task.source.platform === "upload" && await workbench.getUpload(task.source.id));
         }
-        const signedUploadUrl = `/results/${id}/video?${url.searchParams}`;
+        const signedUploadUrl = `/results/${signedId}/video?${url.searchParams}`;
         return await sendReadingPage(res, workbench, id, url, { readingLinks, refreshPlayback: true, signedUploadUrl,
           ownerAccess: remoteWorkspace ? remoteWorkspace.hasSession(req) : !readingOnly && canOpenWorkspace(req) });
       }
@@ -738,7 +740,7 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
       }
       const playback = playbackPath.exec(pathname);
       if (playback && workbench.readingPlayback) {
-        const id = playback[1].toLowerCase();
+        const id = readingId(playback[1].toLowerCase());
         const annotation = playback[2]?.toLowerCase();
         const service = workbench.readingPlayback;
         if (!annotation && req.method === "GET") return json(res, service.get(id));
@@ -752,7 +754,7 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
       }
       const sharing = sharingPath.exec(pathname);
       if (sharing && readingLinks?.revoke && ["POST", "DELETE"].includes(req.method)) {
-        const id = sharing[1].toLowerCase();
+        const id = readingId(sharing[1].toLowerCase());
         if (!workbench.readArchivedNote(id)) throw error(404, "找不到已生成的阅读笔记。");
         if (req.method === "POST") return json(res, { url: readingLinks.urlFor(id) });
         readingLinks.revoke(id);
@@ -884,7 +886,7 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
           const hasUpload = transcript.source.platform === "upload" && Boolean(await workbench.getUpload(transcript.source.id));
           return response(res, 200, "text/html", renderTimedTranscript(transcript, { hasUpload }));
         }
-        return await sendReadingPage(res, workbench, id.toLowerCase(), url,
+        return await sendReadingPage(res, workbench, readingId(id.toLowerCase()), url,
           { readingLinks, ownerAccess: true, refreshPlayback: Boolean(remoteWorkspace) });
       }
       const media = mediaPath.exec(pathname);

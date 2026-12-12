@@ -3,6 +3,7 @@ import { once } from "node:events";
 import { mkdir, mkdtempDisposable, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { configureReadingLinks, createReadingLinks, loadReadingLinkSecret } from "../src/entries/reading-links.mjs";
 import { createWebServer } from "../src/entries/web-server.mjs";
@@ -14,9 +15,10 @@ const env = { WORKBENCH_WECHAT_PUBLIC_BASE_URL: origin, WORKBENCH_WECHAT_PERMANE
 const owner = { Cookie: "synthetic=owner", Origin: origin };
 const privateText = /私密目标|私密参照|私密理由|私密标题|私密文字|对你值得看|id="reading-feedback"|reading-share\.js/;
 
-test("owner preview, downloads and signed links stay public-only, and rotating one note invalidates every old route", async t => {
+async function sharedUpload(t) {
   const directory = await mkdtempDisposable(join(tmpdir(), "reading-share-"));
-  const store = openStore(":memory:");
+  const database = join(directory.path, "workbench.sqlite");
+  const store = openStore(database);
   const workbench = createWorkbench({ store, readingFeedback: store.readingFeedback, dataDirectory: directory.path });
   const links = await configureReadingLinks(directory.path, env);
   const issuer = await configureReadingLinks(directory.path, env);
@@ -51,13 +53,18 @@ test("owner preview, downloads and signed links stay public-only, and rotating o
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   const base = "http://127.0.0.1:" + server.address().port;
-  const request = (url, headers = {}, method = "GET") =>
-    fetch(new URL(url, origin).href.replace(origin, base), { headers, method });
+  const request = (url, headers = {}, method = "GET", input) =>
+    fetch(new URL(url, origin).href.replace(origin, base), { headers, method, body: input && JSON.stringify(input) });
   const page = async (...args) => {
     const response = await request(...args);
     assert.equal(response.status, 200);
     return response.text();
   };
+  return { id, other, goal, store, database, directory, links, issuer, request, page };
+}
+
+test("owner preview, downloads and signed links stay public-only, and rotating one note invalidates every old route", async t => {
+  const { id, other, goal, directory, links, issuer, request, page } = await sharedUpload(t);
   const home = "/notes/" + id + "/";
   const api = "/api/notes/" + id + "/share";
   const short = issuer.urlFor(id);
@@ -113,4 +120,74 @@ test("owner preview, downloads and signed links stay public-only, and rotating o
     assert.equal(reopened.urlFor(id), fresh);
     assert.equal(reopened.verify(id, new URL(signed, origin).searchParams), false);
   } finally { reopened.close(); }
+});
+
+test("merged receipts share progress and one revocation, while old signatures still bind to their original video path", async t => {
+  const { id, other, store, database, directory, links, issuer, request, page } = await sharedUpload(t);
+  // Reopen the same on-disk layout as failed receipts merged into a recovered upload.
+  const receipts = ["one", "two"].map(key => store.recordResolutionFailure("https://example.invalid/" + key, {
+    stage: "resolution", message: "合成失败回执",
+  }).id);
+  const db = new DatabaseSync(database);
+  try {
+    const merge = db.prepare("UPDATE submissions SET merged_into = ? WHERE id = ?");
+    for (const receipt of receipts) merge.run(id, receipt);
+  } finally { db.close(); }
+  const [alias, sibling] = receipts;
+  const share = key => "/api/notes/" + key + "/share";
+  const playback = key => "/api/notes/" + key + "/playback";
+  const issue = async key => (await (await request(share(key), owner, "POST")).json()).url;
+  const signedPath = short => links.resolveShort(new URL(short).pathname.slice(3));
+  const asVideo = path => path.replace("/?", "/video?");
+  const original = issuer.urlFor(id);
+  const before = issuer.urlFor(alias);
+  const oldPath = signedPath(before);
+  const legacy = createReadingLinks({ baseUrl: origin, secret: await loadReadingLinkSecret(directory.path) }).urlFor(sibling);
+  assert.equal(await issue(alias), original);
+  for (const path of ["/notes/" + alias + "/#t=1.25,3.5", before]) {
+    const html = await page(path, owner);
+    assert.ok(html.includes('data-endpoint="' + playback(id) + '"'));
+    assert.ok(html.includes('data-reading-share="' + share(id) + '"'));
+  }
+  assert.equal((await request(playback(alias))).status, 401);
+  assert.equal((await request(share(alias), { Origin: origin }, "DELETE")).status, 401);
+  const json = { ...owner, "Content-Type": "application/json" };
+  assert.equal((await request(playback(alias), json, "PUT", { position: 1.75, revision: 0 })).status, 200);
+  const annotation = "/annotations/" + "1".repeat(32);
+  assert.equal((await request(playback(id) + annotation, json, "PUT", { position: 2, text: "私密摘记" })).status, 200);
+  for (const key of [id, alias, sibling]) {
+    const state = await (await request(playback(key), owner)).json();
+    assert.equal(state.position, 1.75);
+    assert.equal(state.annotations[0].text, "私密摘记");
+  }
+  assert.equal((await request(playback(sibling) + annotation, owner, "DELETE")).status, 200);
+  assert.deepEqual(store.readingPlayback.get(id).annotations, []);
+  assert.equal(store.readingPlayback.get(other).position, null);
+  for (const path of [oldPath, legacy]) {
+    const html = await page(path);
+    assert.ok(html.includes(new URL(asVideo(path), origin).pathname));
+    assert.doesNotMatch(html, privateText);
+    assert.doesNotMatch(await page(path + "&download=html"), privateText);
+    assert.equal((await request(asVideo(path), { Range: "bytes=1-3" })).status, 206);
+    assert.equal((await request(asVideo(path), {}, "HEAD")).status, 200);
+  }
+  assert.equal((await request(oldPath.replace(alias, id))).status, 403);
+  assert.equal((await request(asVideo(oldPath).replace(alias, sibling))).status, 403);
+  assert.equal((await request(share(id), owner, "DELETE")).status, 200);
+  const fresh = await issue(alias);
+  assert.notEqual(fresh, original);
+  assert.equal(fresh, await issue(sibling));
+  assert.equal(fresh, issuer.urlFor(id));
+  assert.doesNotMatch(await page(fresh), privateText);
+  for (const path of [original, before, oldPath, legacy, oldPath + "&download=html", asVideo(oldPath), asVideo(legacy)]) {
+    assert.equal((await request(path)).status, 403);
+  }
+  assert.equal((await request(asVideo(oldPath), {}, "HEAD")).status, 403);
+  assert.equal((await request(share(sibling), owner, "DELETE")).status, 200);
+  assert.equal((await request(fresh)).status, 403);
+  assert.equal((await request(asVideo(signedPath(fresh)), { Range: "bytes=1-3" })).status, 403);
+  const again = await issue(id);
+  assert.equal(again, await issue(alias));
+  assert.equal((await request(asVideo(signedPath(again)), { Range: "bytes=1-3" })).status, 206);
+  assert.match(await page(issuer.urlFor(other)), /保留的笔记/);
 });
