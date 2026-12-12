@@ -49,7 +49,7 @@ export async function readConfiguredPlugins(file, onInvalid) {
 }
 
 export async function startConfiguredPlugins({ file, signal, notify, readArchivedNote, listArchivedNotes, scoreKnowledgeRelevance, publishReadingPage,
-  registerWechatCommand, registerWechatAgentTool, onStatus = () => {}, startupTimeout = 15_000 }) {
+  registerWechatCommand, registerWechatAgentTool, notificationScopeFor, onStatus = () => {}, startupTimeout = 15_000 }) {
   function failed(id, reason) {
     onStatus(id, "failed", reason);
     console.warn("本机插件启动失败", id, reason);
@@ -85,6 +85,7 @@ export async function startConfiguredPlugins({ file, signal, notify, readArchive
             config: entry.config ?? {},
             workspacePath: entry.workspacePath,
             signal: lifecycle,
+            notificationScope: notificationScopeFor?.(entry.id),
             registerWechatCommand: registerWechatCommand && (command => {
               lifecycle.throwIfAborted();
               registerWechatCommand(entry.id, command, lifecycle);

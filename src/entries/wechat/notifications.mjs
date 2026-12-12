@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -103,6 +104,22 @@ export function retryDelivery(db, id, version) {
   return true;
 }
 
+// An opaque, per-plugin identity for a pending notice. Credential rotation is
+// unrelated to delivery scope, but another owner or bot must not inherit it.
+export function notificationScope(pluginId, account) {
+  if (![pluginId, account?.bot, account?.owner].every(value => typeof value === "string" && value.trim())) return;
+  return createHash("sha256").update(JSON.stringify([pluginId, account.bot, account.owner])).digest("hex");
+}
+
+function binding(dataDirectory) {
+  return JSON.parse(readFileSync(join(dataDirectory, "wechat", "account.json"), "utf8"));
+}
+
+export function currentNotificationScope(dataDirectory, pluginId) {
+  try { return notificationScope(pluginId, binding(dataDirectory)); }
+  catch { return undefined; }
+}
+
 // Only expose the instance-local event status. Re-read the active binding so a
 // rebind does not turn an old account's delivery into today's confirmation.
 export function pluginNotificationStatus(dataDirectory, pluginId, id) {
@@ -111,7 +128,7 @@ export function pluginNotificationStatus(dataDirectory, pluginId, id) {
   let db;
   try {
     const directory = join(dataDirectory, "wechat");
-    const account = JSON.parse(readFileSync(join(directory, "account.json"), "utf8"));
+    const account = binding(dataDirectory);
     if (![account.bot, account.owner].every(value => typeof value === "string" && value.trim())) return unknown;
     db = new DatabaseSync(wechatReceiverDatabasePath(directory, account), { readOnly: true });
     if (!hasDeliveryJournal(db)) return unknown;

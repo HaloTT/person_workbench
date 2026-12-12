@@ -26,7 +26,7 @@ import { createWechatAgentSteps } from "./agent-steps.mjs";
 import { knowledgeReply } from "./knowledge-reply.mjs";
 import { describeWechatGoal, practiceCommand, recordWechatPractice } from "./goal-practice.mjs";
 import { createReceiverHealth } from "./health.mjs";
-import { createDeliveryJournal } from "./notifications.mjs";
+import { createDeliveryJournal, notificationScope } from "./notifications.mjs";
 import { createAnswerReceipts } from "./answer-receipts.mjs";
 
 const decisions = { reply: "直接回复这条消息", answer: "依据已核对的资料作答", result: "领取指定的视频笔记",
@@ -1136,6 +1136,7 @@ export async function runReceiver({ account, directory, dataDirectory, signal })
     const startup = startConfiguredPlugins({
       file: process.env.WORKBENCH_PLUGINS_FILE, signal: stop,
       onStatus: health.plugin,
+      notificationScopeFor: id => notificationScope(id, account),
       notify: receiver.notify, readArchivedNote: workbench.readArchivedNote, listArchivedNotes: workbench.listArchivedNotes,
       scoreKnowledgeRelevance: workbench.wiki?.scoreKnowledgeRelevance,
       registerWechatCommand: receiver.registerWechatCommand,

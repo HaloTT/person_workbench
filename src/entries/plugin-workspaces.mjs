@@ -1,6 +1,6 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { readConfiguredPlugins } from "./local-plugins.mjs";
-import { pluginNotificationStatus } from "./wechat/notifications.mjs";
+import { currentNotificationScope, pluginNotificationStatus } from "./wechat/notifications.mjs";
 import { readPublishedPage } from "./plugin-reading.mjs";
 
 const pageId = /^[a-z0-9]+(?:-[a-z0-9]+)*$/u;
@@ -17,6 +17,7 @@ export async function loadPluginWorkspaces({ file, dataDirectory, scoreKnowledge
       const workspace = await Promise.race([createWebWorkspace({ config: entry.config ?? {}, dataDirectory,
         scoreKnowledgeRelevance: entry.config?.useWiki === true ? scoreKnowledgeRelevance : undefined,
         readPublishedPage: id => readPublishedPage(dataDirectory, entry.id, id),
+        get notificationScope() { return currentNotificationScope(dataDirectory, entry.id); },
         notificationStatus: id => pluginNotificationStatus(dataDirectory, entry.id, id) }), timeout]);
       if (typeof workspace?.title !== "string" || !workspace.title.trim() || !Array.isArray(workspace.pages)) {
         throw new Error("工作台需要标题与页面列表。");

@@ -22,7 +22,11 @@
 
 ## 插件模块
 
-本机 ES 模块导出 `start({config, workspacePath, signal, notify, readArchivedNote, listArchivedNotes, scoreKnowledgeRelevance, generateStructured, publishReadingPage, registerWechatCommand, registerWechatAgentTool})`。可在其中安排定时任务，并返回可选的清理函数。退出或停用时，主体先触发 `signal`，再等待清理完成。请让启动尽快返回，并让后台请求和等待响应 `signal`。
+本机 ES 模块导出 `start({config, workspacePath, signal, notify, notificationScope, readArchivedNote, listArchivedNotes, scoreKnowledgeRelevance, generateStructured, publishReadingPage, registerWechatCommand, registerWechatAgentTool})`。可在其中安排定时任务，并返回可选的清理函数。退出或停用时，主体先触发 `signal`，再等待清理完成。请让启动尽快返回，并让后台请求和等待响应 `signal`。
+
+0.1.0 开发版为 `start` 与 `createWebWorkspace` 增加可选字符串 `notificationScope`，用于区分插件实例和微信绑定。相同插件使用同一机器人和收件人时，重新登录后值不变。更换实例、机器人或收件人后值不同。网页未绑定、读取失败或旧版主体可能没有此属性。仅用于比较相等性，请勿作为访问凭据、写进通知正文或显示在页面上。
+
+需要把待发内容存到次日的插件，可参考[主题晨报](../plugins/topic-brief/brief.mjs)。首次保存待发记录时一并保存作用域。重启后，只有作用域一致才向该绑定补发。若旧记录无法确定原收件人，请暂停并在本人页注明原因。无需跨进程补发的插件可忽略此属性。页面可在显示状态时重新读取参数对象上的 `notificationScope` 以匹配当前绑定。
 
 0.1.0 开发版为明确配置 `"useWiki": true` 的受信插件提供可选的 `await scoreKnowledgeRelevance(["剪辑采访中的停顿"])`。传入至多 2000 段候选文章文本，每段至多 2000 字符。返回同序数字数组。命中活跃目标下待复核的知识点得 2，只有收录、阅读或自述记录得 1，其余得 0。只在本机做词语匹配，不返回个人原文。分数也能反映用户兴趣，仅对可信模块开启。输入无效、插件停用或读取失败时抛错。旧版主体或未开启时服务为空，建议保留原有排序。可参考[主题晨报](../plugins/topic-brief/brief.mjs)。
 
@@ -83,7 +87,7 @@ const { notes, nextCursor } = await listArchivedNotes({ ...window, limit: 10 });
 
 ### 网页菜单与子页面
 
-插件可以额外导出 `createWebWorkspace({ config, dataDirectory, notificationStatus, readPublishedPage, scoreKnowledgeRelevance })`，返回 `{ title, pages }`。标题是一级菜单名称。子页面按声明的顺序排列，点击一级菜单会打开第一个子页面。
+插件可以额外导出 `createWebWorkspace({ config, dataDirectory, notificationStatus, notificationScope, readPublishedPage, scoreKnowledgeRelevance })`，返回 `{ title, pages }`。标题是一级菜单名称。子页面按声明的顺序排列，点击一级菜单会打开第一个子页面。
 
 0.1.0 开发版仅向配置文件中明确开启 `"useWiki": true` 的插件页面提供可选的 `scoreKnowledgeRelevance`，参数、权限和降级方式与上文后台服务相同。可用它让页面试跑与后台出刊使用相同排序。表单提交不能授予这项权限。
 
