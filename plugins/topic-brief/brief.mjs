@@ -7,7 +7,8 @@ import { beijing, checkConfig, collectSources, formatBrief, normalize, selectArt
 
 const feedbackPattern = /^主题晨报\s+(?:偏好|(?:多看|屏蔽|恢复)\s+[^\r\n]{1,40})$/u;
 
-export function openTopicBrief(rawConfig, { notify, scoreKnowledgeRelevance, fetchFeed = readFeed } = {}) {
+export function openTopicBrief(rawConfig, { notify, notificationScope, scoreKnowledgeRelevance, fetchFeed = readFeed } = {}) {
+  const scope = typeof notificationScope === "string" && notificationScope.trim() ? notificationScope : null;
   const { stateFile, topic, keywords, sources } = rawConfig;
   if (!shortText(stateFile, 1024)) throw new Error("请核对晨报状态文件路径。");
   const defaults = [topic, keywords, sources].every(value => value === undefined) ? null : checkConfig(rawConfig);
@@ -15,6 +16,7 @@ export function openTopicBrief(rawConfig, { notify, scoreKnowledgeRelevance, fet
   const db = new DatabaseSync(stateFile);
   db.exec(`PRAGMA busy_timeout=5000;
     CREATE TABLE IF NOT EXISTS editions(day TEXT PRIMARY KEY, body TEXT NOT NULL, queued INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS notification_scopes(day TEXT PRIMARY KEY, scope TEXT);
     CREATE TABLE IF NOT EXISTS articles(link TEXT PRIMARY KEY, day TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS preferences(term TEXT PRIMARY KEY, action TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS feedback(id TEXT PRIMARY KEY, receipt TEXT NOT NULL);
@@ -118,12 +120,39 @@ export function openTopicBrief(rawConfig, { notify, scoreKnowledgeRelevance, fet
     return select(collected, config, now);
   }
 
+  // An absent row belongs to an old host. A NULL scope marks a legacy draft already
+  // paused on upgrade, so a later missing binding cannot silently release it.
+  if (scope && notify) {
+    db.exec(`INSERT OR IGNORE INTO notification_scopes(day,scope)
+      SELECT day,NULL FROM editions WHERE queued=0 AND body<>''`);
+  }
+  const readBinding = db.prepare("SELECT scope FROM notification_scopes WHERE day=?");
+  function bindingIssue(day, pending) {
+    const binding = readBinding.get(day);
+    if (!binding) return pending && scope ? "legacy" : null;
+    if (binding.scope === null) return "legacy";
+    if (!scope) return "unavailable";
+    return scope === binding.scope ? null : "changed";
+  }
+
+  function edition(day) {
+    const result = history.edition(day);
+    if (result?.id) result.bindingIssue = bindingIssue(day, result.status === "pending");
+    return result;
+  }
+
+  function heldEditions() {
+    return db.prepare("SELECT day FROM editions WHERE queued=0 AND body<>'' ORDER BY day DESC").all()
+      .map(({ day }) => ({ day, issue: bindingIssue(day, true) })).filter(item => item.issue);
+  }
+
   async function deliverPending(signal) {
     const pending = db.prepare(`SELECT day,body,checked FROM editions LEFT JOIN reports USING(day)
       WHERE queued=0 AND body<>'' ORDER BY day`).all();
     let firstFailure;
     for (const edition of pending) {
       signal.throwIfAborted();
+      if (bindingIssue(edition.day, true)) continue;
       const id = "topic-brief:" + edition.day;
       try {
         const receipt = await notify({ id, text: edition.body, ...(edition.checked && { triggeredAt: edition.checked }) });
@@ -155,6 +184,7 @@ export function openTopicBrief(rawConfig, { notify, scoreKnowledgeRelevance, fet
       const body = items.length ? formatBrief(config.topic, day, items, missing) : "";
       // Keep the legacy marker for empty editions. Only non-empty bodies have a notification.
       db.prepare("INSERT INTO editions(day,body,queued) VALUES(?,?,?)").run(day, body, body ? 0 : 1);
+      if (body && scope) db.prepare("INSERT INTO notification_scopes(day,scope) VALUES(?,?)").run(day, scope);
       const add = db.prepare("INSERT INTO articles(link,day) VALUES(?,?)");
       for (const item of items) add.run(item.key, day);
       return false;
@@ -169,6 +199,6 @@ export function openTopicBrief(rawConfig, { notify, scoreKnowledgeRelevance, fet
   }
 
   return { command: { match: feedbackPattern, handle: feedback }, readPreferences, updatePreference, preferences,
-    settings, configure, preview, run, days: history.days, edition: history.edition, mark: history.mark,
+    settings, configure, preview, run, days: history.days, edition, heldEditions, mark: history.mark,
     bookmarks: history.bookmarks, close: () => db.close() };
 }
