@@ -5,6 +5,7 @@ import { openStore } from "./submissions/store.mjs";
 import { createWorkbench } from "./submissions/workbench.mjs";
 import { makeUploadRendition } from "./submissions/upload-rendition.mjs";
 import { createKnowledgeWiki } from "./knowledge/wiki.mjs";
+import { createTopicOrganizer } from "./knowledge/topics.mjs";
 import { createKnowledgeSearch } from "./knowledge/search.mjs";
 import { createPersonalizationContext } from "./knowledge/personalization.mjs";
 import { createReadingFeedbackService } from "./knowledge/reading-exercises.mjs";
@@ -32,5 +33,6 @@ export function openLocalWorkbench(options = {}) {
     extractShareUrl: extractPublicVideoUrl, resolveSource: resolvePublicVideo, transcribe: transcribePublicVideo,
     enableDiscovery: true, makeUploadRendition, ...options
   });
+  workbench.topics = createTopicOrganizer({ wiki, store });
   return { workbench, dataDirectory };
 }

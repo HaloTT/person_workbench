@@ -147,16 +147,17 @@ function renderSegment(segment, index) {
 }
 
 function nativeSegment(segment, videoUrl, source) {
+  const row = `<li class="native-segment" data-start="${segment.start}" data-end="${segment.end}">`;
   const title = escapeHtml(segment.title);
   const times = clock(segment.start, true) + "–" + clock(segment.end, true);
   const heading = `<span class="time">${times}</span><strong>${title}</strong>`;
   const description = `<p>${escapeHtml(segment.summary)}</p>`;
   if (!videoUrl) {
     const link = source && publicTimestamp(source, segment.start);
-    return `<li class="native-segment" data-start="${segment.start}" data-end="${segment.end}">${heading}${description}${link ? `<a href="${escapeHtml(link)}" target="_blank" rel="noopener noreferrer">从 ${clock(segment.start, true)} 回看</a>` : ""}</li>`;
+    return `${row}${heading}${description}${link ? `<a href="${escapeHtml(link)}" target="_blank" rel="noopener noreferrer">从 ${clock(segment.start, true)} 回看</a>` : ""}</li>`;
   }
   const fragment = escapeHtml(videoUrl.split("#", 1)[0] + "#t=" + segment.start + "," + segment.end);
-  return `<li class="native-segment">${heading}${description}<video class="native-clip" src="${fragment}" controls playsinline webkit-playsinline preload="none" aria-label="播放片段：${title}"></video><a href="${fragment}" target="_blank" rel="noopener noreferrer">单独打开此片段</a></li>`;
+  return `${row}${heading}${description}<video class="native-clip" src="${fragment}" controls playsinline webkit-playsinline preload="none" aria-label="播放片段：${title}"></video><a href="${fragment}" target="_blank" rel="noopener noreferrer">单独打开此片段</a></li>`;
 }
 
 function publicTimestamp(source, seconds) {
