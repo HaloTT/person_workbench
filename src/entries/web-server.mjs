@@ -5,6 +5,7 @@ import { createServer } from "node:http";
 import { gzipSync } from "node:zlib";
 import { discoveryIntent, videoNoteRequested } from "../submissions/video-discovery-search.mjs";
 import { extractPublicVideoUrl } from "../submissions/public-video-source.mjs";
+import { requireStorageOwner, storageRequest } from "./storage.mjs";
 import { validRetentionDays } from "../submissions/upload-media-store.mjs";
 import { BlockList, isIPv4 } from "node:net";
 import { networkInterfaces } from "node:os";
@@ -38,6 +39,8 @@ const appearanceAssets = new Map([
 const workspaceShell = new URL("./web/index.html", import.meta.url);
 const assets = new Map([
   ...appearanceAssets,
+  ["/storage.js", [new URL("./web/storage.js", import.meta.url), "text/javascript"]],
+  ["/storage.css", [new URL("./web/storage.css", import.meta.url), "text/css"]],
   ["/", [workspaceShell, "text/html"]],
   ["/styles.css", [new URL("./web/styles.css", import.meta.url), "text/css"]],
   ["/navigation.js", [new URL("./web/navigation.js", import.meta.url), "text/javascript"]],
@@ -507,7 +510,13 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
           remoteSession: true, frameBase: "/plugin-frame/" + remoteWorkspace.frameKey(req),
         }) });
       }
+      if (pathname === "/api/storage" || pathname.startsWith("/api/storage/")) {
+        requireStorageOwner(req, remoteWorkspace);
+        const input = req.method === "POST" && await jsonBody(req, 256 * 1024);
+        return json(res, await storageRequest({ pathname, method: req.method, workbench, dataDirectory, input, uploads }));
+      }
       if (pathname === "/api/settings/video-storage" && workbench.videoStorage) {
+        if (mutation) requireStorageOwner(req, remoteWorkspace);
         if (req.method === "GET") return json(res, workbench.videoStorage());
         if (req.method === "PATCH") {
           const body = await jsonBody(req);
@@ -846,6 +855,7 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
       if (task) {
         const [, id, action] = task;
         if (!action && req.method === "DELETE") {
+          requireStorageOwner(req, remoteWorkspace);
           if (!await workbench.deleteTask(id.toLowerCase())) throw error(404, "找不到这条投递。");
           return json(res, { deleted: true });
         }

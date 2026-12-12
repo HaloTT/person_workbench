@@ -772,6 +772,7 @@ function renderRoute() {
     framePath = undefined;
     showStatus(plugin?.unavailable ? "插件工作台暂不可用。" : "该插件暂无工作台页面。");
   }
+  document.dispatchEvent(new Event("workbench:route"));
 }
 
 export function openWorkspaceRoute(path, focus = true) {
