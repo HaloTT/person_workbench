@@ -6,26 +6,29 @@
     function locate(hash, autoplay = false) {
       for (const element of marked) element.removeAttribute("data-referenced");
       marked = [];
-      const match = /^#t=(\d+(?:\.\d+)?),(\d+(?:\.\d+)?)$/.exec(hash);
+      const match = /^#t=(\d+(?:\.\d+)?)(?:,(\d+(?:\.\d+)?))?$/.exec(hash);
       if (!match) return;
-      const start = Number(match[1]), end = Number(match[2]);
-      if (!Number.isFinite(end) || end <= start) return;
-      const exact = rows.find(row => row.start === start && row.end === end);
-      const matches = exact ? [exact] : rows.filter(row => row.start < end && row.end > start);
+      const start = Number(match[1]), end = match[2] === undefined ? null : Number(match[2]);
+      if (!Number.isFinite(start) || start >= 864000 || (end !== null && (!Number.isFinite(end) || end <= start))) return;
+      // Wiki links can point into a row or into a gap outside every highlight. Use
+      // the same overlap rule as playback, preferring an exact range when supplied.
+      const covers = (from, to) => end === null ? from <= start && start < to : from === start && to === end;
+      const exact = rows.findLast(row => covers(row.start, row.end));
+      const matches = exact ? [exact] : end === null ? [] : rows.filter(row => row.start < end && row.end > start);
       if (matches.length) {
         transcript.open = true;
         marked = matches.map(row => row.element);
       } else {
-        const clip = clips.find(item => item.start === start && item.end === end);
+        const clip = clips.find(item => covers(item.start, item.end));
         if (clip) marked = [clip.button];
         else {
           const native = Array.from(document.querySelectorAll(".native-segment[data-start]"))
-            .find(item => Number(item.dataset.start) === start && Number(item.dataset.end) === end);
+            .find(item => covers(Number(item.dataset.start), Number(item.dataset.end)));
           if (native) marked = [native];
         }
       }
-      if (!marked.length) return;
       cue?.(start, autoplay);
+      if (!marked.length) return;
       for (const element of marked) element.setAttribute("data-referenced", "");
       const first = marked[0];
       if (first.tagName !== "BUTTON") first.tabIndex = -1;
