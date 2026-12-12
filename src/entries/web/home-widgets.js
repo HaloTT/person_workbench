@@ -78,8 +78,8 @@ function row(title, detail, url, symbol) {
   return item;
 }
 
-function launch(mode, text) {
-  document.dispatchEvent(new CustomEvent("home:submit", { detail: { mode, text } }));
+function launch(mode, text, onAccepted) {
+  document.dispatchEvent(new CustomEvent("home:submit", { detail: { mode, text, onAccepted } }));
 }
 
 function quick(body, item, drafts) {
@@ -105,7 +105,12 @@ function quick(body, item, drafts) {
   tools.append(upload, batch, submit);
   form.onsubmit = event => {
     event.preventDefault();
-    launch("link", text.value.trim());
+    const draft = text.value;
+    launch("link", draft.trim(), () => {
+      if (drafts.get(item.id) !== draft) return;
+      drafts.delete(item.id);
+      if (text.value === draft) text.value = "";
+    });
   };
   form.append(text, tools);
   body.append(form);

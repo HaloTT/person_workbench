@@ -142,6 +142,7 @@ for (const width of [1280, 360]) {
     await click("#home-composer button[type=submit]");
     await click("#link-message button");
     await view("history");
+    assert.equal(await get("#home-composer textarea").inputValue(), "");
     assert.deepEqual(submitted, [{ share_text: "合成链接请求" }]);
     assert.deepEqual(errors, []);
   });

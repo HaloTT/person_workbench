@@ -303,8 +303,12 @@ dropZone.addEventListener("drop", (event) => {
   choose(event.dataTransfer.files);
 });
 
-$("link-form").addEventListener("submit", async (event) => {
+$("link-form").addEventListener("submit", (event) => {
   event.preventDefault();
+  submitLink();
+});
+
+async function submitLink(onAccepted) {
   if (postingLink) return;
   const shareText = $("share-text").value.trim();
   if (!shareText) { $("share-text").focus(); return; }
@@ -330,6 +334,7 @@ $("link-form").addEventListener("submit", async (event) => {
     }
     resetTaskFilter();
     if ($("share-text").value.trim() === shareText) $("share-text").value = "";
+    onAccepted?.();
     if (!result.discovery) showReceipt("link-message", "链接已接收。", result);
     if (result.discovery) {
       currentDiscovery = result.discovery.id;
@@ -343,7 +348,7 @@ $("link-form").addEventListener("submit", async (event) => {
     postingLink = false;
     controls();
   }
-});
+}
 
 let currentDiscovery;
 let pendingSearchFocus;
@@ -1217,6 +1222,7 @@ setupWechatPanel({
   },
 });
 setupWorkspaceShortcuts({
+  submitLink,
   refreshTasks,
   async createGoal() {
     openWorkspaceRoute("/#goals");
