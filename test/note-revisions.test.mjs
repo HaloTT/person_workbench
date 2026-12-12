@@ -169,6 +169,8 @@ test("only owner sessions can view history, confirm cited changes and submit val
     headers: { "Content-Type": "application/json", ...headers }, body: JSON.stringify(body) });
   const request = { revision: 0, edits: { summary: "新版 <标签> & 示例" } };
   assert.match(await (await fetch(signed, { headers: owner })).text(), /id="revision-open"/);
+  const editable = await (await fetch(url, { headers: owner })).json();
+  assert.equal(editable.cleaned_transcript[0].originalText, original[0].text);
   assert.equal((await fetch(url + new URL(signed).search)).status, 401);
   assert.equal((await patch(request, { Origin: origin })).status, 401);
   assert.equal((await patch(request, { ...owner, Origin: "https://other.example" })).status, 403);
@@ -193,8 +195,27 @@ test("only owner sessions can view history, confirm cited changes and submit val
   for (const link of [signed, signed + "&download=html"]) {
     const html = await (await fetch(link)).text();
     assert.match(html, /新版 &lt;标签&gt; &amp; 示例/);
-    assert.doesNotMatch(html, /revision-open|reading-revision|原始摘要|私有主题/);
+    assert.doesNotMatch(html, /revision-open|reading-revision|原始摘要|私有主题|原始时间稿的第一句|原始时间稿的第二句/);
   }
+});
+
+test("only differing, exactly matched original text is returned, and only in the owner revision view", async t => {
+  const { api, store, workbench, path } = await fixture(t);
+  const id = archive(store, "a", { cleaned_transcript: [{ ...original[1], text: " " + original[1].text + " " }] });
+  assert.equal(api.read(id).cleaned_transcript[0].originalText, undefined);
+  const changed = api.save(id, { revision: 0, edits: { cleaned_transcript: [{ index: 0, text: "修订第二句" }] } });
+  assert.equal(changed.cleaned_transcript[0].originalText, original[1].text);
+  assert.ok(!JSON.stringify(changed).includes(original[0].text));
+  const { note_path } = await workbench.getVideoTask(id);
+  assert.doesNotMatch(await readFile(note_path, "utf8"), /originalText|原始时间稿的第一句/);
+  assert.doesNotMatch(JSON.stringify(store.findById(id).note), /originalText|原始时间稿/);
+  const restored = api.save(id, { revision: 1, restore: 0 });
+  assert.equal(restored.cleaned_transcript[0].originalText, undefined);
+  assert.equal(api.read(id, 1).cleaned_transcript[0].originalText, original[1].text);
+  const db = new DatabaseSync(path, { readOnly: true });
+  try {
+    assert.doesNotMatch(JSON.stringify(db.prepare("SELECT undo,review FROM note_revisions").all()), /originalText|原始时间稿的第一句/);
+  } finally { db.close(); }
 });
 
 test("the toolbar keeps both editors regardless of which one consumes the title marker first", () => {

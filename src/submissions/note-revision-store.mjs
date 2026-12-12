@@ -7,7 +7,7 @@ export function createNoteRevisionStore(db, transaction) {
     PRIMARY KEY (task_id, revision)
   )`);
 
-  const current = db.prepare(`SELECT id, note, archived_at, coalesce(json_array_length(transcript), 0) AS original_rows,
+  const current = db.prepare(`SELECT id, note, archived_at, transcript,
       coalesce((SELECT max(revision) FROM note_revisions WHERE task_id = s.id), 0) AS revision
     FROM submissions s WHERE id = (SELECT coalesce(merged_into, id) FROM submissions WHERE id = ?)
       AND status = 'complete' AND note IS NOT NULL`);
