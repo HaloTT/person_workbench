@@ -1,0 +1,129 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { once } from "node:events";
+import { mkdtempDisposable } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { createWebServer } from "../src/entries/web-server.mjs";
+import { compressionKey } from "../src/entries/web/compression-cache.js";
+
+test("checkpoints require matching video content and settings", async () => {
+  const key = (middle, speed) => compressionKey(new File(["a", middle, "z"], "same.mp4"), [speed], () => {});
+  assert.equal(await key("b", 1), await key("b", 1));
+  assert.notEqual(await key("b", 1), await key("c", 1));
+  assert.notEqual(await key("b", 1), await key("b", 2));
+});
+
+const channel = process.env.WORKBENCH_TEST_BROWSER;
+const ffmpeg = process.env.WORKBENCH_FFMPEG;
+test("resume a real compression after losing the tab and after a sleeping worker fails", {
+  skip: !channel || !ffmpeg, timeout: 120_000,
+}, async t => {
+  const { chromium } = await import("playwright-core");
+  const dir = await mkdtempDisposable(join(tmpdir(), "compression-"));
+  t.after(() => dir.remove());
+  const file = join(dir.path, "sample.mp4");
+  execFileSync(ffmpeg, ["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=480x270:r=25",
+    "-f", "lavfi", "-i", "sine=frequency=500:sample_rate=48000", "-t", "69.6", "-c:v", "libx264",
+    "-preset", "ultrafast", "-c:a", "aac", "-ac", "2", file]);
+  let received = 0;
+  const server = createWebServer({ dataDirectory: dir.path, workbench: {
+    async submitUpload() {
+      received++;
+      return { task_id: "local-test", status: "queued" };
+    },
+  } });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => server.close());
+  const browser = await chromium.launch({ channel, headless: true });
+  t.after(() => browser.close());
+  const url = "http://127.0.0.1:" + server.address().port;
+  for (const width of [1280, 360]) {
+    const mobile = width === 360;
+    const page = await browser.newPage({ viewport: { width, height: 790 }, hasTouch: mobile,
+      colorScheme: mobile ? "dark" : "light", reducedMotion: "reduce" });
+    page.setDefaultTimeout(10000);
+    await page.addInitScript(denied => {
+      window.locks = { requests: 0, releases: 0 };
+      Object.defineProperty(navigator, "wakeLock", { value: { async request() {
+        window.locks.requests++;
+        if (denied) throw new Error("denied");
+        return Object.assign(new EventTarget(), { async release() { window.locks.releases++; } });
+      } } });
+      window.saved = [];
+      window.Worker = class extends Worker {
+        constructor(...args) {
+          super(...args);
+          this.addEventListener("message", event => {
+            if (event.data.saved === undefined) return;
+            window.saved.push(event.data.saved);
+            if (event.data.saved !== 1) return;
+            if (!sessionStorage.interrupted) {
+              sessionStorage.interrupted = "yes";
+              this.terminate();
+            } else if (!sessionStorage.slept) {
+              sessionStorage.slept = "yes";
+              Object.defineProperty(document, "hidden", { value: true, configurable: true });
+              document.dispatchEvent(new Event("visibilitychange"));
+              this.terminate();
+              this.dispatchEvent(new ErrorEvent("error"));
+              setTimeout(() => {
+                delete document.hidden;
+                document.dispatchEvent(new Event("visibilitychange"));
+              }, 100);
+            }
+          });
+        }
+      };
+    }, mobile);
+    const click = selector => mobile ? page.tap(selector) : page.click(selector);
+    async function select() {
+      if (mobile) await click("#mobile-submission");
+      else await page.keyboard.press("Control+k");
+      await click(".command-upload");
+      await page.setInputFiles("#file-input", file);
+      await click("#upload-compression-open");
+      await page.waitForFunction(() => !document.querySelector("#upload-frame-rate").disabled);
+    }
+    await page.goto(url);
+    await select();
+    await page.selectOption("#upload-frame-rate", "12");
+    await click("#upload-compress-only");
+    await page.waitForFunction(() => window.saved.includes(1));
+    assert.match(await page.innerText("#upload-compression-screen"), mobile ? /无法自动防息屏/ : /已开启防息屏/);
+    await page.reload();
+    await select();
+    assert.equal(await page.inputValue("#upload-frame-rate"), "12");
+    await click(mobile ? "#upload-compress-submit" : "#upload-compress-only");
+    await page.waitForFunction(text => document.querySelector("#upload-message").textContent.includes(text),
+      mobile ? "视频已接收" : "压缩完成");
+    assert.equal(received, mobile ? 1 : 0);
+    assert.deepEqual(await page.evaluate(() => window.saved), [1, 1, 2, 3]);
+    assert.deepEqual(await page.evaluate(() => window.locks), { requests: 2, releases: mobile ? 0 : 2 });
+    assert.equal(await page.evaluate(() => [document.documentElement, document.querySelector("#submission-panel")]
+      .every(el => el.scrollWidth <= el.clientWidth)), true);
+    const download = page.waitForEvent("download");
+    await click("#upload-compressed-download");
+    const output = await (await download).path();
+    execFileSync(ffmpeg, ["-v", "error", "-xerror", "-i", output, "-map", "0:v", "-map", "0:a", "-f", "null", "-"]);
+    const duration = await page.evaluate(async () => {
+      const video = document.createElement("video");
+      video.src = document.querySelector("#upload-compressed-download").href;
+      await new Promise((resolve, reject) => { video.onloadedmetadata = resolve; video.onerror = reject; });
+      return video.duration;
+    });
+    assert.ok(Math.abs(duration - 69.6) < 0.1, String(duration));
+    await page.reload();
+    await page.waitForFunction(() => !document.querySelector("#upload-compressed-result").hidden);
+    assert.equal(await page.evaluate(async () => (await import("/compression-cache.js")).latestCompression()), undefined);
+    await select();
+    await page.selectOption("#upload-frame-rate", "15");
+    await click("#upload-compress-only");
+    await click("#upload-compression-cancel");
+    await page.waitForFunction(() => document.querySelector("#upload-message").textContent.includes("已取消"));
+    assert.deepEqual(await page.evaluate(() => window.locks), { requests: 1, releases: mobile ? 0 : 1 });
+    await page.close();
+  }
+});

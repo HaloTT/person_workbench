@@ -91,6 +91,8 @@ const assets = new Map([
   ["/reading-revision.js", [new URL("./web/reading-revision.js", import.meta.url), "text/javascript"]],
   ["/reading-revision.css", [new URL("./web/reading-revision.css", import.meta.url), "text/css"]],
   ["/upload-preparation.js", [new URL("./web/upload-preparation.js", import.meta.url), "text/javascript"]],
+  ["/compression-cache.js", [new URL("./web/compression-cache.js", import.meta.url), "text/javascript"]],
+  ["/compression-screen.js", [new URL("./web/compression-screen.js", import.meta.url), "text/javascript"]],
   ["/upload-compression-worker.js", [new URL("./web/upload-compression-worker.js", import.meta.url), "text/javascript"]],
   ["/progress-time.js", [new URL("./web/progress-time.js", import.meta.url), "text/javascript"]],
   ["/resumable-upload.js", [new URL("./web/resumable-upload.js", import.meta.url), "text/javascript"]],

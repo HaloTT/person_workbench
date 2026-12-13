@@ -1,5 +1,7 @@
 import { $, message } from "./navigation.js";
 import { formatRemaining, trackProgressTime } from "./progress-time.js";
+import { latestCompression, clearCompression } from "./compression-cache.js";
+import { keepCompressionVisible } from "./compression-screen.js";
 
 const rateSteps = [8, 12, 15, 20, 24, 25, 30, 48, 50, 60];
 const get = key => $("upload-" + key);
@@ -38,12 +40,23 @@ export function setupUploadPreparation({ upload, size, latestUploadRate, canUplo
   const cancel = get("compression-cancel");
   const progress = get("compression-progress");
   const compressionTime = get("compression-time");
+  const screen = get("compression-screen");
+  const saved = get("compression-saved");
+  const resume = get("compression-resume");
   const previewPanel = get("preview");
   const originalVideo = get("preview-original");
   const previewVideo = get("preview-compressed");
   const urls = [];
   let selected, metadata, worker, prepared, latest, busy, transfer, sequence = 0, incoming;
   const notify = (content, error) => message(status, content, error);
+  let canceled, restored, waitForReturn;
+
+  async function refreshResume() {
+    restored = await latestCompression().catch(() => undefined);
+    message(resume, restored && !busy && !selected
+      ? `${restored.name} 已保存 ${restored.done}/${restored.count} 段。请重新选择原片，点「上传前压缩」继续。` : "");
+  }
+  void refreshResume();
 
   function clearPreview() {
     previewPanel.hidden = true;
@@ -162,11 +175,22 @@ export function setupUploadPreparation({ upload, size, latestUploadRate, canUplo
     cancel.hidden = busy !== "convert";
   }
 
-  function request(operation, payload = {}, onProgress) {
+  function stopWorker() {
+    worker?.terminate();
+    worker = undefined;
+    incoming?.reject(new Error("本机压缩中断，请重新点击压缩。"));
+    incoming = undefined;
+  }
+
+  function request(operation, payload = {}, onProgress, onSaved) {
     if (!worker) {
       worker = new Worker("/upload-compression-worker.js", { type: "module" });
       worker.onmessage = ({ data }) => {
         if (!incoming || data.id !== incoming.id) return;
+        if (data.saved !== undefined) {
+          incoming.onSaved(data.saved, data.count, data.offset);
+          return;
+        }
         if (data.progress !== undefined) {
           progress.value = data.progress;
           incoming.onProgress?.(data.progress);
@@ -174,19 +198,16 @@ export function setupUploadPreparation({ upload, size, latestUploadRate, canUplo
         }
         const pending = incoming;
         incoming = undefined;
-        if (data.error) pending.reject(new Error(data.error));
+        if (data.error) pending.reject(Object.assign(new Error(data.error), { name: data.name || "Error" }));
         else pending.resolve(data.result);
       };
-      worker.onerror = () => {
-        incoming?.reject(new Error("暂时无法加载本机压缩模块，可直接上传。"));
-        incoming = undefined;
-        worker?.terminate();
-        worker = undefined;
+      worker.onerror = worker.onmessageerror = event => {
+        if (event.currentTarget === worker) stopWorker();
       };
     }
     return new Promise((resolve, reject) => {
       const id = ++sequence;
-      incoming = { id, resolve, reject, onProgress };
+      incoming = { id, resolve, reject, onProgress, onSaved };
       worker.postMessage({ operation, id, ...payload });
     });
   }
@@ -197,6 +218,8 @@ export function setupUploadPreparation({ upload, size, latestUploadRate, canUplo
       return;
     }
     prepared = undefined;
+    resume.hidden = true;
+    saved.hidden = true;
     clearPreview();
     selected = file;
     metadata = undefined;
@@ -206,6 +229,34 @@ export function setupUploadPreparation({ upload, size, latestUploadRate, canUplo
     get("source-details").textContent = file.name + " · " + size(file.size);
     notify("");
     sync();
+  }
+
+  function probe() {
+    const playableCodecs = codecOptions.filter(({ sample }) =>
+      !sample || previewVideo.canPlayType('video/mp4; codecs="' + sample + '"')).map(({ value }) => value);
+    return request("probe", { file: selected, playableCodecs });
+  }
+
+  function preferences() {
+    return { fps: fpsSelect.value, speed: speedSelect.value, mono: monoCheck.checked,
+      limit: resolution().limit, codec: codecSelect.value, quality: qualitySelect.value,
+      audio: audioRateSelect.value, target: targetSize.value };
+  }
+
+  function restorePreferences() {
+    if (restored?.name !== selected.name || restored.size !== selected.size || !restored.preferences) return;
+    const prefs = restored.preferences;
+    const index = metadata.sizes.findIndex(size => size.limit === prefs.limit && size.codecs.includes(prefs.codec));
+    if (index < 0) return;
+    resolutionSelect.value = String(index);
+    syncCodecOptions();
+    for (const [select, value] of [[fpsSelect, prefs.fps], [speedSelect, prefs.speed], [codecSelect, prefs.codec],
+      [qualitySelect, prefs.quality], [audioRateSelect, prefs.audio]]) {
+      if ([...select.options].some(option => option.value === value)) select.value = value;
+    }
+    monoCheck.checked = prefs.mono;
+    targetSize.value = prefs.target;
+    notify("已恢复上次的设置。点击压缩后会核对原片，匹配时自动续压。");
   }
 
   showOptions.addEventListener("click", async () => {
@@ -221,9 +272,7 @@ export function setupUploadPreparation({ upload, size, latestUploadRate, canUplo
     notify("正在加载压缩模块并读取视频参数…");
     sync();
     try {
-      const playableCodecs = codecOptions.filter(({ sample }) =>
-        !sample || previewVideo.canPlayType('video/mp4; codecs="' + sample + '"')).map(({ value }) => value);
-      metadata = await request("probe", { file: selected, playableCodecs });
+      metadata = await probe();
       const roundedFps = Math.round(metadata.frameRate * 100) / 100;
       fpsSelect.replaceChildren(new Option("保留原帧率", "0"),
         ...rateSteps.filter(fps => fps < roundedFps - 0.1).map(fps => new Option(fps + " fps", fps)));
@@ -247,6 +296,7 @@ export function setupUploadPreparation({ upload, size, latestUploadRate, canUplo
         + " · " + roundedFps + " fps · " + Math.round(metadata.duration) + " 秒";
       notify(!metadata.sizes.some(({ codecs }) => codecs.length) && !metadata.monoOK && !metadata.audioOK
         ? "这个浏览器可直接上传该视频。" : "");
+      restorePreferences();
       updateEstimate();
     } catch (error) { notify(error.message, true); }
     finally { busy = undefined; sync(); }
@@ -256,6 +306,7 @@ export function setupUploadPreparation({ upload, size, latestUploadRate, canUplo
     control.addEventListener(control === targetSize ? "input" : "change", () => {
       if (control === resolutionSelect) syncCodecOptions();
       prepared = undefined;
+      saved.hidden = true;
       clearPreview();
       updateEstimate();
     });
@@ -281,7 +332,16 @@ export function setupUploadPreparation({ upload, size, latestUploadRate, canUplo
 
   direct.addEventListener("click", () => void send());
   uploadResult.addEventListener("click", () => void send(latest));
-  cancel.addEventListener("click", () => worker?.postMessage({ operation: "cancel" }));
+  cancel.addEventListener("click", () => {
+    canceled = true;
+    if (waitForReturn) waitForReturn();
+    else if (!incoming?.onProgress) stopWorker();
+    else {
+      const pending = incoming;
+      worker.postMessage({ operation: "cancel" });
+      setTimeout(() => { if (incoming === pending) stopWorker(); }, 1500);
+    }
+  });
   async function compress({ preview = false, autoUpload = false } = {}) {
     if (busy || transfer || !metadata) return;
     if (!preview && prepared) {
@@ -292,13 +352,29 @@ export function setupUploadPreparation({ upload, size, latestUploadRate, canUplo
     if (!current.enabled) return;
     const start = Math.min(Number(point.max), Math.max(0, Number(point.value) || 0));
     busy = "convert";
+    canceled = false;
+    saved.hidden = true;
     progress.value = 0;
     progress.hidden = false;
     compressionTime.hidden = false;
     compressionTime.textContent = "正在估算剩余时间…";
-    notify(preview ? "正在生成试压样片…" : "正在本机压缩，请保持页面打开。");
+    notify(preview ? "正在生成试压样片…" : current.duration > 30 ? "正在核对原片和已保存的进度…" : "正在本机压缩…");
+    let watchdog, returned = false, lastProgress;
+    // A suspended browser can bring back the tab without bringing back its
+    // worker. Give it time to resume, then re-open the source if it stays silent.
+    const release = keepCompressionVisible(text => message(screen, text), () => {
+      if (busy !== "convert" || preview || canceled) return;
+      if (waitForReturn) return waitForReturn();
+      returned = true;
+      lastProgress = performance.now();
+      clearInterval(watchdog);
+      watchdog = setInterval(() => {
+        if (document.hidden || busy !== "convert" || canceled) return;
+        if (performance.now() - lastProgress >= 20_000) stopWorker();
+      }, 2000);
+    });
     sync();
-    const tracker = trackProgressTime(1, ({ remaining, stalled, complete }) => {
+    const track = offset => trackProgressTime(1 - offset, ({ remaining, stalled, complete }) => {
       if (remaining) {
         const rate = autoUpload && current.bytes < selected.size && latestUploadRate();
         compressionTime.textContent = `压缩预计还需 ${formatRemaining(remaining)}` + (rate
@@ -309,9 +385,48 @@ export function setupUploadPreparation({ upload, size, latestUploadRate, canUplo
           stalled ? "正在等待压缩进度…" : "正在估算剩余时间…";
       }
     });
-    let nextUpload;
+    let nextUpload, tracker;
     try {
-      const result = await request("convert", { options: { ...current.options, start, preview } }, tracker.update);
+      const options = { ...current.options, start, preview, preferences: preferences() };
+      let result;
+      for (;;) {
+        try {
+          if (!worker) await probe();
+          let offset = 0;
+          tracker?.stop();
+          tracker = track(offset);
+          result = await request("convert", { options }, value => {
+            lastProgress = performance.now();
+            tracker.update(value - offset);
+          }, (done, count, initial) => {
+            lastProgress = performance.now();
+            if (initial) {
+              offset = initial;
+              progress.value = offset;
+              tracker.stop();
+              tracker = track(offset);
+            }
+            notify(initial && done < count ? "正在从上次保存的位置继续压缩…" : "正在本机压缩…");
+            message(saved, !count ? "本次压缩需保持页面打开，中断后需重新开始。"
+              : done === count ? "所有片段已保存，正在合成视频…"
+              : !done ? "正在压缩第 1 段，完成后自动保存进度。"
+              : `本机已保存 ${done}/${count} 段。中断后可重新选择原片续压。`);
+          });
+          break;
+        } catch (error) {
+          if (canceled || preview || error.name === "QuotaExceededError" || (!document.hidden && !returned)) throw error;
+          clearInterval(watchdog);
+          returned = false;
+          stopWorker();
+          if (document.hidden) {
+            await new Promise(resolve => { waitForReturn = resolve; });
+            waitForReturn = undefined;
+            if (canceled) throw error;
+          }
+          progress.value = 0;
+          notify("压缩中断，正在尝试恢复…");
+        }
+      }
       if (preview) {
         clearPreview();
         const originalUrl = URL.createObjectURL(selected);
@@ -326,6 +441,7 @@ export function setupUploadPreparation({ upload, size, latestUploadRate, canUplo
         notify("");
       } else {
         busy = "saving";
+        sync();
         notify("正在保存压缩成片…");
         prepared = result;
         showResult(result);
@@ -333,6 +449,8 @@ export function setupUploadPreparation({ upload, size, latestUploadRate, canUplo
           + "，原文件 " + size(selected.size) + "。";
         try {
           await rememberCompressed(result);
+          if (result.cacheKey) await clearCompression(result.cacheKey).catch(() => {});
+          saved.hidden = true;
           if (autoUpload && result.file.size < selected.size) nextUpload = result;
           else if (autoUpload) notify("压缩成片没有变小。可以下载或上传成片，也可以直接上传原文件。");
           else notify("压缩完成，可以下载压缩视频。");
@@ -340,13 +458,25 @@ export function setupUploadPreparation({ upload, size, latestUploadRate, canUplo
           notify("压缩完成，浏览器暂时无法保存成片。请在刷新前下载压缩视频。", true);
         }
       }
-    } catch (error) { notify(error.message, true); }
+    } catch (error) {
+      saved.hidden = true;
+      notify(canceled ? "本机压缩已取消。" : error.name === "QuotaExceededError"
+        ? "暂存空间不足，请释放设备空间后重试。" : error.message, !canceled);
+    }
     finally {
-      tracker.stop();
+      clearInterval(watchdog);
+      release();
+      screen.hidden = true;
+      tracker?.stop();
       compressionTime.hidden = true;
       busy = undefined;
       progress.hidden = true;
       sync();
+      if (!preview) void refreshResume().then(() => {
+        if (!busy && !prepared && restored && selected?.name === restored.name && selected.size === restored.size) {
+          message(saved, `已保留 ${restored.done}/${restored.count} 段。用原设置再次点击压缩即可续压。`);
+        }
+      });
     }
     if (nextUpload) await send(nextUpload);
   }

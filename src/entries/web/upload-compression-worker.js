@@ -1,9 +1,11 @@
 import {
   Input, BlobSource, MP4, QTFF, Output, Mp4OutputFormat, BufferTarget, StreamTarget,
-  AudioSample, Conversion, canEncodeVideo, canEncodeAudio
+  AudioSample, Conversion, canEncodeVideo, canEncodeAudio,
+  EncodedPacketSink, EncodedVideoPacketSource, EncodedAudioPacketSource,
 } from "/upload-media-library.js";
+import { compressionCache, compressionKey } from "./compression-cache.js";
 
-let input, meta, active;
+let input, meta, active, sourceFile;
 let aacFallback;
 const temporaryPrefix = "workbench-upload-";
 const fallbackLimit = 64 * 1024 ** 2;
@@ -29,6 +31,7 @@ async function videoSizes(width, height, canDecode, playableCodecs) {
 
 async function inspect(file, playableCodecs) {
   input?.dispose();
+  sourceFile = file;
   input = new Input({ source: new BlobSource(file), formats: [MP4, QTFF] });
   const tracks = await input.getTracks();
   const video = await input.getPrimaryVideoTrack();
@@ -127,7 +130,108 @@ async function storage() {
   }
 }
 
-async function convert(id, { fps, speed, videoConfig, audioConfig, start, preview }, job) {
+function check(job) {
+  if (job.canceled) throw new Error("本机压缩已取消。");
+}
+
+async function initConversion(job, options) {
+  check(job);
+  job.conversion = await Conversion.init({ input, tracks: "primary", showWarnings: false, ...options });
+  check(job);
+  if (!job.conversion.isValid || job.conversion.discardedTracks.some(t => t.reason !== "discarded_by_user")) {
+    throw new Error("该视频的轨道无法安全地压缩，可直接上传。");
+  }
+  return job.conversion;
+}
+
+// Only segment the track being re-encoded. Keep the other track continuous
+// so that AAC priming and original keyframe positions cannot accumulate drift.
+async function segmented({ id, job, output, cache, options, video, audio, progress }) {
+  const { videoConfig, speed, preferences } = options;
+  const isVideo = Boolean(videoConfig);
+  const track = isVideo ? await input.getPrimaryVideoTrack() : await input.getPrimaryAudioTrack();
+  const end = await track.computeDuration();
+  const start = Math.max(0, await input.getFirstTimestamp());
+  const duration = (end - start) / speed;
+  // Limit the encoded bytes kept in memory per segment. Align audio-only
+  // segments to a whole number of 1024-sample AAC packets at 48 kHz.
+  const seconds = isVideo ? Math.max(1, Math.min(30, Math.floor(128_000_000 / videoConfig.bitrate))) : 25.6;
+  const count = Math.max(1, Math.ceil((duration - 0.1) / seconds));
+  const source = isVideo ? new EncodedVideoPacketSource(videoConfig.codec) : new EncodedAudioPacketSource("aac");
+  const discard = { discard: true };
+  const info = { name: meta.name, size: meta.size, preferences, count };
+  const encodingShare = 0.9;
+  let done = 0;
+  for (let i = 0; i < count && cache.saved.has(i); i++) done++;
+  self.postMessage({ id, saved: done, count, offset: encodingShare * done / count });
+  for (let index = 0; index < count; index++) {
+    check(job);
+    if (!cache.saved.has(index)) {
+      const from = start + index * seconds * speed;
+      const to = index === count - 1 ? end : start + (index + 1) * seconds * speed;
+      const target = new BufferTarget();
+      const part = new Output({ format: new Mp4OutputFormat({ fastStart: "fragmented" }), target });
+      const conversion = await initConversion(job, {
+        output: part, tags: {}, trim: { start: from, end: to },
+        video: isVideo ? video((to - from) / speed) : discard,
+        audio: isVideo ? discard : audio,
+      });
+      conversion.onProgress = value => progress(encodingShare * (index + value) / count);
+      await conversion.execute();
+      check(job);
+      await cache.save(index, target.buffer, { ...info, done: index + 1 });
+      self.postMessage({ id, saved: index + 1, count });
+    }
+    progress(encodingShare * (index + 1) / count);
+  }
+
+  // Remux encoded packets without decoding them again. Advance the second
+  // track in small steps to keep the muxer's pending data bounded.
+  const other = await initConversion(job, {
+    output, composable: true, trim: { start },
+    video: isVideo ? discard : {}, audio: isVideo ? audio : discard,
+  });
+  let until = 0;
+  try {
+    for (let index = 0; index < count; index++) {
+      check(job);
+      const part = new Input({ source: new BlobSource(await cache.load(index)), formats: [MP4] });
+      try {
+        const stream = isVideo ? await part.getPrimaryVideoTrack() : await part.getPrimaryAudioTrack();
+        if (!stream) throw new Error("压缩片段没有可用轨道。");
+        if (!index) {
+          if (isVideo) output.addVideoTrack(source, { rotation: await stream.getRotation(), flip: await stream.getFlip() });
+          else output.addAudioTrack(source);
+          await output.start();
+        }
+        let config = { decoderConfig: await stream.getDecoderConfig() };
+        for await (const packet of new EncodedPacketSink(stream).packets()) {
+          check(job);
+          if (packet.timestamp >= seconds && index < count - 1) continue;
+          const timestamp = index * seconds + packet.timestamp;
+          if (timestamp >= until) {
+            until = timestamp + 1;
+            if (other.utilizedTracks.length) await other.execute({ until });
+            progress(encodingShare + (1 - encodingShare) * Math.min(1, timestamp / duration));
+          }
+          await source.add(packet.clone({ timestamp }), config);
+          config = undefined;
+        }
+      } finally { part.dispose(); }
+    }
+    source.close();
+    if (other.utilizedTracks.length) await other.execute();
+    await output.finalize();
+    progress(1);
+  } catch (error) {
+    await other.cancel().catch(() => {});
+    await output.cancel().catch(() => {});
+    throw error;
+  }
+}
+
+async function convert(id, options, job) {
+  const { fps, speed, videoConfig, audioConfig, start, preview } = options;
   if (!input || !meta || (!videoConfig && !audioConfig)) throw new Error("请至少选择一项压缩设置。");
   if (![0.75, 1, 1.25, 1.5, 1.75, 2].includes(speed)) throw new Error("请选择支持的倍速。");
   const changesSpeed = speed !== 1;
@@ -180,30 +284,44 @@ async function convert(id, { fps, speed, videoConfig, audioConfig, start, previe
     const end = preview ? Math.min(meta.duration, start + 10) : undefined;
     const sourceDuration = preview ? end - start : meta.duration;
     const duration = sourceDuration / speed;
-    const video = videoConfig ? {
-      codec: videoConfig.codec, bitrate: videoConfig.bitrate, forceTranscode: true,
-      ...(videoConfig.width !== meta.width || videoConfig.height !== meta.height
-        ? { width: videoConfig.width, height: videoConfig.height, fit: "contain" } : {}),
-    } : {};
-    if (changesSpeed) video.process = retimeVideo(speed, fps || meta.frameRate, duration);
-    else if (fps) video.frameRate = fps;
+    function video(length) {
+      if (!videoConfig) return {};
+      const config = {
+        codec: videoConfig.codec, bitrate: videoConfig.bitrate, forceTranscode: true,
+        ...(videoConfig.width !== meta.width || videoConfig.height !== meta.height
+          ? { width: videoConfig.width, height: videoConfig.height, fit: "contain" } : {}),
+      };
+      if (changesSpeed) config.process = retimeVideo(speed, fps || meta.frameRate, length);
+      else if (fps) config.frameRate = fps;
+      return config;
+    }
     const audio = audioConfig ? {
       codec: "aac", bitrate: audioConfig.bitrate, sampleRate: audioSampleRate,
       numberOfChannels: audioConfig.mono ? 1 : meta.channels, forceTranscode: true,
       ...(changesSpeed ? { process: sample => retimeAudio(sample, speed) } : {}),
     } : {};
     const output = new Output({ format: new Mp4OutputFormat({ fastStart: "fragmented" }), target });
-    job.conversion = await Conversion.init({
-      input, output, tracks: "primary", showWarnings: false, tags: {},
-      video, audio,
-      ...(preview ? { trim: { start, end } } : {}),
-    });
-    if (job.canceled) throw new Error("本机压缩已取消。");
-    if (!job.conversion.isValid || job.conversion.discardedTracks.length) {
-      throw new Error("该视频的轨道无法安全地压缩，可直接上传。");
+    const progress = value => self.postMessage({ id, progress: value });
+    let cache;
+    if (!preview && duration > 30) {
+      const key = await compressionKey(sourceFile, [1, fps, speed, videoConfig, audioConfig], () => {
+        check(job);
+        progress(0);
+      });
+      cache = await compressionCache(key).catch(() => undefined);
     }
-    job.conversion.onProgress = fraction => self.postMessage({ id, progress: fraction });
-    await job.conversion.execute();
+    if (cache) {
+      await segmented({ id, job, output, cache, options, video, audio, progress });
+    } else {
+      if (!preview) self.postMessage({ id, saved: 0, count: 0 });
+      const conversion = await initConversion(job, {
+        output, tags: {}, video: video(duration), audio,
+        ...(preview ? { trim: { start, end } } : {}),
+      });
+      conversion.onProgress = progress;
+      await conversion.execute();
+    }
+    check(job);
     if (access) {
       access.flush();
       access.close();
@@ -215,7 +333,7 @@ async function convert(id, { fps, speed, videoConfig, audioConfig, start, previe
     const file = new File([bytes], name, { type: "video/mp4" });
     if (!file.size) throw new Error("本机压缩未生成文件。");
     keepFile = target instanceof StreamTarget;
-    return { file, duration, sourceDuration, ...(!keepFile ? {} : { temporary: filename }) };
+    return { file, duration, sourceDuration, cacheKey: cache?.key, ...(!keepFile ? {} : { temporary: filename }) };
   } finally {
     if (access) access.close();
     if (filename && !keepFile) await root.removeEntry(filename).catch(() => {});
@@ -239,7 +357,7 @@ self.onmessage = async ({ data }) => {
     if (!job.canceled) self.postMessage({ id, result });
     else self.postMessage({ id, error: "本机压缩已取消。" });
   } catch (error) {
-    self.postMessage({ id, error: job.canceled ? "本机压缩已取消。" : error.message || "本机压缩失败。" });
+    self.postMessage({ id, error: job.canceled ? "本机压缩已取消。" : error.message || "本机压缩失败。", name: error.name });
   } finally {
     active = undefined;
   }

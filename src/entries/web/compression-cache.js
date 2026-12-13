@@ -1,0 +1,72 @@
+const retention = 7 * 86_400_000;
+
+// Hash the whole input in bounded chunks. A name or a few matching frames cannot
+// safely identify the footage that will be spliced into a new file.
+export async function compressionKey(file, settings, check) {
+  const chunkSize = 8 * 1024 ** 2;
+  const hashes = [];
+  for (let start = 0; start < file.size; start += chunkSize) {
+    check();
+    const bytes = await file.slice(start, start + chunkSize).arrayBuffer();
+    hashes.push(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)));
+  }
+  const data = new Blob([...hashes, JSON.stringify(settings)]);
+  const digest = await crypto.subtle.digest("SHA-256", await data.arrayBuffer());
+  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
+}
+
+async function transaction(mode, operation) {
+  const db = await new Promise((resolve, reject) => {
+    const open = indexedDB.open("workbench-compression", 1);
+    open.onupgradeneeded = () => {
+      const pieces = open.result.createObjectStore("pieces");
+      pieces.createIndex("saved", "saved");
+    };
+    open.onsuccess = () => resolve(open.result);
+    open.onerror = () => reject(open.error);
+  });
+  try {
+    return await new Promise((resolve, reject) => {
+      const tx = db.transaction("pieces", mode);
+      const request = operation(tx.objectStore("pieces"));
+      tx.oncomplete = () => resolve(request.result);
+      tx.onabort = () => reject(tx.error);
+    });
+  } finally { db.close(); }
+}
+
+const range = key => IDBKeyRange.bound([key, 0], [key, Infinity]);
+
+export async function latestCompression() {
+  const cutoff = Date.now() - retention;
+  const cursor = await transaction("readwrite", store => {
+    const index = store.index("saved");
+    const expired = index.getAllKeys(IDBKeyRange.upperBound(cutoff));
+    expired.onsuccess = () => {
+      for (const key of expired.result) store.delete(key);
+    };
+    return index.openCursor(IDBKeyRange.lowerBound(cutoff, true), "prev");
+  });
+  return cursor?.value.info;
+}
+
+export function clearCompression(key) {
+  return transaction("readwrite", store => store.delete(range(key)));
+}
+
+export async function compressionCache(key) {
+  const keys = await transaction("readonly", store => store.getAllKeys(range(key)));
+  const saved = new Set(keys.map(([, index]) => index));
+  return {
+    key, saved,
+    async save(index, bytes, info) {
+      const value = { blob: new Blob([bytes]), info, saved: Date.now() };
+      await transaction("readwrite", store => store.put(value, [key, index]));
+    },
+    async load(index) {
+      const record = await transaction("readonly", store => store.get([key, index]));
+      if (!record?.blob?.size) throw new Error("找不到已保存的片段，请重新点击压缩。");
+      return record.blob;
+    },
+  };
+}

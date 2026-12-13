@@ -141,7 +141,7 @@ button:disabled { opacity: .55; cursor: default; }
 }
 .wb-retention-fields input { width: 6rem; }
 .upload-preparation { margin-block: .8rem; }
-.upload-preparation > .drop-hint { overflow-wrap: anywhere; }
+.upload-preparation > .drop-hint, #upload-compression-resume { overflow-wrap: anywhere; }
 .upload-choice a.btn { text-decoration: none; }
 #upload-resume-details { margin: 0; overflow-wrap: anywhere; }
 .upload-compression-options { min-width: 0; padding: .7rem; border: 1px solid var(--line); border-radius: .7rem; }
