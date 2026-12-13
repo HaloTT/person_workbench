@@ -1,5 +1,30 @@
 export const batchSize = 10;
 
+// Use the page's clock so a suspended worker can still be detected. Never
+// let a progress event for one batch renew another batch's deadline.
+export function batchWatch() {
+  let running = [];
+  return {
+    observe(details, now) {
+      running = details.map(item => {
+        const previous = running.find(other => other.batch === item.batch);
+        if (previous && previous.stage === item.stage && previous.piece === item.piece
+          && previous.value >= item.value) return previous;
+        return { ...item, since: now };
+      });
+    },
+    resume(now) {
+      for (const item of running) item.since = now;
+    },
+    inspect(now) {
+      const stalled = running.filter(item => item.stage !== "encoding" && now - item.since >= 30_000);
+      // A single worker owns both lanes. Let healthy batches commit before
+      // restarting it, even if the earlier batch has already timed out.
+      return { stalled, restart: stalled.length > 0 && stalled.length === running.length };
+    },
+  };
+}
+
 // Two concurrent conversions use independent decoder/encoder instances. Keep
 // the next batch bounded while the previous batch is still being written.
 export async function runBatches({ count, cache, encode, prepareAudio, merge, report, check,
@@ -14,10 +39,11 @@ export async function runBatches({ count, cache, encode, prepareAudio, merge, re
     const saved = cache.saved.size;
     const encoded = saved + [...active].reduce((sum, [i, value]) => sum + (cache.saved.has(i) ? 0 : value), 0);
     const batches = cache.merged.size;
-    const partial = [...merging].reduce((sum, [i, value]) => sum + (cache.merged.has(i) ? 0 : value), 0);
+    const partial = [...merging].reduce((sum, [i, item]) => sum + (cache.merged.has(i) ? 0 : item.value), 0);
     const fraction = 0.65 * encoded / count + 0.25 * (batches + partial) / total;
     report({ saved, count, lanes, active: active.size, batches, total, fraction,
-      batchNumbers: [...merging.keys()].map(i => i + 1), batchPercent: Math.floor((batches + partial) * 100 / total) });
+      details: [...merging.values()], batchNumbers: [...merging.keys()].map(i => i + 1),
+      batchPercent: Math.floor((batches + partial) * 100 / total) });
   }
   async function compress(index) {
     active.set(index, 0);
@@ -60,15 +86,23 @@ export async function runBatches({ count, cache, encode, prepareAudio, merge, re
   }
 
   async function assemble(batch, first, limit, filled) {
-    const mark = value => { merging.set(batch, value); update(); };
-    mark(0);
+    let ready = false, audio = 0;
+    const mark = (value, stage, piece) => {
+      merging.set(batch, { batch, value, stage, piece });
+      update();
+    };
+    const preparing = () => mark(audio * 0.5, ready ? "audio" : "encoding");
+    preparing();
     try {
       const [, sound] = await Promise.all([
-        filled, prepareAudio?.(batch, value => mark(value * 0.5)),
+        filled.then(() => { ready = true; if (prepareAudio) preparing(); }),
+        prepareAudio?.(batch, value => { audio = value; preparing(); }),
       ]);
       check();
       if (failure) return;
-      await merge(batch, first, limit, sound, value => mark(sound ? 0.5 + 0.5 * value : value));
+      const mergingPiece = (value, piece) => mark(sound ? 0.5 + 0.5 * value : value, "mux", piece);
+      mergingPiece(0, first);
+      await merge(batch, first, limit, sound, mergingPiece);
     } finally {
       merging.delete(batch);
       update();

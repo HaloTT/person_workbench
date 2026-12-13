@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { runBatches } from "../src/entries/web/compression-pipeline.js";
+import { batchWatch, runBatches } from "../src/entries/web/compression-pipeline.js";
 
 function pipeline(count) {
   const cache = { saved: new Set(), merged: new Set() };
@@ -99,4 +99,32 @@ test("a failed batch is not committed and completed batches remain usable", asyn
   assert.equal(job.cache.saved.size, 20);
   await runBatches(job);
   assert.deepEqual([...job.cache.merged], [0, 1]);
+});
+
+test("batch 8 progress cannot mask a stuck piece in batch 3 and healthy batches drain first", () => {
+  const watch = batchWatch();
+  const third = { batch: 2, stage: "mux", piece: 24, value: 0.41 };
+  watch.observe([third, { batch: 3, stage: "audio", value: 0 }], 0);
+  watch.observe([third, { batch: 7, stage: "audio", value: 0.1 }], 30_000);
+  assert.deepEqual(watch.inspect(30_000), { stalled: [{ ...third, since: 0 }], restart: false });
+  watch.observe([third], 40_000);
+  assert.equal(watch.inspect(40_000).restart, true);
+  watch.resume(41_000);
+  assert.equal(watch.inspect(70_999).restart, false);
+  watch.observe([{ ...third, piece: 25 }], 71_000);
+  assert.equal(watch.inspect(71_001).restart, false);
+  watch.observe([], 72_000);
+  assert.equal(watch.inspect(120_000).restart, false);
+});
+
+test("audio and mux have independent progress and waiting for encoders is not a merge stall", () => {
+  const watch = batchWatch();
+  watch.observe([{ batch: 2, stage: "encoding", value: 0.5 }], 0);
+  assert.equal(watch.inspect(90_000).restart, false);
+  watch.observe([{ batch: 2, stage: "audio", value: 0.1 }], 90_000);
+  watch.observe([{ batch: 2, stage: "audio", value: 0.2 }], 119_000);
+  assert.equal(watch.inspect(120_000).restart, false);
+  assert.equal(watch.inspect(149_000).restart, true);
+  watch.observe([{ batch: 2, stage: "mux", value: 0.5, piece: 20 }], 150_000);
+  assert.equal(watch.inspect(150_000).restart, false);
 });

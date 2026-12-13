@@ -1,6 +1,7 @@
 import { $, message } from "./navigation.js";
 import { formatRemaining, trackProgressTime } from "./progress-time.js";
 import { latestCompression, clearCompression } from "./compression-cache.js";
+import { batchWatch } from "./compression-pipeline.js";
 import { keepCompressionVisible } from "./compression-screen.js";
 
 const rateSteps = [8, 12, 15, 20, 24, 25, 30, 48, 50, 60];
@@ -361,11 +362,31 @@ export function setupUploadPreparation({ upload, size, latestUploadRate, canUplo
     compressionTime.textContent = "正在估算剩余时间…";
     notify(preview ? "正在生成试压样片…" : current.duration > 30 ? "正在核对原片和已保存的进度…" : "正在本机压缩…");
     let returned = false, lastProgress, merging = false, retriedMerge = false, pipeline = false;
-    const mergeTimeout = new Error("视频处理长时间没有进度，已暂停。请检查设备剩余空间后重试。");
+    const watch = batchWatch();
+    let repairs, lastBatchMessage;
+    const describe = item => `第 ${item.batch + 1} 批` + (item.stage === "audio" ? "音频"
+      : item.piece === undefined ? "保存" : `第 ${item.piece + 1} 段`);
+    function showBatch(stalled) {
+      const pending = stalled.length ? ` · ${stalled.map(describe).join("、")}暂无进度，其他批次完成后单独重试。` : "";
+      message(saved, lastBatchMessage + pending);
+    }
+    const timeoutText = "视频处理长时间没有进度，已暂停。请检查设备剩余空间后重试。";
+    const mergeTimeout = new Error(timeoutText);
     // A suspended or overloaded codec can go silent without an error.
     const watchdog = setInterval(() => {
       if (document.hidden || busy !== "convert" || canceled || waitForReturn || !incoming) return;
-      const elapsed = performance.now() - lastProgress;
+      const now = performance.now();
+      const elapsed = now - lastProgress;
+      const { stalled, restart } = watch.inspect(now);
+      if (stalled.length) {
+        if (restart) {
+          repairs = stalled;
+          mergeTimeout.message = stalled.map(describe).join("、") + "长时间无进度，已暂停。请保留缓存并检查设备剩余空间。";
+          stopWorker(mergeTimeout);
+          return;
+        }
+        showBatch(stalled);
+      }
       if ((pipeline || merging) && elapsed >= 60_000) stopWorker(mergeTimeout);
       else if (!pipeline && !merging && returned && elapsed >= 20_000) stopWorker();
     }, 2000);
@@ -374,6 +395,7 @@ export function setupUploadPreparation({ upload, size, latestUploadRate, canUplo
       if (waitForReturn) return waitForReturn();
       returned = true;
       lastProgress = performance.now();
+      watch.resume(lastProgress);
     });
     sync();
     const track = offset => trackProgressTime(1 - offset, ({ remaining, stalled, complete }) => {
@@ -384,7 +406,7 @@ export function setupUploadPreparation({ upload, size, latestUploadRate, canUplo
           : autoUpload ? " · 开始上传后估算上传时间" : "");
       } else {
         compressionTime.textContent = stalled && (merging || pipeline) ? (retriedMerge
-          ? "重试暂未收到进度，超时后将保留片段并暂停。" : "暂未收到进度，连续 60 秒无响应会改用单路重试。") :
+          ? "重试暂未收到进度，超时后将保留片段并暂停。" : "暂未收到进度，超时后会改用单路重试。") :
           complete ? "正在生成压缩文件…" :
           stalled ? "正在等待压缩进度…" : "正在估算剩余时间…";
       }
@@ -396,22 +418,27 @@ export function setupUploadPreparation({ upload, size, latestUploadRate, canUplo
       for (;;) {
         try {
           lastProgress = performance.now();
+          watch.observe([], lastProgress);
           if (!worker) await probe();
           let offset = 0;
           tracker?.stop();
           tracker = track(offset);
           result = await request("convert", { options }, (value, merge) => {
             lastProgress = performance.now();
+            watch.observe(merge?.details ?? [], lastProgress);
             if (merge?.writing) {
               message(saved, `${merge.total} 批已合成 · 正在封装 MP4 ${Math.floor(merge.fraction * 100)}%`);
             } else if (merge?.finalizing) {
               message(saved, "正在写入 MP4 文件…");
             } else if (merge?.total) {
               pipeline = true;
-              const { saved: done, count, batches, total, lanes, batchPercent, batchNumbers } = merge;
+              const { saved: done, count, batches, total, lanes, batchPercent, details } = merge;
               const mode = done < count ? (lanes === 2 ? "双路压缩 · " : "单路压缩 · ") : "";
-              message(saved, `${mode}已保存 ${done}/${count} 段 · 已合成 ${batches}/${total} 批`
-                + (batchNumbers.length ? ` · 正在处理第 ${batchNumbers.join("、")} 批（合成进度 ${batchPercent}%）` : ""));
+              const steps = details.map(item => item.stage === "encoding" ? `第 ${item.batch + 1} 批压缩`
+                : describe(item) + (item.stage === "audio" ? ` ${Math.floor(item.value * 200)}%` : ""));
+              lastBatchMessage = `${mode}已保存 ${done}/${count} 段 · 已合成 ${batches}/${total} 批`
+                + (steps.length ? ` · ${options.repairs ? "单路恢复" : "正在处理"}${steps.join("、")}（合成进度 ${batchPercent}%）` : "");
+              showBatch(watch.inspect(lastProgress).stalled);
             }
             tracker.update(value - offset);
           }, (done, count, initial) => {
@@ -439,6 +466,8 @@ export function setupUploadPreparation({ upload, size, latestUploadRate, canUplo
           if (merging || codecFailure || error === mergeTimeout) {
             retriedMerge = true;
             options.serial = true;
+            options.repairs = repairs;
+            mergeTimeout.message = timeoutText;
           }
           returned = false;
           stopWorker();

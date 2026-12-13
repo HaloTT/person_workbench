@@ -235,9 +235,9 @@ async function segmented({ id, job, output, cache, options, video, audio, progre
   const keepPieces = cache.saved.size === count;
   let lastSaved = -1, lastTime = -Infinity, lastStatus, lastValue = 0;
   function report(state) {
-    const { saved, fraction, batches, lanes, active, batchNumbers } = state;
+    const { saved, fraction, batches, lanes, active } = state;
     const now = performance.now();
-    const status = [saved, batches, lanes, active, ...batchNumbers].join("/");
+    const status = [saved, batches, lanes, active, ...state.details.map(d => [d.batch, d.stage, d.piece])].join("/");
     if (status === lastStatus && now - lastTime < 150) return;
     lastTime = now;
     lastStatus = status;
@@ -264,20 +264,32 @@ async function segmented({ id, job, output, cache, options, video, audio, progre
     } finally { job.conversions.delete(conversion); }
   }
 
+  function encodePiece(index, update) {
+    const from = start + index * seconds * speed;
+    const to = index === count - 1 ? end : start + (index + 1) * seconds * speed;
+    return compress(from, to, isVideo, update);
+  }
+
   let committed = cache.saved.size, completedBatches = cache.merged.size;
   await runBatches({
     count, cache, check: () => check(job), report,
     parallel: !options.serial && (navigator.hardwareConcurrency ?? 4) >= 2,
     async encode(index, update) {
-      const from = start + index * seconds * speed;
-      const to = index === count - 1 ? end : start + (index + 1) * seconds * speed;
-      const bytes = await compress(from, to, isVideo, update);
+      const bytes = await encodePiece(index, update);
       await cache.save(index, bytes, { ...info, done: ++committed, batches: completedBatches });
     },
     prepareAudio: both ? async (batch, update) => {
-      const from = start + audioTime(batch) * speed;
-      const to = batch === total - 1 ? meta.duration : start + audioTime(batch + 1) * speed;
-      return new Blob([await compress(from, to, false, update)]);
+      // An audio timeout gets smaller conversions aligned to AAC frames.
+      const split = options.repairs?.some(item => item.batch === batch && item.stage === "audio");
+      const parts = split ? Math.min(batchSize, count - batch * batchSize) : 1;
+      const at = i => audioTime(batch + (split ? i / batchSize : i));
+      const blobs = [];
+      for (let i = 0; i < parts; i++) {
+        const from = start + at(i) * speed;
+        const to = batch === total - 1 && i === parts - 1 ? meta.duration : start + at(i + 1) * speed;
+        blobs.push(new Blob([await compress(from, to, false, value => update((i + value) / parts))]));
+      }
+      return packets(job, false, parts, i => blobs[i], i => at(i) - at(0));
     } : undefined,
     async merge(batch, first, limit, sound, update) {
       const chunks = [];
@@ -290,10 +302,20 @@ async function segmented({ id, job, output, cache, options, video, audio, progre
         },
       }), { chunked: true, chunkSize: 1024 ** 2 });
       const group = new Output({ format: new Mp4OutputFormat({ fastStart: "fragmented" }), target });
-      const main = packets(job, isVideo, limit - first, i => cache.load(first + i), i => i * seconds);
-      const extra = sound && packets(job, false, 1, () => sound, () => 0);
+      const repair = options.repairs?.find(item => item.batch === batch && item.stage === "mux");
+      let piece = first;
+      const main = packets(job, isVideo, limit - first, async i => {
+        piece = first + i;
+        update(i / (limit - first), piece);
+        if (piece !== repair?.piece) return cache.load(piece);
+        // Rebuild only the unresponsive piece from the source in memory.
+        // The saved set remains available even if this retry fails.
+        const bytes = await encodePiece(piece, value => update((i + value) / (limit - first), piece));
+        return new Blob([bytes]);
+      }, i => i * seconds);
       const length = Math.min(duration - batchTime(batch), batchSize * seconds);
-      await mux(job, group, main, extra, null, time => update(Math.min(1, time / length)));
+      await mux(job, group, main, sound, null, time => update(Math.min(1, time / length), piece));
+      update(1, undefined);
       check(job);
       await cache.saveBatch(batch, new Blob(chunks, { type: "video/mp4" }),
         { ...info, done: committed, batches: ++completedBatches });
