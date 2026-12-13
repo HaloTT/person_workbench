@@ -53,12 +53,20 @@ test("resume a real compression after losing the tab and after a sleeping worker
         return Object.assign(new EventTarget(), { async release() { window.locks.releases++; } });
       } } });
       window.saved = [];
+      window.mergeLabels = new Set();
       window.Worker = class extends Worker {
         constructor(...args) {
           super(...args);
           this.addEventListener("message", event => {
+            if (event.data.progress > 0.9 && event.data.progress < 1) {
+              window.mergeLabels.add(document.querySelector("#upload-compression-saved").textContent);
+            }
             if (event.data.saved === undefined) return;
             window.saved.push(event.data.saved);
+            if (event.data.saved === event.data.count && !window.stuck && denied) {
+              window.stuck = true;
+              this.terminate();
+            }
             if (event.data.saved !== 1) return;
             if (!sessionStorage.interrupted) {
               sessionStorage.interrupted = "yes";
@@ -97,10 +105,20 @@ test("resume a real compression after losing the tab and after a sleeping worker
     await select();
     assert.equal(await page.inputValue("#upload-frame-rate"), "12");
     await click(mobile ? "#upload-compress-submit" : "#upload-compress-only");
+    if (mobile) {
+      await page.waitForFunction(() => window.stuck);
+      await page.evaluate(() => {
+        const now = performance.now.bind(performance);
+        performance.now = () => now() + 120_000;
+      });
+      await page.waitForFunction(() => window.saved.filter(n => n === 3).length === 2);
+    }
     await page.waitForFunction(text => document.querySelector("#upload-message").textContent.includes(text),
       mobile ? "视频已接收" : "压缩完成");
     assert.equal(received, mobile ? 1 : 0);
-    assert.deepEqual(await page.evaluate(() => window.saved), [1, 1, 2, 3]);
+    assert.deepEqual(await page.evaluate(() => window.saved), mobile ? [1, 1, 2, 3, 3] : [1, 1, 2, 3]);
+    const labels = await page.evaluate(() => [...window.mergeLabels]);
+    assert.ok(labels.length >= 3, JSON.stringify(labels));
     assert.deepEqual(await page.evaluate(() => window.locks), { requests: 2, releases: mobile ? 0 : 2 });
     assert.equal(await page.evaluate(() => [document.documentElement, document.querySelector("#submission-panel")]
       .every(el => el.scrollWidth <= el.clientWidth)), true);
@@ -126,4 +144,36 @@ test("resume a real compression after losing the tab and after a sleeping worker
     assert.deepEqual(await page.evaluate(() => window.locks), { requests: 1, releases: mobile ? 0 : 1 });
     await page.close();
   }
+});
+
+test("long mono-only conversions do not overlap AAC priming packets at segment boundaries", {
+  skip: !channel || !ffmpeg, timeout: 90_000,
+}, async t => {
+  const { chromium } = await import("playwright-core");
+  const dir = await mkdtempDisposable(join(tmpdir(), "compression-aac-"));
+  t.after(() => dir.remove());
+  const file = join(dir.path, "stereo.mp4");
+  execFileSync(ffmpeg, ["-v", "error", "-f", "lavfi", "-i", "color=s=160x90:r=12",
+    "-f", "lavfi", "-i", "sine=frequency=500:sample_rate=44100", "-t", "335", "-c:v", "libx264",
+    "-preset", "ultrafast", "-c:a", "aac", "-ac", "2", file]);
+  const server = createWebServer({ dataDirectory: dir.path, workbench: {} });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => server.close());
+  const browser = await chromium.launch({ channel, headless: true });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.goto("http://127.0.0.1:" + server.address().port);
+  await page.keyboard.press("Control+k");
+  await page.click(".command-upload");
+  await page.setInputFiles("#file-input", file);
+  await page.click("#upload-compression-open");
+  await page.check("#upload-mono");
+  await page.click("#upload-compress-only");
+  await page.waitForFunction(() => document.querySelector("#upload-compression-progress").hidden);
+  assert.match(await page.innerText("#upload-message"), /压缩完成/);
+  const download = page.waitForEvent("download");
+  await page.click("#upload-compressed-download");
+  const output = await (await download).path();
+  execFileSync(ffmpeg, ["-v", "error", "-xerror", "-i", output, "-map", "0:v", "-map", "0:a", "-f", "null", "-"]);
 });

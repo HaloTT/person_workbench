@@ -207,12 +207,17 @@ async function segmented({ id, job, output, cache, options, video, audio, progre
         let config = { decoderConfig: await stream.getDecoderConfig() };
         for await (const packet of new EncodedPacketSink(stream).packets()) {
           check(job);
+          // Each AAC encoder can prepend a negative-time priming packet. At
+          // later joins it overlaps the previous segment's final packet.
+          if (!isVideo && index && packet.timestamp < 0) continue;
           if (packet.timestamp >= seconds && index < count - 1) continue;
           const timestamp = index * seconds + packet.timestamp;
           if (timestamp >= until) {
             until = timestamp + 1;
             if (other.utilizedTracks.length) await other.execute({ until });
-            progress(encodingShare + (1 - encodingShare) * Math.min(1, timestamp / duration));
+            const fraction = Math.min(1, timestamp / duration);
+            progress(encodingShare + (1 - encodingShare) * fraction,
+              { segment: index + 1, count, fraction });
           }
           await source.add(packet.clone({ timestamp }), config);
           config = undefined;
@@ -221,6 +226,7 @@ async function segmented({ id, job, output, cache, options, video, audio, progre
     }
     source.close();
     if (other.utilizedTracks.length) await other.execute();
+    progress(1, { finalizing: true });
     await output.finalize();
     progress(1);
   } catch (error) {
@@ -301,7 +307,7 @@ async function convert(id, options, job) {
       ...(changesSpeed ? { process: sample => retimeAudio(sample, speed) } : {}),
     } : {};
     const output = new Output({ format: new Mp4OutputFormat({ fastStart: "fragmented" }), target });
-    const progress = value => self.postMessage({ id, progress: value });
+    const progress = (value, merge) => self.postMessage({ id, progress: value, merge });
     let cache;
     if (!preview && duration > 30) {
       const key = await compressionKey(sourceFile, [1, fps, speed, videoConfig, audioConfig], () => {
@@ -318,7 +324,7 @@ async function convert(id, options, job) {
         output, tags: {}, video: video(duration), audio,
         ...(preview ? { trim: { start, end } } : {}),
       });
-      conversion.onProgress = progress;
+      conversion.onProgress = value => progress(value);
       await conversion.execute();
     }
     check(job);

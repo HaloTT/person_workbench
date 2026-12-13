@@ -175,10 +175,10 @@ export function setupUploadPreparation({ upload, size, latestUploadRate, canUplo
     cancel.hidden = busy !== "convert";
   }
 
-  function stopWorker() {
+  function stopWorker(error = new Error("本机压缩中断，请重新点击压缩。")) {
     worker?.terminate();
     worker = undefined;
-    incoming?.reject(new Error("本机压缩中断，请重新点击压缩。"));
+    incoming?.reject(error);
     incoming = undefined;
   }
 
@@ -193,7 +193,7 @@ export function setupUploadPreparation({ upload, size, latestUploadRate, canUplo
         }
         if (data.progress !== undefined) {
           progress.value = data.progress;
-          incoming.onProgress?.(data.progress);
+          incoming.onProgress?.(data.progress, data.merge);
           return;
         }
         const pending = incoming;
@@ -359,29 +359,33 @@ export function setupUploadPreparation({ upload, size, latestUploadRate, canUplo
     compressionTime.hidden = false;
     compressionTime.textContent = "正在估算剩余时间…";
     notify(preview ? "正在生成试压样片…" : current.duration > 30 ? "正在核对原片和已保存的进度…" : "正在本机压缩…");
-    let watchdog, returned = false, lastProgress;
-    // A suspended browser can bring back the tab without bringing back its
-    // worker. Give it time to resume, then re-open the source if it stays silent.
+    let returned = false, lastProgress, merging = false, retriedMerge = false;
+    const mergeTimeout = new Error("合成长时间没有进度，已暂停。请检查设备剩余空间后重试。");
+    // A worker can go silent even while this tab stays visible. Only restart
+    // foreground work automatically once all compressed segments are durable.
+    const watchdog = setInterval(() => {
+      if (document.hidden || busy !== "convert" || canceled || waitForReturn || !incoming) return;
+      const elapsed = performance.now() - lastProgress;
+      if (merging && elapsed >= 60_000) stopWorker(mergeTimeout);
+      else if (!merging && returned && elapsed >= 20_000) stopWorker();
+    }, 2000);
     const release = keepCompressionVisible(text => message(screen, text), () => {
       if (busy !== "convert" || preview || canceled) return;
       if (waitForReturn) return waitForReturn();
       returned = true;
       lastProgress = performance.now();
-      clearInterval(watchdog);
-      watchdog = setInterval(() => {
-        if (document.hidden || busy !== "convert" || canceled) return;
-        if (performance.now() - lastProgress >= 20_000) stopWorker();
-      }, 2000);
     });
     sync();
     const track = offset => trackProgressTime(1 - offset, ({ remaining, stalled, complete }) => {
       if (remaining) {
         const rate = autoUpload && current.bytes < selected.size && latestUploadRate();
-        compressionTime.textContent = `压缩预计还需 ${formatRemaining(remaining)}` + (rate
+        compressionTime.textContent = (merging ? "合成" : "压缩") + `预计还需 ${formatRemaining(remaining)}` + (rate
           ? ` · 压缩和上传合计约 ${formatRemaining(remaining + current.bytes / rate)}`
           : autoUpload ? " · 开始上传后估算上传时间" : "");
       } else {
-        compressionTime.textContent = complete ? "正在生成压缩文件…" :
+        compressionTime.textContent = stalled && merging ? (retriedMerge
+          ? "重试暂未收到进度，超时后将保留片段并暂停。" : "暂未收到合成进度，连续 60 秒无响应会自动重试一次。") :
+          complete ? "正在生成压缩文件…" :
           stalled ? "正在等待压缩进度…" : "正在估算剩余时间…";
       }
     });
@@ -391,31 +395,40 @@ export function setupUploadPreparation({ upload, size, latestUploadRate, canUplo
       let result;
       for (;;) {
         try {
+          lastProgress = performance.now();
           if (!worker) await probe();
           let offset = 0;
           tracker?.stop();
           tracker = track(offset);
-          result = await request("convert", { options }, value => {
+          result = await request("convert", { options }, (value, merge) => {
             lastProgress = performance.now();
+            if (merge) {
+              message(saved, merge.finalizing ? "正在写入 MP4 文件…"
+                : `正在合成第 ${merge.segment}/${merge.count} 段 · 已合成 ${Math.floor(merge.fraction * 100)}%`);
+            }
             tracker.update(value - offset);
           }, (done, count, initial) => {
             lastProgress = performance.now();
-            if (initial) {
-              offset = initial;
+            merging = count > 0 && done === count;
+            if (initial || merging) {
+              offset = initial ?? progress.value;
               progress.value = offset;
               tracker.stop();
               tracker = track(offset);
+              compressionTime.textContent = "正在估算剩余时间…";
             }
-            notify(initial && done < count ? "正在从上次保存的位置继续压缩…" : "正在本机压缩…");
+            notify(merging ? "所有片段已保存。" : initial ? "正在从上次保存的位置继续压缩…" : "正在本机压缩…");
             message(saved, !count ? "本次压缩需保持页面打开，中断后需重新开始。"
-              : done === count ? "所有片段已保存，正在合成视频…"
+              : merging ? "正在准备合成视频…"
               : !done ? "正在压缩第 1 段，完成后自动保存进度。"
               : `本机已保存 ${done}/${count} 段。中断后可重新选择原片续压。`);
           });
           break;
         } catch (error) {
-          if (canceled || preview || error.name === "QuotaExceededError" || (!document.hidden && !returned)) throw error;
-          clearInterval(watchdog);
+          if (canceled || preview || error.name === "QuotaExceededError") throw error;
+          if (merging && retriedMerge) throw error;
+          if (error !== mergeTimeout && !document.hidden && !returned) throw error;
+          if (merging) retriedMerge = true;
           returned = false;
           stopWorker();
           if (document.hidden) {
@@ -423,8 +436,9 @@ export function setupUploadPreparation({ upload, size, latestUploadRate, canUplo
             waitForReturn = undefined;
             if (canceled) throw error;
           }
-          progress.value = 0;
-          notify("压缩中断，正在尝试恢复…");
+          if (!merging) progress.value = 0;
+          saved.hidden = true;
+          notify(merging ? "正在核对原片，准备使用已保存的片段重新合成…" : "压缩中断，正在尝试恢复…");
         }
       }
       if (preview) {
