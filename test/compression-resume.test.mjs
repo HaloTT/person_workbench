@@ -67,7 +67,7 @@ test("resume a real compression after losing the tab and after a sleeping worker
               window.stuck = true;
               this.terminate();
             }
-            if (event.data.saved !== 1) return;
+            if (event.data.saved !== 1 && event.data.saved !== 2) return;
             if (!sessionStorage.interrupted) {
               sessionStorage.interrupted = "yes";
               this.terminate();
@@ -116,7 +116,12 @@ test("resume a real compression after losing the tab and after a sleeping worker
     await page.waitForFunction(text => document.querySelector("#upload-message").textContent.includes(text),
       mobile ? "视频已接收" : "压缩完成");
     assert.equal(received, mobile ? 1 : 0);
-    assert.deepEqual(await page.evaluate(() => window.saved), mobile ? [1, 1, 2, 3, 3] : [1, 1, 2, 3]);
+    // The second encoder may already have committed its piece before the
+    // browser delivers the first worker's notification.
+    const saved = await page.evaluate(() => window.saved);
+    assert.ok([1, 2].includes(saved[0]));
+    assert.deepEqual(saved, [saved[0], ...Array.from({ length: 4 - saved[0] }, (_, i) => i + saved[0]),
+      ...(mobile ? [3] : [])]);
     const labels = await page.evaluate(() => [...window.mergeLabels]);
     assert.ok(labels.length >= 3, JSON.stringify(labels));
     assert.deepEqual(await page.evaluate(() => window.locks), { requests: 2, releases: mobile ? 0 : 2 });
@@ -146,7 +151,7 @@ test("resume a real compression after losing the tab and after a sleeping worker
   }
 });
 
-test("long mono-only conversions do not overlap AAC priming packets at segment boundaries", {
+test("long mono-only and parallel video conversions produce decodable batches across AAC boundaries", {
   skip: !channel || !ffmpeg, timeout: 90_000,
 }, async t => {
   const { chromium } = await import("playwright-core");
@@ -163,6 +168,17 @@ test("long mono-only conversions do not overlap AAC priming packets at segment b
   const browser = await chromium.launch({ channel, headless: true });
   t.after(() => browser.close());
   const page = await browser.newPage();
+  await page.addInitScript(() => {
+    window.states = [];
+    window.Worker = class extends Worker {
+      constructor(...args) {
+        super(...args);
+        this.addEventListener("message", ({ data }) => {
+          if (data.merge?.batchNumbers) window.states.push(data.merge);
+        });
+      }
+    };
+  });
   await page.goto("http://127.0.0.1:" + server.address().port);
   await page.keyboard.press("Control+k");
   await page.click(".command-upload");
@@ -176,4 +192,17 @@ test("long mono-only conversions do not overlap AAC priming packets at segment b
   await page.click("#upload-compressed-download");
   const output = await (await download).path();
   execFileSync(ffmpeg, ["-v", "error", "-xerror", "-i", output, "-map", "0:v", "-map", "0:a", "-f", "null", "-"]);
+  await page.evaluate(() => { window.states = []; });
+  await page.selectOption("#upload-frame-rate", "8");
+  await page.click("#upload-compress-only");
+  await page.waitForFunction(() => document.querySelector("#upload-compression-progress").hidden);
+  assert.match(await page.innerText("#upload-message"), /压缩完成/);
+  const states = await page.evaluate(() => window.states);
+  assert.ok(states.some(s => s.active === 2 && s.batchNumbers.length > 0));
+  assert.equal(states.at(-1).saved, 12);
+  assert.equal(states.at(-1).batches, 2);
+  const secondDownload = page.waitForEvent("download");
+  await page.click("#upload-compressed-download");
+  const combined = await (await secondDownload).path();
+  execFileSync(ffmpeg, ["-v", "error", "-xerror", "-i", combined, "-map", "0:v", "-map", "0:a", "-f", "null", "-"]);
 });

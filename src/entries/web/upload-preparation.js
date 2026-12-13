@@ -54,7 +54,8 @@ export function setupUploadPreparation({ upload, size, latestUploadRate, canUplo
   async function refreshResume() {
     restored = await latestCompression().catch(() => undefined);
     message(resume, restored && !busy && !selected
-      ? `${restored.name} 已保存 ${restored.done}/${restored.count} 段。请重新选择原片，点「上传前压缩」继续。` : "");
+      ? `${restored.name} 已保存 ${restored.done}/${restored.count} 段。` +
+        (restored.batches ? `已合成 ${restored.batches} 批。` : "") + "请重新选择原片，点「上传前压缩」继续。" : "");
   }
   void refreshResume();
 
@@ -359,15 +360,14 @@ export function setupUploadPreparation({ upload, size, latestUploadRate, canUplo
     compressionTime.hidden = false;
     compressionTime.textContent = "正在估算剩余时间…";
     notify(preview ? "正在生成试压样片…" : current.duration > 30 ? "正在核对原片和已保存的进度…" : "正在本机压缩…");
-    let returned = false, lastProgress, merging = false, retriedMerge = false;
-    const mergeTimeout = new Error("合成长时间没有进度，已暂停。请检查设备剩余空间后重试。");
-    // A worker can go silent even while this tab stays visible. Only restart
-    // foreground work automatically once all compressed segments are durable.
+    let returned = false, lastProgress, merging = false, retriedMerge = false, pipeline = false;
+    const mergeTimeout = new Error("视频处理长时间没有进度，已暂停。请检查设备剩余空间后重试。");
+    // A suspended or overloaded codec can go silent without an error.
     const watchdog = setInterval(() => {
       if (document.hidden || busy !== "convert" || canceled || waitForReturn || !incoming) return;
       const elapsed = performance.now() - lastProgress;
-      if (merging && elapsed >= 60_000) stopWorker(mergeTimeout);
-      else if (!merging && returned && elapsed >= 20_000) stopWorker();
+      if ((pipeline || merging) && elapsed >= 60_000) stopWorker(mergeTimeout);
+      else if (!pipeline && !merging && returned && elapsed >= 20_000) stopWorker();
     }, 2000);
     const release = keepCompressionVisible(text => message(screen, text), () => {
       if (busy !== "convert" || preview || canceled) return;
@@ -383,8 +383,8 @@ export function setupUploadPreparation({ upload, size, latestUploadRate, canUplo
           ? ` · 压缩和上传合计约 ${formatRemaining(remaining + current.bytes / rate)}`
           : autoUpload ? " · 开始上传后估算上传时间" : "");
       } else {
-        compressionTime.textContent = stalled && merging ? (retriedMerge
-          ? "重试暂未收到进度，超时后将保留片段并暂停。" : "暂未收到合成进度，连续 60 秒无响应会自动重试一次。") :
+        compressionTime.textContent = stalled && (merging || pipeline) ? (retriedMerge
+          ? "重试暂未收到进度，超时后将保留片段并暂停。" : "暂未收到进度，连续 60 秒无响应会改用单路重试。") :
           complete ? "正在生成压缩文件…" :
           stalled ? "正在等待压缩进度…" : "正在估算剩余时间…";
       }
@@ -402,9 +402,16 @@ export function setupUploadPreparation({ upload, size, latestUploadRate, canUplo
           tracker = track(offset);
           result = await request("convert", { options }, (value, merge) => {
             lastProgress = performance.now();
-            if (merge) {
-              message(saved, merge.finalizing ? "正在写入 MP4 文件…"
-                : `正在合成第 ${merge.segment}/${merge.count} 段 · 已合成 ${Math.floor(merge.fraction * 100)}%`);
+            if (merge?.writing) {
+              message(saved, `${merge.total} 批已合成 · 正在封装 MP4 ${Math.floor(merge.fraction * 100)}%`);
+            } else if (merge?.finalizing) {
+              message(saved, "正在写入 MP4 文件…");
+            } else if (merge?.total) {
+              pipeline = true;
+              const { saved: done, count, batches, total, lanes, batchPercent, batchNumbers } = merge;
+              const mode = done < count ? (lanes === 2 ? "双路压缩 · " : "单路压缩 · ") : "";
+              message(saved, `${mode}已保存 ${done}/${count} 段 · 已合成 ${batches}/${total} 批`
+                + (batchNumbers.length ? ` · 正在处理第 ${batchNumbers.join("、")} 批（合成进度 ${batchPercent}%）` : ""));
             }
             tracker.update(value - offset);
           }, (done, count, initial) => {
@@ -425,10 +432,14 @@ export function setupUploadPreparation({ upload, size, latestUploadRate, canUplo
           });
           break;
         } catch (error) {
-          if (canceled || preview || error.name === "QuotaExceededError") throw error;
-          if (merging && retriedMerge) throw error;
-          if (error !== mergeTimeout && !document.hidden && !returned) throw error;
-          if (merging) retriedMerge = true;
+          if (canceled || preview) throw error;
+          if ((merging || pipeline) && retriedMerge) throw error;
+          const codecFailure = pipeline && ["EncodingError", "OperationError", "NotSupportedError"].includes(error.name);
+          if (error.name === "QuotaExceededError" || (!codecFailure && error !== mergeTimeout && !document.hidden && !returned)) throw error;
+          if (merging || codecFailure || error === mergeTimeout) {
+            retriedMerge = true;
+            options.serial = true;
+          }
           returned = false;
           stopWorker();
           if (document.hidden) {
@@ -463,7 +474,7 @@ export function setupUploadPreparation({ upload, size, latestUploadRate, canUplo
           + "，原文件 " + size(selected.size) + "。";
         try {
           await rememberCompressed(result);
-          if (result.cacheKey) await clearCompression(result.cacheKey).catch(() => {});
+          if (result.cacheKey) await clearCompression(result.cacheKey, result.keepPieces).catch(() => {});
           saved.hidden = true;
           if (autoUpload && result.file.size < selected.size) nextUpload = result;
           else if (autoUpload) notify("压缩成片没有变小。可以下载或上传成片，也可以直接上传原文件。");
@@ -488,7 +499,8 @@ export function setupUploadPreparation({ upload, size, latestUploadRate, canUplo
       sync();
       if (!preview) void refreshResume().then(() => {
         if (!busy && !prepared && restored && selected?.name === restored.name && selected.size === restored.size) {
-          message(saved, `已保留 ${restored.done}/${restored.count} 段。用原设置再次点击压缩即可续压。`);
+          message(saved, `已保留 ${restored.done}/${restored.count} 段` +
+            (restored.batches ? `和 ${restored.batches} 个已合成批次` : "") + "。用原设置再次点击压缩即可续压。");
         }
       });
     }

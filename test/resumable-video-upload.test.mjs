@@ -61,7 +61,7 @@ test("web video uploads resume from confirmed bytes after disconnect and restart
   let sending;
   try {
     await start();
-    for (const script of ["/compression-screen.js", "/compression-cache.js", "/upload-compression-worker.js"]) {
+    for (const script of ["/compression-screen.js", "/compression-cache.js", "/compression-pipeline.js", "/upload-compression-worker.js"]) {
       assert.equal((await fetch(base(remote) + script)).status, 401);
       const response = await fetch(base(remote) + script, { headers: owner });
       assert.equal(response.status, 200);

@@ -36,6 +36,7 @@ async function transaction(mode, operation) {
 }
 
 const range = key => IDBKeyRange.bound([key, 0], [key, Infinity]);
+const batches = key => IDBKeyRange.bound([key, "mux-v1", 0], [key, "mux-v1", Infinity]);
 
 export async function latestCompression() {
   const cutoff = Date.now() - retention;
@@ -50,23 +51,38 @@ export async function latestCompression() {
   return cursor?.value.info;
 }
 
-export function clearCompression(key) {
-  return transaction("readwrite", store => store.delete(range(key)));
+export function clearCompression(key, keepPieces = false) {
+  return transaction("readwrite", store => {
+    store.delete(batches(key));
+    // An already complete set can be reused after upgrading or recovering.
+    // Hide its resume prompt while leaving the original blobs untouched.
+    if (keepPieces) return store.put({ saved: Date.now() }, [key, "finished"]);
+    return store.delete(range(key));
+  });
 }
 
 export async function compressionCache(key) {
-  const keys = await transaction("readonly", store => store.getAllKeys(range(key)));
+  const [keys, grouped] = await Promise.all([range(key), batches(key)].map(bounds =>
+    transaction("readonly", store => store.getAllKeys(bounds))));
   const saved = new Set(keys.map(([, index]) => index));
+  const merged = new Set(grouped.map(([, , index]) => index));
+  async function read(id) {
+    const record = await transaction("readonly", store => store.get(id));
+    if (!record?.blob?.size) throw new Error("找不到已保存的片段，请重新点击压缩。");
+    return record.blob;
+  }
   return {
-    key, saved,
+    key, saved, merged,
     async save(index, bytes, info) {
       const value = { blob: new Blob([bytes]), info, saved: Date.now() };
       await transaction("readwrite", store => store.put(value, [key, index]));
+      saved.add(index);
     },
-    async load(index) {
-      const record = await transaction("readonly", store => store.get([key, index]));
-      if (!record?.blob?.size) throw new Error("找不到已保存的片段，请重新点击压缩。");
-      return record.blob;
+    load: index => read([key, index]),
+    async saveBatch(index, blob, info) {
+      await transaction("readwrite", store => store.put({ blob, info, saved: Date.now() }, [key, "mux-v1", index]));
+      merged.add(index);
     },
+    loadBatch: index => read([key, "mux-v1", index]),
   };
 }

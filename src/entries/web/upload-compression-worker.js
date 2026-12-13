@@ -4,6 +4,7 @@ import {
   EncodedPacketSink, EncodedVideoPacketSource, EncodedAudioPacketSource,
 } from "/upload-media-library.js";
 import { compressionCache, compressionKey } from "./compression-cache.js";
+import { batchSize, runBatches } from "./compression-pipeline.js";
 
 let input, meta, active, sourceFile;
 let aacFallback;
@@ -136,104 +137,183 @@ function check(job) {
 
 async function initConversion(job, options) {
   check(job);
-  job.conversion = await Conversion.init({ input, tracks: "primary", showWarnings: false, ...options });
+  const conversion = await Conversion.init({ input, tracks: "primary", showWarnings: false, ...options });
   check(job);
-  if (!job.conversion.isValid || job.conversion.discardedTracks.some(t => t.reason !== "discarded_by_user")) {
+  if (!conversion.isValid || conversion.discardedTracks.some(t => t.reason !== "discarded_by_user")) {
     throw new Error("该视频的轨道无法安全地压缩，可直接上传。");
   }
-  return job.conversion;
+  job.conversions.add(conversion);
+  return conversion;
 }
 
-// Only segment the track being re-encoded. Keep the other track continuous
-// so that AAC priming and original keyframe positions cannot accumulate drift.
+// Use the same packet copier for ten segments -> one batch and batches -> file.
+// Keep only the current input open. Each AAC encoder may add a priming packet
+// before time zero. Only the first one belongs on the assembled timeline.
+async function* packets(job, video, count, load, boundary) {
+  for (let i = 0; i < count; i++) {
+    check(job);
+    const part = new Input({ source: new BlobSource(await load(i)), formats: [MP4] });
+    try {
+      const track = video ? await part.getPrimaryVideoTrack() : await part.getPrimaryAudioTrack();
+      if (!track) throw new Error("压缩片段没有可用轨道。");
+      let config = { decoderConfig: await track.getDecoderConfig() };
+      const offset = boundary(i);
+      for await (const packet of new EncodedPacketSink(track).packets()) {
+        check(job);
+        if (!video && i && packet.timestamp < 0) continue;
+        const timestamp = offset + packet.timestamp;
+        if (i + 1 < count && timestamp >= boundary(i + 1) - 1e-7) continue;
+        yield { packet: packet.clone({ timestamp }), config, track };
+        config = undefined;
+      }
+    } finally { part.dispose(); }
+  }
+}
+
+async function mux(job, output, primary, secondary, original, advance) {
+  const streams = [primary, secondary].filter(Boolean);
+  try {
+    const heads = await Promise.all(streams.map(stream => stream.next()));
+    const sources = [];
+    for (const head of heads) {
+      if (head.done) throw new Error("压缩轨道没有可用数据。");
+      const { track } = head.value;
+      const codec = await track.getCodec();
+      if (track.isVideoTrack()) {
+        const source = new EncodedVideoPacketSource(codec);
+        output.addVideoTrack(source, { rotation: await track.getRotation(), flip: await track.getFlip() });
+        sources.push(source);
+      } else {
+        const source = new EncodedAudioPacketSource(codec);
+        output.addAudioTrack(source);
+        sources.push(source);
+      }
+    }
+    await output.start();
+    let until = 0;
+    while (heads.some(head => !head.done)) {
+      check(job);
+      const i = heads[0].done || (heads[1]?.value && heads[1].value.packet.timestamp < heads[0].value.packet.timestamp) ? 1 : 0;
+      const { packet, config } = heads[i].value;
+      if (packet.timestamp >= until) {
+        until = packet.timestamp + 1;
+        if (original) await original.execute({ until });
+        advance(packet.timestamp);
+      }
+      await sources[i].add(packet, config);
+      heads[i] = await streams[i].next();
+      if (heads[i].done) sources[i].close();
+    }
+    if (original) await original.execute();
+    await output.finalize();
+  } catch (error) {
+    await original?.cancel().catch(() => {});
+    await output.cancel().catch(() => {});
+    throw error;
+  } finally {
+    await Promise.all(streams.map(stream => stream.return()));
+    job.conversions.delete(original);
+  }
+}
+
 async function segmented({ id, job, output, cache, options, video, audio, progress }) {
-  const { videoConfig, speed, preferences } = options;
+  const { videoConfig, audioConfig, speed, preferences } = options;
   const isVideo = Boolean(videoConfig);
+  const both = isVideo && Boolean(audioConfig);
   const track = isVideo ? await input.getPrimaryVideoTrack() : await input.getPrimaryAudioTrack();
   const end = await track.computeDuration();
   const start = Math.max(0, await input.getFirstTimestamp());
   const duration = (end - start) / speed;
-  // Limit the encoded bytes kept in memory per segment. Align audio-only
-  // segments to a whole number of 1024-sample AAC packets at 48 kHz.
+  // These boundaries and the v1 key must match the already saved pieces.
   const seconds = isVideo ? Math.max(1, Math.min(30, Math.floor(128_000_000 / videoConfig.bitrate))) : 25.6;
   const count = Math.max(1, Math.ceil((duration - 0.1) / seconds));
-  const source = isVideo ? new EncodedVideoPacketSource(videoConfig.codec) : new EncodedAudioPacketSource("aac");
+  const total = Math.ceil(count / batchSize);
+  const batchTime = i => i * batchSize * seconds;
+  const audioTime = i => Math.round(batchTime(i) * audioSampleRate / 1024) * 1024 / audioSampleRate;
   const discard = { discard: true };
   const info = { name: meta.name, size: meta.size, preferences, count };
-  const encodingShare = 0.9;
-  let done = 0;
-  for (let i = 0; i < count && cache.saved.has(i); i++) done++;
-  self.postMessage({ id, saved: done, count, offset: encodingShare * done / count });
-  for (let index = 0; index < count; index++) {
-    check(job);
-    if (!cache.saved.has(index)) {
-      const from = start + index * seconds * speed;
-      const to = index === count - 1 ? end : start + (index + 1) * seconds * speed;
-      const target = new BufferTarget();
-      const part = new Output({ format: new Mp4OutputFormat({ fastStart: "fragmented" }), target });
-      const conversion = await initConversion(job, {
-        output: part, tags: {}, trim: { start: from, end: to },
-        video: isVideo ? video((to - from) / speed) : discard,
-        audio: isVideo ? discard : audio,
-      });
-      conversion.onProgress = value => progress(encodingShare * (index + value) / count);
+  const keepPieces = cache.saved.size === count;
+  let lastSaved = -1, lastTime = -Infinity, lastStatus, lastValue = 0;
+  function report(state) {
+    const { saved, fraction, batches, lanes, active, batchNumbers } = state;
+    const now = performance.now();
+    const status = [saved, batches, lanes, active, ...batchNumbers].join("/");
+    if (status === lastStatus && now - lastTime < 150) return;
+    lastTime = now;
+    lastStatus = status;
+    lastValue = Math.max(lastValue, fraction);
+    if (saved !== lastSaved) {
+      self.postMessage({ id, saved, count, offset: lastSaved < 0 ? lastValue : undefined });
+      lastSaved = saved;
+    }
+    progress(lastValue, state);
+  }
+  async function compress(from, to, picture, update) {
+    const target = new BufferTarget();
+    const part = new Output({ format: new Mp4OutputFormat({ fastStart: "fragmented" }), target });
+    const conversion = await initConversion(job, {
+      output: part, tags: {}, trim: { start: from, end: to },
+      video: picture ? video((to - from) / speed) : discard,
+      audio: picture ? discard : audio,
+    });
+    try {
+      conversion.onProgress = value => { if (!job.canceled) update(value); };
       await conversion.execute();
       check(job);
-      await cache.save(index, target.buffer, { ...info, done: index + 1 });
-      self.postMessage({ id, saved: index + 1, count });
-    }
-    progress(encodingShare * (index + 1) / count);
+      return target.buffer;
+    } finally { job.conversions.delete(conversion); }
   }
 
-  // Remux encoded packets without decoding them again. Advance the second
-  // track in small steps to keep the muxer's pending data bounded.
-  const other = await initConversion(job, {
-    output, composable: true, trim: { start },
-    video: isVideo ? discard : {}, audio: isVideo ? audio : discard,
-  });
-  let until = 0;
-  try {
-    for (let index = 0; index < count; index++) {
+  let committed = cache.saved.size, completedBatches = cache.merged.size;
+  await runBatches({
+    count, cache, check: () => check(job), report,
+    parallel: !options.serial && (navigator.hardwareConcurrency ?? 4) >= 2,
+    async encode(index, update) {
+      const from = start + index * seconds * speed;
+      const to = index === count - 1 ? end : start + (index + 1) * seconds * speed;
+      const bytes = await compress(from, to, isVideo, update);
+      await cache.save(index, bytes, { ...info, done: ++committed, batches: completedBatches });
+    },
+    prepareAudio: both ? async (batch, update) => {
+      const from = start + audioTime(batch) * speed;
+      const to = batch === total - 1 ? meta.duration : start + audioTime(batch + 1) * speed;
+      return new Blob([await compress(from, to, false, update)]);
+    } : undefined,
+    async merge(batch, first, limit, sound, update) {
+      const chunks = [];
+      let offset = 0;
+      const target = new StreamTarget(new WritableStream({
+        write({ data, position }) {
+          if (position !== offset) throw new Error("合成批次写入顺序异常，原片段已保留。");
+          chunks.push(new Blob([data]));
+          offset += data.byteLength;
+        },
+      }), { chunked: true, chunkSize: 1024 ** 2 });
+      const group = new Output({ format: new Mp4OutputFormat({ fastStart: "fragmented" }), target });
+      const main = packets(job, isVideo, limit - first, i => cache.load(first + i), i => i * seconds);
+      const extra = sound && packets(job, false, 1, () => sound, () => 0);
+      const length = Math.min(duration - batchTime(batch), batchSize * seconds);
+      await mux(job, group, main, extra, null, time => update(Math.min(1, time / length)));
       check(job);
-      const part = new Input({ source: new BlobSource(await cache.load(index)), formats: [MP4] });
-      try {
-        const stream = isVideo ? await part.getPrimaryVideoTrack() : await part.getPrimaryAudioTrack();
-        if (!stream) throw new Error("压缩片段没有可用轨道。");
-        if (!index) {
-          if (isVideo) output.addVideoTrack(source, { rotation: await stream.getRotation(), flip: await stream.getFlip() });
-          else output.addAudioTrack(source);
-          await output.start();
-        }
-        let config = { decoderConfig: await stream.getDecoderConfig() };
-        for await (const packet of new EncodedPacketSink(stream).packets()) {
-          check(job);
-          // Each AAC encoder can prepend a negative-time priming packet. At
-          // later joins it overlaps the previous segment's final packet.
-          if (!isVideo && index && packet.timestamp < 0) continue;
-          if (packet.timestamp >= seconds && index < count - 1) continue;
-          const timestamp = index * seconds + packet.timestamp;
-          if (timestamp >= until) {
-            until = timestamp + 1;
-            if (other.utilizedTracks.length) await other.execute({ until });
-            const fraction = Math.min(1, timestamp / duration);
-            progress(encodingShare + (1 - encodingShare) * fraction,
-              { segment: index + 1, count, fraction });
-          }
-          await source.add(packet.clone({ timestamp }), config);
-          config = undefined;
-        }
-      } finally { part.dispose(); }
-    }
-    source.close();
-    if (other.utilizedTracks.length) await other.execute();
-    progress(1, { finalizing: true });
-    await output.finalize();
-    progress(1);
-  } catch (error) {
-    await other.cancel().catch(() => {});
-    await output.cancel().catch(() => {});
-    throw error;
-  }
+      await cache.saveBatch(batch, new Blob(chunks, { type: "video/mp4" }),
+        { ...info, done: committed, batches: ++completedBatches });
+    },
+  });
+
+  // Unchanged tracks are copied directly from the original file once. This
+  // avoids cutting a source GOP or carrying the uncompressed video in storage.
+  const original = !both && (!isVideo || meta.channels) ? await initConversion(job, {
+    output, composable: true, trim: { start },
+    video: isVideo ? discard : {}, audio: isVideo ? {} : discard,
+  }) : undefined;
+  const main = packets(job, isVideo, total, cache.loadBatch, batchTime);
+  const extra = both && packets(job, false, total, cache.loadBatch, audioTime);
+  await mux(job, output, main, extra, original, time => {
+    const fraction = Math.min(1, time / duration);
+    progress(0.9 + 0.1 * fraction, { writing: true, fraction, total });
+  });
+  progress(1, { finalizing: true });
+  return keepPieces;
 }
 
 async function convert(id, options, job) {
@@ -308,7 +388,7 @@ async function convert(id, options, job) {
     } : {};
     const output = new Output({ format: new Mp4OutputFormat({ fastStart: "fragmented" }), target });
     const progress = (value, merge) => self.postMessage({ id, progress: value, merge });
-    let cache;
+    let cache, keepPieces;
     if (!preview && duration > 30) {
       const key = await compressionKey(sourceFile, [1, fps, speed, videoConfig, audioConfig], () => {
         check(job);
@@ -317,7 +397,7 @@ async function convert(id, options, job) {
       cache = await compressionCache(key).catch(() => undefined);
     }
     if (cache) {
-      await segmented({ id, job, output, cache, options, video, audio, progress });
+      keepPieces = await segmented({ id, job, output, cache, options, video, audio, progress });
     } else {
       if (!preview) self.postMessage({ id, saved: 0, count: 0 });
       const conversion = await initConversion(job, {
@@ -339,7 +419,7 @@ async function convert(id, options, job) {
     const file = new File([bytes], name, { type: "video/mp4" });
     if (!file.size) throw new Error("本机压缩未生成文件。");
     keepFile = target instanceof StreamTarget;
-    return { file, duration, sourceDuration, cacheKey: cache?.key, ...(!keepFile ? {} : { temporary: filename }) };
+    return { file, duration, sourceDuration, cacheKey: cache?.key, keepPieces, ...(!keepFile ? {} : { temporary: filename }) };
   } finally {
     if (access) access.close();
     if (filename && !keepFile) await root.removeEntry(filename).catch(() => {});
@@ -351,19 +431,22 @@ self.onmessage = async ({ data }) => {
   if (operation === "cancel") {
     if (active) {
       active.canceled = true;
-      await active.conversion?.cancel().catch(() => {});
+      await Promise.allSettled([...active.conversions].map(conversion => conversion.cancel()));
     }
     return;
   }
   if (active) return self.postMessage({ id, error: "已有本机压缩正在运行。" });
-  const job = {};
+  const job = { conversions: new Set() };
   active = job;
   try {
     const result = operation === "probe" ? await inspect(file, playableCodecs) : await convert(id, options, job);
     if (!job.canceled) self.postMessage({ id, result });
     else self.postMessage({ id, error: "本机压缩已取消。" });
   } catch (error) {
-    self.postMessage({ id, error: job.canceled ? "本机压缩已取消。" : error.message || "本机压缩失败。", name: error.name });
+    const canceled = job.canceled;
+    job.canceled = true;
+    await Promise.allSettled([...job.conversions].map(conversion => conversion.cancel()));
+    self.postMessage({ id, error: canceled ? "本机压缩已取消。" : error.message || "本机压缩失败。", name: error.name });
   } finally {
     active = undefined;
   }
