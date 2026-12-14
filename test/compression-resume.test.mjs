@@ -206,3 +206,87 @@ test("long mono-only and parallel video conversions produce decodable batches ac
   const combined = await (await secondDownload).path();
   execFileSync(ffmpeg, ["-v", "error", "-xerror", "-i", combined, "-map", "0:v", "-map", "0:a", "-f", "null", "-"]);
 });
+
+test("a mono batch with no source audio keeps the video and sound on their original timeline", {
+  skip: !channel || !ffmpeg, timeout: 90_000,
+}, async t => {
+  await checkMono(t, false);
+});
+
+test("mono preserves sound on both sides of a gap that spans an entire batch", {
+  skip: !channel || !ffmpeg, timeout: 90_000,
+}, async t => {
+  await checkMono(t, false, true);
+});
+
+test("a silent native AAC encoder is replaced on retry even when it advertises support", {
+  skip: !channel || !ffmpeg, timeout: 90_000,
+}, async t => {
+  await checkMono(t, true);
+});
+
+async function checkMono(t, stall, gap = false) {
+  const { chromium } = await import("playwright-core");
+  const dir = await mkdtempDisposable(join(tmpdir(), "mono-batches-"));
+  t.after(() => dir.remove());
+  const file = join(dir.path, "recording.mp4");
+  const seconds = stall ? 38 : gap ? 625 : 311;
+  execFileSync(ffmpeg, ["-v", "error", "-f", "lavfi", "-i", "color=s=160x90:r=12:d=" + seconds,
+    "-f", "lavfi", "-i", "sine=frequency=500:sample_rate=44100:d=" + (stall || gap ? seconds : 300),
+    ...(gap ? ["-af", "aselect='not(between(t,295,605))'"] : []),
+    "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", "-ac", "2", file]);
+  const server = createWebServer({ dataDirectory: dir.path, workbench: {} });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => server.close());
+  const browser = await chromium.launch({ channel, headless: true });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: stall ? 360 : 1280, height: 790 }, hasTouch: stall });
+  let fallback = false;
+  if (stall) {
+    page.on("request", request => { if (request.url().endsWith("/upload-aac-encoder.js")) fallback = true; });
+    await page.route("**/upload-compression-worker.js", async route => {
+      const response = await route.fetch();
+      const unsupported = `self.AudioEncoder = class extends EventTarget {
+        static async isConfigSupported() { return { supported: true }; }
+        encodeQueueSize = 4;
+        configure() {}
+        encode() {}
+        flush() { return new Promise(() => {}); }
+        close() {}
+      };\n`;
+      await route.fulfill({ response, body: unsupported + await response.text() });
+    });
+    // Accelerate the foreground watchdog without changing the worker clock.
+    await page.addInitScript(() => {
+      const now = performance.now.bind(performance);
+      performance.now = () => now() * 20;
+    });
+  }
+  await page.goto("http://127.0.0.1:" + server.address().port);
+  if (stall) await page.tap("#mobile-submission");
+  else await page.keyboard.press("Control+k");
+  const click = selector => stall ? page.tap(selector) : page.click(selector);
+  await click(".command-upload");
+  await page.setInputFiles("#file-input", file);
+  await click("#upload-compression-open");
+  await page.check("#upload-mono");
+  await page.selectOption("#upload-frame-rate", "8");
+  await click("#upload-compress-only");
+  await page.waitForFunction(() => document.querySelector("#upload-compression-progress").hidden);
+  assert.match(await page.innerText("#upload-message"), /压缩完成/);
+  if (stall) assert.ok(fallback);
+  assert.ok(await page.evaluate(() => [document.documentElement, document.querySelector("#submission-panel")]
+    .every(el => el.scrollWidth <= el.clientWidth)));
+  const download = page.waitForEvent("download");
+  await click("#upload-compressed-download");
+  const output = await (await download).path();
+  const decoded = execFileSync(ffmpeg, ["-v", "error", "-xerror", "-i", output, "-map", "0:a", "-ar", "8000",
+    "-f", "s16le", "pipe:1", "-map", "0:v", "-f", "null", "-"], { maxBuffer: 12 * 1024 ** 2 });
+  assert.ok(Math.abs(decoded.length / 16000 - seconds) < 0.2);
+  assert.ok(decoded.subarray(16000, 32000).some(x => x));
+  if (gap) {
+    assert.ok(decoded.subarray(305 * 16000, 595 * 16000).every(x => !x));
+    assert.ok(decoded.subarray(610 * 16000, 611 * 16000).some(x => x));
+  } else if (!stall) assert.ok(decoded.subarray(-32000).every(x => !x));
+}

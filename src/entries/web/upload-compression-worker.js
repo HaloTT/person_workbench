@@ -1,6 +1,6 @@
 import {
   Input, BlobSource, MP4, QTFF, Output, Mp4OutputFormat, BufferTarget, StreamTarget,
-  AudioSample, Conversion, canEncodeVideo, canEncodeAudio,
+  AudioSample, AudioSampleSink, AudioSampleSource, Conversion, canEncodeVideo, canEncodeAudio,
   EncodedPacketSink, EncodedVideoPacketSource, EncodedAudioPacketSource,
 } from "/upload-media-library.js";
 import { compressionCache, compressionKey } from "./compression-cache.js";
@@ -216,6 +216,82 @@ async function mux(job, output, primary, secondary, original, advance) {
   }
 }
 
+// A browser may return consecutive PCM frames across a gap in an MP4's
+// timestamps. AAC has one access unit per packet. Keep the original clock
+// for sparse tracks rather than letting later sound move into an earlier trim.
+async function sparseAac(job, track, from, to, audio, update) {
+  const sink = new EncodedPacketSink(track);
+  const query = { metadataOnly: true };
+  const frame = await track.getPreRollDuration();
+  const first = await sink.getPacket(from, query) ?? await sink.getFirstPacket(query);
+  if (!first) throw new Error("原片音轨没有可用数据。");
+  const times = [];
+  let gap = first.timestamp > from + frame;
+  for (let packet = first; packet && packet.timestamp < to; packet = await sink.getNextPacket(packet, query)) {
+    check(job);
+    if (times.length && packet.timestamp - times.at(-1) > frame * 1.5) gap = true;
+    times.push(packet.timestamp);
+  }
+  if (!gap && times.length && times.at(-1) + frame * 1.5 >= to) return;
+
+  const target = new BufferTarget();
+  const output = new Output({ format: new Mp4OutputFormat({ fastStart: "fragmented" }), target });
+  const source = new AudioSampleSource({ codec: "aac", bitrate: audio.bitrate, transform: {
+    numberOfChannels: audio.numberOfChannels, sampleRate: audio.sampleRate, process: audio.process,
+  } });
+  output.addAudioTrack(source);
+  const rate = await track.getSampleRate();
+  const channels = await track.getNumberOfChannels();
+  const frames = Math.round((to - from) * rate);
+  const silence = new Float32Array(channels * rate);
+  let written = 0;
+  async function write(sample) {
+    try {
+      check(job);
+      sample.setTimestamp(written / rate);
+      await source.add(sample);
+      written += sample.numberOfFrames;
+      update(written / frames);
+    } finally { sample.close(); }
+  }
+  async function pad(until) {
+    while (written < until) {
+      const data = silence.subarray(0, Math.min(until - written, rate) * channels);
+      await write(new AudioSample({ data, format: "f32", sampleRate: rate, numberOfChannels: channels, timestamp: 0 }));
+    }
+  }
+  try {
+    await output.start();
+    if (times.length) {
+      let index = 0;
+      const samples = new AudioSampleSink(track).samples(first.timestamp + 1e-6);
+      for await (const sample of samples) {
+        try {
+          if (sample.sampleRate !== rate || sample.numberOfChannels !== channels) {
+            throw new Error("音轨参数发生变化，已保留压缩进度。");
+          }
+          const offset = Math.round((times[index++] - from) * rate);
+          const left = Math.max(0, written - offset);
+          const right = Math.min(sample.numberOfFrames, frames - offset);
+          if (right > left) {
+            await pad(offset);
+            await write(sample.trim(left, right));
+          }
+        } finally { sample.close(); }
+        if (index === times.length) break;
+      }
+      if (index !== times.length) throw new Error("原片音频未完整解码，已保留压缩进度。");
+    }
+    await pad(frames);
+    source.close();
+    await output.finalize();
+    return target.buffer;
+  } catch (error) {
+    await output.cancel().catch(() => {});
+    throw error;
+  }
+}
+
 async function segmented({ id, job, output, cache, options, video, audio, progress }) {
   const { videoConfig, audioConfig, speed, preferences } = options;
   const isVideo = Boolean(videoConfig);
@@ -251,6 +327,10 @@ async function segmented({ id, job, output, cache, options, video, audio, progre
   async function compress(from, to, picture, update) {
     const target = new BufferTarget();
     const part = new Output({ format: new Mp4OutputFormat({ fastStart: "fragmented" }), target });
+    if (!picture && meta.audioCodec === "aac") {
+      const corrected = await sparseAac(job, await input.getPrimaryAudioTrack(), from, to, audio, update);
+      if (corrected) return corrected;
+    }
     const conversion = await initConversion(job, {
       output: part, tags: {}, trim: { start: from, end: to },
       video: picture ? video((to - from) / speed) : discard,
@@ -356,7 +436,10 @@ async function convert(id, options, job) {
     if (!(mono ? meta.monoOK : meta.audioOK) || ![48_000, 64_000, 96_000, 128_000].includes(bitrate)) {
       throw new Error("此设备暂无法使用所选音频设置。");
     }
-    if (!await aacAvailable(mono ? 1 : meta.channels, bitrate)) {
+    // Some devices advertise AAC support but stop returning encoded audio.
+    // A fresh serial worker would otherwise select the same stalled encoder.
+    const retryAudio = options.serial && (!videoConfig || options.repairs?.some(item => item.stage === "audio"));
+    if ((retryAudio && typeof WebAssembly !== "undefined") || !await aacAvailable(mono ? 1 : meta.channels, bitrate)) {
       aacFallback ??= import("/upload-aac-encoder.js").then(({ registerAacEncoder }) => registerAacEncoder());
       await aacFallback;
     }
