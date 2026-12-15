@@ -13,7 +13,7 @@ import { createWorkbench } from "../src/submissions/workbench.mjs";
 const origin = "https://notes.example";
 const env = { WORKBENCH_WECHAT_PUBLIC_BASE_URL: origin, WORKBENCH_WECHAT_PERMANENT_READING_LINKS: "1" };
 const owner = { Cookie: "synthetic=owner", Origin: origin };
-const privateText = /私密目标|私密参照|私密理由|私密标题|私密文字|对你值得看|id="reading-feedback"|reading-share\.js/;
+const privateText = /私密目标|私密参照|私密理由|私密标题|私密文字|对你值得看|id="reading-feedback"|reading-share\.js|data-agent-note|\/agent\.js/;
 
 async function sharedUpload(t) {
   const directory = await mkdtempDisposable(join(tmpdir(), "reading-share-"));
@@ -23,7 +23,7 @@ async function sharedUpload(t) {
   const links = await configureReadingLinks(directory.path, env);
   const issuer = await configureReadingLinks(directory.path, env);
   const remoteWorkspace = { origin, hasSession: request => request.headers.cookie === owner.Cookie };
-  const server = createWebServer({ workbench, readingLinks: links, dataDirectory: directory.path, readingOnly: true, remoteWorkspace });
+  const server = createWebServer({ workbench, agentChat: {}, readingLinks: links, dataDirectory: directory.path, readingOnly: true, remoteWorkspace });
   t.after(async () => {
     if (server.listening) await new Promise(resolve => server.close(resolve));
     links.close();
@@ -108,6 +108,8 @@ test("owner preview, downloads and signed links stay public-only, and rotating o
     assert.match(header, /下载 HTML/);
     assert.match(header, /阅读反馈/);
     assert.match(header, /我的笔记/);
+    assert.ok(header.includes(`data-agent-note="${id}"`));
+    assert.match(html, /src="\/agent\.js"/);
   }
   assert.equal((await request(home + "?preview=share")).status, 401);
   for (const script of ["reading-feedback", "reading-playback", "reading-share", "reading-title", "reading-personal-text"]) {

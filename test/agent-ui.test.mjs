@@ -8,16 +8,20 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { AgentAnswerError } from "../src/agent/answer.mjs";
 import { openAgentChat } from "../src/agent/chat.mjs";
+import { renderVideoNote } from "../src/video-notes/render.mjs";
 import { createWebServer } from "../src/entries/web-server.mjs";
 
-async function fixture(t) {
+async function fixture(t, { generate } = {}) {
   const dataDirectory = await mkdtemp(join(tmpdir(), "agent-ui-"));
   const goal = { id: randomUUID(), title: "学习剪辑", active: true };
-  const note = { id: randomUUID(), title: "采访笔记" };
+  const transcript = [{ start: 15, end: 20, text: "保留自然停顿，表达情绪。" }];
+  const note = { id: randomUUID(), title: "采访笔记", summary: "采访的剪辑方法。", source: { platform: "upload", id: "a".repeat(64) },
+    highlights: [{ start: 15, end: 20, title: "停顿", summary: "保留停顿。" }], cleaned_transcript: transcript };
   const workbench = {
     listTasks: () => [], listGoals: () => [goal], videoStorage: () => ({ retention_days: 7 }),
-    readArchivedNote: id => id === note.id ? note : null,
-    renderReadingPage: () => "<body><header><h1>采访笔记</h1></header></body>"
+    readArchivedNote: id => id === note.id ? { title: note.title, summary: note.summary } : null,
+    getTranscript: id => id === note.id ? { transcript } : null,
+    renderReadingPage: (id, options) => renderVideoNote(note, options)
   };
   const calls = [];
   const answer = async input => {
@@ -34,7 +38,7 @@ async function fixture(t) {
       sources: [{ title: "采访示例", start: 15, end: 20, href: "/notes/" + randomUUID() + "/#t=15" }]
     };
   };
-  const agentChat = openAgentChat({ dataDirectory, workbench, answer });
+  const agentChat = openAgentChat({ dataDirectory, workbench, answer: generate ? undefined : answer, generate });
   const pluginWorkspaces = [{ id: "demo", title: "示例插件", path: "/plugins/demo",
     pages: [{ id: "home", title: "插件主页", render: () => "<h1>插件主页</h1>" }] }];
   const server = createWebServer({ agentChat, dataDirectory, workbench, pluginWorkspaces });
@@ -89,6 +93,89 @@ async function checkLayout(tab, stage) {
 
 const channel = process.env.WORKBENCH_TEST_BROWSER;
 for (const width of [1280, 360]) {
+  test("ask about the current video, follow up and return to the cited transcript at " + width, { skip: !channel }, async t => {
+    const { chromium } = await import("playwright-core");
+    const requests = [];
+    const { url, note } = await fixture(t, { generate(prompt) {
+      const data = JSON.parse(prompt.split("\n").at(-1));
+      requests.push(data);
+      if (!data.steps.length) return { action: "note", query: "停顿", target: 1, sources: [], text: "" };
+      return { action: "reply", query: "", target: 0, sources: [2], text: "自然停顿可以表达情绪。" };
+    } });
+    const browser = await chromium.launch({ channel, headless: true });
+    t.after(() => browser.close());
+    const mobile = width < 500;
+    const tab = await browser.newPage({ viewport: { width, height: 820 }, isMobile: mobile, hasTouch: mobile, reducedMotion: "reduce" });
+    tab.setDefaultTimeout(10000);
+    const errors = [];
+    tab.on("pageerror", error => errors.push(error.message));
+    const click = node => mobile ? node.tap() : node.click();
+    const button = name => click(tab.getByRole("button", { name, exact: true }));
+    const panel = tab.locator("#agent-panel");
+    const input = tab.locator("#ag-input");
+    const page = url + "/notes/" + note.id + "/";
+    await tab.goto(page);
+    await click(tab.locator(".wb-mode-switch label", { hasText: mobile ? "深色" : "浅色" }));
+    await tab.route("**/api/agent", route => route.fulfill({ status: 503, json: { error: "请稍后再试" } }), { times: 1 });
+    await click(tab.getByRole("link", { name: "问 Agent" }));
+    await panel.getByText("请稍后再试").waitFor();
+    await button("重新连接");
+    await panel.locator("#ag-add:enabled").waitFor();
+    await panel.locator("#ag-context").getByText(note.title).waitFor();
+    await checkLayout(tab, "video welcome");
+    await click(panel.getByRole("button", { name: /概括视频要点/ }));
+    assert.match(await input.inputValue(), /核心观点/);
+    assert.equal(requests.length, 0);
+    if (mobile) {
+      await tab.setViewportSize({ width, height: 470 });
+      await checkLayout(tab, "mobile keyboard");
+      await tab.setViewportSize({ width, height: 820 });
+    } else {
+      await button("展开对话");
+      await checkLayout(tab, "expanded video chat");
+      await button("还原浮窗");
+    }
+    await input.fill("哪些停顿值得保留？");
+    if (mobile) await button("发送");
+    else await input.press("Enter");
+    const source = panel.locator(".ag-source");
+    await source.first().waitFor();
+    assert.equal(requests[0].videoSource, 1);
+    assert.equal(requests[0].sources[0].summary, note.summary);
+    assert.equal(requests[1].sources[1].transcript, note.cleaned_transcript[0].text);
+    await input.fill("为什么？");
+    await click(source.first());
+    await tab.locator("#transcript[open] [data-referenced]").waitFor();
+    assert.equal(tab.url(), page + "#t=15");
+    assert.ok(await panel.isHidden());
+    await click(tab.locator("#agent-launcher"));
+    assert.equal(await input.inputValue(), "为什么？");
+    await button("发送");
+    await source.nth(1).waitFor();
+    assert.equal(requests[2].history[0].text, "哪些停顿值得保留？");
+    assert.equal(requests[2].videoSource, 1);
+    assert.equal(requests[2].sources[0].summary, note.summary);
+    await checkLayout(tab, "video follow-up");
+    await button("新建对话");
+    await panel.locator("#ag-context").getByText(note.title).waitFor();
+    await click(panel.locator(".ag-chip"));
+    assert.ok(await panel.locator("#ag-video-prompts").isHidden());
+    await button("收起对话");
+    await click(tab.locator("#agent-launcher"));
+    assert.equal(await panel.locator(".ag-chip").count(), 0);
+    await button("历史对话");
+    await click(panel.locator("#ag-list").getByText("哪些停顿值得保留？"));
+    await source.nth(1).waitFor();
+    await panel.locator("#ag-context").getByText(note.title).waitFor();
+    await tab.reload();
+    await click(tab.locator("#agent-launcher"));
+    await button("历史对话");
+    await click(panel.locator("#ag-list").getByText("哪些停顿值得保留？"));
+    await source.nth(1).waitFor();
+    await panel.locator("#ag-context").getByText(note.title).waitFor();
+    assert.deepEqual(errors, []);
+  });
+
   test("Agent launcher, recovery, stop, shared drafts and history at " + width, { skip: !channel }, async t => {
     const { chromium } = await import("playwright-core");
     const { url, calls, goal, note } = await fixture(t);
@@ -187,6 +274,12 @@ for (const width of [1280, 360]) {
     await messages.getByText("练习采访录音。").waitFor();
     await tab.goto(url + "/notes/" + note.id + "/");
     const ask = await tab.getByRole("link", { name: "问 Agent" }).getAttribute("href");
+    await click(ball);
+    await tab.locator("#ag-context").getByText(note.title).waitFor();
+    await button("历史对话");
+    await click(tab.locator("#ag-list").getByText("安排练习"));
+    await messages.getByText("练习采访录音。").waitFor();
+    assert.equal(await tab.locator("#ag-context button").count(), 0, "other conversations do not inherit this video");
     assert.ok(!(await (await fetch(url + "/notes/" + note.id + "/?download=html")).text()).includes("问 Agent"));
     assert.ok(!(await (await fetch(url + "/notes/" + note.id + "/?preview=share")).text()).includes("问 Agent"));
     await tab.goto(url + ask);

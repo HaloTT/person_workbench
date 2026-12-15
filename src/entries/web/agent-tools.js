@@ -1,4 +1,4 @@
-import { element } from "./navigation.js";
+import { element } from "./workspace-ui.js";
 import { renderAgentMarkdown, agentCopyButton } from "./agent-markdown.js";
 
 const states = { done: "已完成", pending: "等待确认", executing: "执行中", cancelled: "已取消", failed: "未完成", expired: "已过期",

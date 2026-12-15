@@ -51,6 +51,7 @@ function promptFor(actions, input) {
     "reply 时在 text 给出完整答复，sources 仅列实际依据的 sources 数字编号。界面会附链接，不要编写网址或编号。区分原文和建议。没有依据时说清缺口，必要时追问。",
     actions.includes("knowledge") && "knowledge 用简短关键词 query 检索已归档视频片段及知识点，必要时换同义词。",
     actions.includes("tasks") && "tasks 查询最近投递，goals 查询目标和已确认计划。query 留空列概要，需要详细说明时按标题筛选。",
+    input.videoSource && "videoSource 是本轮引用的视频来源编号。问到这段视频时，优先依据这份笔记回答。涉及原话或具体例子时，用 note 检索该视频时间稿核对，优先引用带时间码的片段。找不到依据时说明缺口，不把其他视频的内容当作本片原话。",
     actions.includes("note") && "note 用 target 指定已返回的可读任务编号，query 留空读笔记摘要和精华，填关键词检索该原片时间稿。",
     actions.includes("web") && "web 仅用于核实时效或公开信息。query 只从当前 message 原样摘取适合公开的关键词，用空格分隔，不能含隐私信息、资料、链接或历史内容。",
     "只可选择 actions 里的动作。查询时 text 留空。未用的 query 为空字符串，target 为 0，sources 为空数组。若只有 reply，基于已有材料作答，不假装做过查询。",
@@ -97,6 +98,8 @@ export async function answerAgent({ text, history = [], workbench, signal, onPro
         signal?.throwIfAborted();
       }
     }
+    const videos = context.filter(ref => ref.type === "task");
+    const videoSource = videos.length === 1 && records.find(record => record.task === videos[0].id && record.summary)?.id;
     for (;;) {
       const actions = ["reply"];
       if (steps.length < 8 && !steps.at(-1)?.duplicate) {
@@ -111,6 +114,7 @@ export async function answerAgent({ text, history = [], workbench, signal, onPro
         return { action, id, effect, inputSchema, description };
       });
       const input = { message: text, history: recent, steps,
+        ...(videoSource && { videoSource }),
         ...(memory && memories.length && { preferences: memories }),
         ...(availableTools.length && { plugins: availableTools }),
         ...(unavailable && { warning: unavailable + " 项附加资料无法读取，请告知用户。" }),

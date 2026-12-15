@@ -67,6 +67,9 @@ test("explicit attachments and knowledge results stay scoped to selected records
   const result = await answerAgent({ text: "按选中的目标分析", workbench, context, generate(prompt) {
     assert.doesNotMatch(prompt, /无关目标/);
     assert.match(prompt, /完成三次练习/);
+    const { sources, videoSource } = input(prompt);
+    assert.equal(sources[videoSource - 1].summary, "在录制前留好空白。");
+    assert.doesNotMatch(prompt, new RegExp(task));
     assert.match(prompt, /预留|在录制前留好空白/);
     if (!input(prompt).steps.length) return call("knowledge", "底噪");
     assert.match(prompt, /保留现场底噪样本/);

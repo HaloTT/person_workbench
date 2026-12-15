@@ -1,12 +1,16 @@
-import { $, api, element, openWorkspaceRoute } from "./navigation.js";
+import { $, api, element } from "./workspace-ui.js";
+import { agentLauncher as ball, openAgent } from "./agent-launcher.js";
 import { agentCopyButton, renderAgentMarkdown } from "./agent-markdown.js";
 import { setupAgentTools } from "./agent-tools.js";
 import { setupAgentAttachments } from "./agent-attachments.js";
 
 const page = $("agent-page");
-const ball = $("agent-launcher");
+const noteLink = document.querySelector("a[data-agent-note]");
+const noteId = noteLink?.dataset.agentNote;
+const pageOpen = () => page?.hidden === false;
 const panel = element("dialog", "agent-float");
 panel.id = "agent-panel";
+if (noteId) panel.classList.add("reading-agent");
 panel.setAttribute("aria-label", "Agent 对话");
 ball.setAttribute("aria-controls", panel.id);
 const view = element("div", "agent-view");
@@ -44,7 +48,7 @@ view.innerHTML = `
       <h2 id="ag-title">Agent 对话</h2>
       ${iconButton("new", "new", "新建对话")}
       ${iconButton("more", "more", "管理对话")}
-      ${iconButton("expand", "expand", "独立页面打开")}
+      ${iconButton("expand", "expand", noteId ? "展开对话" : "独立页面打开")}
       ${iconButton("close", "close", "收起对话")}
     </header>
     <div id="ag-operations" class="ag-pop" hidden>
@@ -54,9 +58,14 @@ view.innerHTML = `
     <div class="ag-body" id="ag-scroll">
       <div class="ag-welcome" id="ag-welcome">
         <span class="ag-star">${star}</span>
-        <h3>今天想聊点什么？</h3>
-        <p>可以从工作台的资料开始，也可以直接提问。</p>
-        <div class="ag-prompts">
+        <h3 id="ag-welcome-title"></h3>
+        <p id="ag-welcome-hint"></p>
+        <div class="ag-prompts" id="ag-video-prompts" hidden>
+          <button data-prompt="请概括这段视频的核心观点，并列出对应的时间码。">${icon("notes")}概括视频要点</button>
+          <button data-prompt="视频里用了哪些例子？分别说明了什么？">${icon("goal")}梳理视频中的例子</button>
+          <button data-prompt="哪些片段最值得回看？请给出时间码和理由。">${icon("history")}找出值得回看的片段</button>
+        </div>
+        <div class="ag-prompts" id="ag-general-prompts">
           <button data-prompt="从我的知识库里查找">${icon("notes")}查找笔记和原片</button>
           <button data-prompt="根据我当前的目标，帮我安排这周的学习计划。">${icon("goal")}安排本周计划</button>
           <button data-prompt="最近哪些视频任务还需要我处理？">${icon("tasks")}查看待处理任务</button>
@@ -96,7 +105,7 @@ new ResizeObserver(() => {
   view.style.setProperty("--ag-popup-room", Math.max(160, scroll.clientHeight - 4) + "px");
 }).observe(scroll);
 const wide = matchMedia("(min-width: 1030px)");
-const visible = () => panel.open || !page.hidden;
+const visible = () => panel.open || pageOpen();
 const drafts = new Map();
 const settings = setupAgentTools({ ui, change, selectChat, popover });
 const uploads = setupAgentAttachments({ button: ui("attach"), container: ui("files-attached"), input, onChange: updateInput });
@@ -114,7 +123,7 @@ let sequence = 0;
 let timer, searchTimer, unsent;
 let lastMessages = "";
 let files = [];
-let readingNote = location.hash === "#agent" && new URLSearchParams(location.search).get("agent-note");
+let readingNote = page && location.hash === "#agent" && new URLSearchParams(location.search).get("agent-note");
 if (readingNote) history.replaceState(null, "", "/#agent");
 const active = () => chat?.turns.at(-1)?.state === "running";
 const date = new Intl.DateTimeFormat("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
@@ -160,7 +169,20 @@ function updateInput() {
   input.placeholder = mode === "chat" ? "发消息，输入 @ 引用资料" : mode === "development" ? "描述要开发的工作台功能" : "输入完整的后台文字任务";
 }
 
+const currentNote = ref => ref.type === "task" && ref.id === noteId;
+
+function noteContext() {
+  // Keep unrelated history and an explicitly removed reference out of the current note.
+  if (!noteId || (chat && !chat.turns.at(-1)?.context.some(currentNote))) return [];
+  return [{ type: "task", id: noteId, title: $("title")?.textContent.trim() || "当前视频笔记" }];
+}
+
 function drawContext() {
+  const askingVideo = context.some(currentNote);
+  ui("welcome-title").textContent = askingVideo ? "想了解视频里的哪段内容？" : "今天想聊点什么？";
+  ui("welcome-hint").textContent = askingVideo ? "可以问视频要点，也可以查找原话和时间码。" : "可以从工作台的资料开始，也可以直接提问。";
+  ui("video-prompts").hidden = !askingVideo;
+  ui("general-prompts").hidden = askingVideo;
   ui("context").replaceChildren(...context.map(item => {
     const chip = element("button", "ag-chip", item.title + "  ×");
     chip.type = "button";
@@ -176,7 +198,7 @@ function saveDraft() {
 }
 
 function loadDraft(draft = {}) {
-  context = draft.context ?? [];
+  context = draft.context ?? noteContext();
   input.value = draft.text ?? "";
   ui("workspace").checked = draft.workspace ?? true;
   ui("web").checked = draft.web ?? false;
@@ -217,6 +239,15 @@ function sourceLink(source) {
   }
   const link = element("a", "ag-source", label);
   link.href = url.href;
+  if (noteId && url.origin === location.origin && url.pathname === "/notes/" + noteId + "/" && /^#t=\d+(?:\.\d+)?$/.test(url.hash)) {
+    link.href = url.hash;
+    link.onclick = event => {
+      if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+      closePanel();
+      if (location.hash === url.hash) window.dispatchEvent(new HashChangeEvent("hashchange"));
+    };
+    return link;
+  }
   link.target = "_blank";
   link.rel = "noreferrer noopener";
   return link;
@@ -356,7 +387,7 @@ async function refresh(id = chat?.id, switching = false) {
       : api("/api/agent" + (params.size ? "?" + params : "")));
     if (current !== sequence) return;
     if (!loaded || !ui("reload").hidden) report();
-    if (switching && (page.hidden || !wide.matches)) historyPanel(false);
+    if (switching && (!pageOpen() || !wide.matches)) historyPanel(false);
     applyData(data);
     if (readingNote) {
       readingNote = null;
@@ -404,7 +435,7 @@ function selectChat(id) {
   renderChat();
   filterList(false);
   refresh();
-  if (page.hidden || !wide.matches) historyPanel(false);
+  if (!pageOpen() || !wide.matches) historyPanel(false);
   input.focus({ preventScroll: true });
 }
 
@@ -510,14 +541,17 @@ async function picker() {
 function closePanel() {
   if (!panel.open) return;
   panel.close();
+  noteLink?.setAttribute("aria-expanded", "false");
   ball.setAttribute("aria-expanded", "false");
   popover();
 }
 
 function openPanel({ detail = {} }) {
   if (panel.open && !detail.fresh && !detail.ticket) { closePanel(); return; }
-  if (page.hidden && !panel.open) {
-    panel.show();
+  if (!pageOpen() && !panel.open) {
+    if (noteId && matchMedia("(max-width: 600px), (max-height: 500px)").matches) panel.showModal();
+    else panel.show();
+    noteLink?.setAttribute("aria-expanded", "true");
     ball.setAttribute("aria-expanded", "true");
     historyPanel(false);
     if (ball.classList.contains("unread")) scroll.scrollTop = scroll.scrollHeight;
@@ -534,6 +568,7 @@ function openPanel({ detail = {} }) {
 }
 
 function setRoute() {
+  if (!page) return;
   if (page.hidden && view.parentNode === page) {
     panel.append(view);
     popover();
@@ -551,7 +586,7 @@ function setRoute() {
 window.addEventListener("agent:open", openPanel);
 window.addEventListener("agent:route", setRoute);
 window.addEventListener("wechat:open", closePanel);
-wide.addEventListener("change", () => historyPanel(wide.matches && !page.hidden));
+wide.addEventListener("change", () => historyPanel(wide.matches && pageOpen()));
 document.addEventListener("visibilitychange", () => { if (!document.hidden && (visible() || running.length)) refresh(); });
 view.addEventListener("keydown", event => {
   if (event.key !== "Escape" || event.isComposing) return;
@@ -566,7 +601,24 @@ document.addEventListener("pointerdown", event => {
 });
 ui("new").onclick = () => selectChat();
 ui("close").onclick = () => { closePanel(); ball.focus({ preventScroll: true }); };
-ui("expand").onclick = () => openWorkspaceRoute("/#agent");
+if (noteLink) {
+  noteLink.setAttribute("aria-controls", panel.id);
+  noteLink.setAttribute("aria-expanded", "false");
+  noteLink.onclick = event => {
+    if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    openAgent();
+  };
+  panel.addEventListener("cancel", event => { event.preventDefault(); closePanel(); });
+  ui("expand").onclick = () => {
+    const expanded = panel.classList.toggle("expanded");
+    ui("expand").title = expanded ? "还原浮窗" : "展开对话";
+    ui("expand").setAttribute("aria-label", ui("expand").title);
+    updateInput();
+  };
+} else {
+  ui("expand").onclick = async () => (await import("./navigation.js")).openWorkspaceRoute("/#agent");
+}
 ui("history").onclick = () => historyPanel(!view.classList.contains("show-history"));
 ui("back").onclick = () => historyPanel(false);
 ui("find").oninput = () => {
@@ -623,5 +675,6 @@ input.onkeydown = event => {
 for (const button of view.querySelectorAll("[data-prompt]")) {
   button.onclick = () => { input.value = button.dataset.prompt; updateInput(); input.focus(); };
 }
+loadDraft();
 renderChat();
 setRoute();

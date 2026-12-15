@@ -1,4 +1,4 @@
-import { api, element } from "./navigation.js";
+import { api, element } from "./workspace-ui.js";
 
 const formats = ".txt,.md,.markdown,.html,.htm,.csv,.tsv,.json,.log,.pdf,.png,.jpg,.jpeg,.webp";
 const image = name => /\.(png|jpe?g|webp)$/iu.test(name);

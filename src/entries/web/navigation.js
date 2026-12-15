@@ -3,33 +3,16 @@ import { setupWechatComposer, wechatComposerMarkup } from "./wechat-compose.js";
 import { setupWechatTasks, wechatTaskMarkup } from "./wechat-tasks.js";
 import { followLiveRegions } from "./plugin-live.js";
 import { workspaceFetch } from "./workspace-request.js";
+import { $, api, element } from "./workspace-ui.js";
+import { agentLauncher } from "./agent-launcher.js";
 
-export const $ = (id) => document.getElementById(id);
+export { $, api, element, requestError } from "./workspace-ui.js";
+export { openAgent } from "./agent-launcher.js";
 
 export function message(element, value, error = false) {
   element.hidden = !value;
   element.classList.toggle("error", error);
   if (element.textContent !== value) element.textContent = value;
-}
-
-export function requestError(code, data) {
-  if (code === 401) location.replace("/");
-  const detail = typeof data?.error === "string" ? data.error : data?.error?.message ?? data?.message;
-  return Object.assign(new Error(typeof detail === "string" && detail ? detail : `请求失败（HTTP ${code}）。`), { status: code });
-}
-
-export async function api(path, options = {}) {
-  const response = await workspaceFetch(path, { ...options, cache: "no-store" });
-  const result = await response.json().catch(() => null);
-  if (!response.ok) throw requestError(response.status, result);
-  return result;
-}
-
-export function element(tag, className, content) {
-  const node = document.createElement(tag);
-  node.className = className;
-  if (content !== undefined) node.textContent = content;
-  return node;
 }
 
 export function localLink(url, title) {
@@ -160,61 +143,6 @@ function enableWechatPanelDrag(panel, handle) {
   });
   window.addEventListener("resize", keepInView);
   if ("ResizeObserver" in window) new ResizeObserver(keepInView).observe(panel);
-}
-
-export function openAgent(fresh = false) {
-  window.dispatchEvent(new CustomEvent("agent:open", { detail: { fresh } }));
-}
-
-function enableAgentLauncher(button) {
-  let drag;
-  let moved = false;
-  let touchTap;
-  button.addEventListener("pointerdown", event => {
-    if (!event.isPrimary || event.button !== 0) return;
-    const { left, top, width, height } = button.getBoundingClientRect();
-    drag = { id: event.pointerId, x: event.clientX, y: event.clientY,
-      centerX: left + width / 2, centerY: top + height / 2 };
-    moved = false;
-    touchTap = undefined;
-    if (event.pointerType === "mouse") button.setPointerCapture(event.pointerId);
-  });
-  window.addEventListener("pointermove", event => {
-    if (drag?.id !== event.pointerId) return;
-    const dx = event.clientX - drag.x;
-    const dy = event.clientY - drag.y;
-    if (!moved) {
-      if (Math.hypot(dx, dy) < 6) return;
-      moved = true;
-      if (!button.hasPointerCapture(event.pointerId)) button.setPointerCapture(event.pointerId);
-      button.classList.add("is-dragging");
-    }
-    button.style.setProperty("--agent-x", `${drag.centerX + dx}px`);
-    button.style.setProperty("--agent-y", `${drag.centerY + dy}px`);
-  }, { passive: true });
-  function finishDrag(event) {
-    if (drag?.id !== event.pointerId) return;
-    drag = undefined;
-    if (!moved) {
-      if (event.type === "pointerup" && event.pointerType === "touch" && button.contains(event.target)) {
-        touchTap = { id: event.pointerId, time: event.timeStamp };
-        openAgent();
-      }
-      return;
-    }
-    const { left, top, width, height } = button.getBoundingClientRect();
-    button.style.setProperty("--agent-x", `${left + width / 2}px`);
-    button.style.setProperty("--agent-y", `${top + height / 2}px`);
-    button.classList.remove("is-dragging");
-  }
-  window.addEventListener("pointerup", finishDrag);
-  window.addEventListener("pointercancel", finishDrag);
-  button.addEventListener("click", event => {
-    if (event.detail === 0) { openAgent(); return; }
-    if (moved || (touchTap && (event.pointerId === touchTap.id ||
-        (!event.pointerType && event.timeStamp - touchTap.time < 500)))) return;
-    openAgent();
-  });
 }
 
 export function openWechatTasks(kind, id) {
@@ -619,9 +547,7 @@ export function setupWechatPanel({ onActivity, onActivityUnavailable } = {}) {
   refresh();
 }
 
-const agentLauncher = $("agent-launcher");
 const agentPage = $("agent-page");
-enableAgentLauncher(agentLauncher);
 
 const { setMenu, render, setPlugins, showError } = setupWorkspacePages({ $, element, pluginMenu });
 const pluginRegion = $("plugin-workspace");

@@ -52,6 +52,8 @@ const assets = new Map([
   ["/", [workspaceShell, "text/html"]],
   ["/styles.css", [new URL("./web/styles.css", import.meta.url), "text/css"]],
   ["/navigation.js", [new URL("./web/navigation.js", import.meta.url), "text/javascript"]],
+  ["/workspace-ui.js", [new URL("./web/workspace-ui.js", import.meta.url), "text/javascript"]],
+  ["/agent-launcher.js", [new URL("./web/agent-launcher.js", import.meta.url), "text/javascript"]],
   ["/agent.js", [new URL("./web/agent.js", import.meta.url), "text/javascript"]],
   ["/agent.css", [new URL("./web/agent.css", import.meta.url), "text/css"]],
   ["/agent-attachments.js", [new URL("./web/agent-attachments.js", import.meta.url), "text/javascript"]],
@@ -224,7 +226,11 @@ async function sendReadingPage(res, workbench, id, url, { ownerAccess, knowledge
   const href = ownerAccess ? `/notes/${id}/?download=html` : url.pathname + "?" + parameters.toString().replaceAll("&", "&amp;");
   let page = addReadingAction(html, `<a href="${href}" download>下载 HTML</a>`);
   if (knowledgeAccess && askAgent) {
-    page = addReadingAction(page, `<a href="/?agent-note=${id}#agent" target="_blank" rel="noopener noreferrer">问 Agent</a>`);
+    page = addReadingAction(page, `<a data-agent-note="${id}" href="/?agent-note=${id}#agent" target="_blank" rel="noopener noreferrer">问 Agent</a>`);
+    page = page.replace("</head>", `<link rel="stylesheet" href="/agent.css">
+      <link rel="stylesheet" href="/agent-attachments.css">
+      <link rel="stylesheet" href="/agent-tools.css">
+      <script type="module" src="/agent.js"></script></head>`);
   }
   if (ownerAccess) page = renderReadingShare(page, id, Boolean(readingLinks?.revoke));
   if (ownerAccess && workbench.readingPlayback) page = renderReadingPlayback(page, id);
@@ -416,7 +422,7 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
         const signedUploadUrl = `/results/${signedId}/video?${url.searchParams}`;
         const ownerAccess = canUseKnowledge(req);
         return await sendReadingPage(res, workbench, id, url, { readingLinks, refreshPlayback: true, signedUploadUrl,
-          ownerAccess, knowledgeAccess: ownerAccess });
+          ownerAccess, knowledgeAccess: ownerAccess, askAgent: Boolean(agentChat) });
       }
       const pathname = url.pathname;
       const uploadSession = uploadSessionPath.exec(pathname);
