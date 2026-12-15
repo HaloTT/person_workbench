@@ -40,7 +40,179 @@
     return locate;
   }
 
+  function bindPlayerLayout(player, header, video, options, retry) {
+    const frame = document.getElementById("playerFrame");
+    if (!frame) return;
+    const spread = player.parentElement;
+    const desktop = window.matchMedia("(min-width: 47.01rem)");
+    let drag;
+    let offsetY = 0;
+    let size = .5;
+
+    function fit() {
+      if (!desktop.matches || !player.offsetWidth) return;
+      const top = header.offsetHeight + parseFloat(getComputedStyle(spread).marginTop);
+      spread.style.setProperty("--player-top", top + "px");
+      const room = window.innerHeight - top - player.offsetHeight - 8;
+      offsetY = Math.max(0, Math.min(room, offsetY));
+      player.style.setProperty("--move-y", offsetY + "px");
+    }
+
+    function resize(value, resetSize = false) {
+      const next = Math.min(1, Math.max(0, value));
+      // Portrait footage can already fill the space above the expanded controls.
+      if (!resetSize && next > size && options.open && retry.hidden &&
+          player.offsetHeight >= parseFloat(getComputedStyle(player).maxHeight) - 1) {
+        options.open = false;
+      }
+      size = next;
+      spread.style.setProperty("--size", size);
+    }
+
+    function dock(right) {
+      drag = undefined;
+      player.style.removeProperty("--move-x");
+      spread.classList.toggle("player-right", right);
+    }
+
+    function reset() {
+      spread.style.removeProperty("--player-top");
+      offsetY = 0;
+      dock(false);
+      resize(.5, true);
+      fit();
+    }
+
+    for (const surface of [video.parentElement, player]) surface.append(frame.content.cloneNode(true));
+
+    player.addEventListener("pointerdown", event => {
+      const handle = event.target.closest(".player-frame > span");
+      if (!handle || !event.isPrimary || event.button !== 0 || drag) return;
+      handle.setPointerCapture(event.pointerId);
+      drag = { id: event.pointerId, x: event.clientX, y: event.clientY, offsetY, handle };
+      if (handle.dataset.corner) {
+        const rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
+        const gap = parseFloat(getComputedStyle(spread).columnGap);
+        // Match the grid's available travel between the minimum and maximum player widths.
+        const range = spread.clientWidth - gap - 18 * rem - Math.min(24 * rem, spread.clientWidth * .42);
+        drag.scale = { start: size, range: Math.max(1, range), open: options.open };
+      }
+    });
+    player.addEventListener("pointermove", event => {
+      if (drag?.id !== event.pointerId) return;
+      const dx = event.clientX - drag.x, dy = event.clientY - drag.y;
+      if (!drag.moved && Math.hypot(dx, dy) < 5) return;
+      drag.moved = true;
+      if (drag.scale) {
+        const corner = drag.handle.dataset.corner;
+        const horizontal = corner.endsWith("e") ? dx : -dx;
+        const vertical = corner.startsWith("s") ? dy : -dy;
+        const delta = Math.max(0, horizontal, vertical) + Math.min(0, horizontal, vertical);
+        resize(drag.scale.start + delta / drag.scale.range);
+        return;
+      }
+      const travel = spread.clientWidth - player.offsetWidth;
+      const start = spread.classList.contains("player-right") ? travel : 0;
+      const x = Math.max(0, Math.min(travel, start + dx));
+      drag.right = x > travel / 2;
+      player.style.setProperty("--move-x", x - start + "px");
+      offsetY = drag.offsetY + dy;
+      fit();
+    });
+    // A drag previews the position, then docks on the nearer side to keep the text clear.
+    player.addEventListener("pointerup", event => {
+      if (drag?.id !== event.pointerId) return;
+      if (drag.moved && !drag.scale) dock(drag.right);
+      else drag = undefined;
+    });
+    player.addEventListener("lostpointercapture", event => {
+      if (drag?.id !== event.pointerId) return;
+      if (drag.scale) {
+        resize(drag.scale.start, true);
+        if (drag.scale.open) options.open = true;
+      }
+      offsetY = drag.offsetY;
+      dock(spread.classList.contains("player-right"));
+      fit();
+    });
+    player.addEventListener("dblclick", event => {
+      if (event.target.closest(".player-frame > span")) reset();
+    });
+    player.addEventListener("keydown", event => {
+      if (event.target !== player || !desktop.matches || event.ctrlKey || event.metaKey || event.altKey) return;
+      if (event.key === "ArrowLeft" || event.key === "ArrowRight") dock(event.key === "ArrowRight");
+      else if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+        offsetY += event.key === "ArrowUp" ? -24 : 24;
+        fit();
+      } else if (event.key === "+" || event.key === "=") resize(size + .1);
+      else if (event.key === "-") resize(size - .1);
+      else if (event.key === "Home") reset();
+      else return;
+      event.preventDefault();
+    });
+    function aspectRatio() {
+      if (video.videoWidth && video.videoHeight) {
+        player.style.setProperty("--video-ratio", video.videoWidth + " / " + video.videoHeight);
+      }
+    }
+    video.addEventListener("loadedmetadata", aspectRatio);
+    video.addEventListener("resize", aspectRatio);
+    aspectRatio();
+    function updateKeyboardAccess() {
+      if (desktop.matches) {
+        player.tabIndex = 0;
+        player.setAttribute("aria-description", "方向键移动，加减键缩放，Home 键还原");
+      } else {
+        player.removeAttribute("tabindex");
+        player.removeAttribute("aria-description");
+      }
+    }
+    updateKeyboardAccess();
+    desktop.addEventListener("change", () => {
+      updateKeyboardAccess();
+      reset();
+    });
+    window.addEventListener("resize", fit);
+    const observer = new ResizeObserver(fit);
+    observer.observe(header);
+    observer.observe(player);
+    fit();
+  }
+
+  function bindReadingMode() {
+    const brand = document.getElementById("readingBrand");
+    if (!brand) return;
+    const button = document.createElement("button");
+    button.type = "button";
+    button.id = "readingMode";
+    button.textContent = "沉浸阅读";
+    brand.after(button);
+
+    function setMode(active) {
+      const notes = document.querySelector(".notes");
+      const { left, width, top } = notes.getBoundingClientRect();
+      const anchor = top < 0 && document.elementFromPoint(left + width / 2, window.innerHeight / 2)
+        ?.closest(".segment, .native-segment, .personal li, .notes p");
+      const before = anchor && anchor.getBoundingClientRect().top;
+      if (active) {
+        document.getElementById("video")?.pause();
+        for (const section of notes.querySelectorAll(":scope > details")) section.open = true;
+      }
+      document.body.classList.toggle("immersive", active);
+      button.textContent = active ? "退出沉浸" : "沉浸阅读";
+      if (anchor) window.scrollBy(0, anchor.getBoundingClientRect().top - before);
+    }
+
+    const reading = () => document.body.classList.contains("immersive");
+    button.addEventListener("click", () => setMode(!reading()));
+    document.addEventListener("keydown", event => {
+      if (event.key === "Escape" && reading()) setMode(false);
+    });
+    return () => { if (reading()) setMode(false); };
+  }
+
   function init() {
+    const leaveReadingMode = bindReadingMode();
     let video = document.getElementById("video");
     const gestures = document.getElementById("videoGestures");
     const gestureProgress = document.getElementById("gestureProgress");
@@ -244,6 +416,7 @@
     }
 
     function play(onRejected) {
+      leaveReadingMode?.();
       if (!recovery) notice = "";
       if (finished) {
         if (highlights) pick(0);
@@ -722,6 +895,7 @@
     document.getElementById("nativeHint").hidden = true;
     document.getElementById("nativeSegments").hidden = true;
     if (video.error) mediaError();
+    bindPlayerLayout(player, header, video, options, retry);
     const locateReference = bindReferences(transcript, lines, segments, cueOriginal);
   }
 

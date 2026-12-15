@@ -125,7 +125,7 @@
 </head>
 <body>
 <main>
-  <header><span class="brand">视频笔记</span>{{SOURCE_LINK}}<!-- READING_ACTIONS --></header>
+  <header><span class="brand" id="readingBrand">视频笔记</span>{{SOURCE_LINK}}<!-- READING_ACTIONS --></header>
   <div class="spread">
     <section class="intro" aria-labelledby="title">
       <p class="meta">{{META}}</p>
@@ -138,6 +138,13 @@
     </section>
     {{#PLAYBACK}}
     <section class="player{{PLAYER_CLASS}}" id="player" aria-label="视频播放器">
+      <template id="playerFrame">
+        <div class="player-frame" aria-hidden="true" title="拖动边缘移动，拖动四角缩放，双击边缘还原">
+          <span data-corner="nw"></span><span></span><span data-corner="ne"></span>
+          <span></span><span></span>
+          <span data-corner="sw"></span><span></span><span data-corner="se"></span>
+        </div>
+      </template>
       <div class="screen" {{SCREEN_ATTRIBUTES}}>
         <video id="video" {{VIDEO_ATTRIBUTES}} preload="metadata" playsinline webkit-playsinline aria-label="完整原片"></video>
         <div class="video-gestures" id="videoGestures" hidden aria-hidden="true"></div>

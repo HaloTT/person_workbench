@@ -116,6 +116,10 @@ for (const width of [1280, 360]) {
     const page = url + "/notes/" + note.id + "/";
     await tab.goto(page);
     await click(tab.locator(".wb-mode-switch label", { hasText: mobile ? "深色" : "浅色" }));
+    await click(tab.locator("#readingMode"));
+    assert.ok(await tab.locator("#agent-launcher").isHidden());
+    await click(tab.locator("#readingMode"));
+    assert.ok(await tab.locator("#agent-launcher").isVisible());
     await tab.route("**/api/agent", route => route.fulfill({ status: 503, json: { error: "请稍后再试" } }), { times: 1 });
     await click(tab.getByRole("link", { name: "问 Agent" }));
     await panel.getByText("请稍后再试").waitFor();

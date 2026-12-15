@@ -158,6 +158,62 @@ async function waitForProgress(id, matches) {
   assert.fail("存档中的进度或摘记不符合预期 " + JSON.stringify(store.readingPlayback.get(id)));
 }
 
+async function checkLayout(page) {
+  const player = page.locator("#player");
+  const original = await player.boundingBox();
+  const desktop = page.viewportSize().width > 752;
+  assert.equal(await page.locator("#playerLayout, #playerSize, #movePlayer, #resetPlayer").count(), 0);
+  assert.equal(await page.locator(".screen .player-frame").isVisible(), desktop);
+  if (desktop) {
+    assert.ok(original.width > 480);
+    const screen = await page.locator(".screen").boundingBox();
+    const before = await page.locator("#video").evaluate(video => video.currentTime);
+    async function dragFrom(x, y, dx, dy) {
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      await page.mouse.move(x + dx, y + dy, { steps: 6 });
+      await page.mouse.up();
+    }
+    await dragFrom(screen.x + screen.width - 4, screen.y + screen.height - 4, 90, 45);
+    assert.ok((await player.boundingBox()).width > original.width + 75);
+    await dragFrom(original.x + 8, original.y + 8, 130, 40);
+    assert.ok((await player.boundingBox()).width < original.width);
+    await page.mouse.dblclick(original.x + 75, original.y + 6);
+    assert.deepEqual(await player.boundingBox(), original);
+    await dragFrom(screen.x + screen.width / 2, screen.y + 5, 600, 45);
+    assert.ok((await player.boundingBox()).x > original.x + original.width);
+    const right = await player.boundingBox();
+    await dragFrom(right.x + 3, right.y + 70, -600, -45);
+    assert.deepEqual(await player.boundingBox(), original);
+    assert.equal(await page.locator("#video").evaluate(video => video.currentTime), before);
+    await player.press("ArrowRight");
+    await player.press("ArrowDown");
+    const moved = await player.boundingBox();
+    const notes = await page.locator(".notes").boundingBox();
+    assert.ok(moved.x > notes.x + notes.width && moved.y > original.y);
+    await player.press("=");
+    assert.ok((await player.boundingBox()).width > original.width);
+    await player.press("Home");
+    await dragFrom(screen.x + screen.width - 6, screen.y + 6, 550, 0);
+    await fit(page);
+    assert.ok((await page.locator(".notes").boundingBox()).width >= 380);
+    await dragFrom(original.x + 8, original.y + 8, 850, 0);
+    await fit(page);
+    assert.ok((await player.boundingBox()).width < original.width);
+    await player.press("Home");
+    assert.deepEqual(await player.boundingBox(), original);
+  }
+  await press(page, "#readingMode");
+  assert.ok(await player.isHidden());
+  assert.ok(await page.locator("#transcript[open]").isVisible());
+  assert.ok(await page.locator(".note-tools").isHidden());
+  await fit(page);
+  if (desktop) await page.keyboard.press("Escape");
+  else await press(page, "#readingMode");
+  assert.deepEqual(await player.boundingBox(), original);
+  await press(page, "#readingMode");
+}
+
 async function playAndAnnotate(page, id) {
   const panel = page.locator("#reading-playback");
   await page.route("**/api/notes/" + id + "/playback", route => route.abort(), { times: 1 });
@@ -173,7 +229,9 @@ async function playAndAnnotate(page, id) {
   assert.equal(await page.locator("html").getAttribute("data-wb-theme"), theme);
   await fit(page);
 
+  await checkLayout(page);
   await press(page, page.locator("button.segment").first());
+  assert.ok(await page.locator("#player").isVisible());
   await page.waitForFunction(() => document.querySelector("#video").currentTime >= 5.2);
   await page.waitForFunction(() => document.querySelector("#status").textContent.includes("播放完毕"));
   const final = await page.locator("#video").evaluate(video => ({
@@ -189,7 +247,11 @@ async function playAndAnnotate(page, id) {
   await press(page, "#playerOptionsToggle");
   await press(page, "#fullMode");
   assert.equal(await page.locator("#fullMode").getAttribute("aria-pressed"), "true");
+  await press(page, "#readingMode");
+  const paused = await page.locator("#video").evaluate(v => v.paused && v.currentTime);
+  assert.ok(paused >= 5.25 && paused < 8);
   await press(page, '.transcript-line[data-start="1380"] button');
+  assert.ok(await page.locator("#player").isVisible());
   await page.waitForFunction(() => {
     const video = document.querySelector("#video");
     return !video.paused && !video.seeking && video.currentTime >= 1380.1 && video.currentTime < 1385;
