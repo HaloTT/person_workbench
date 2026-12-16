@@ -87,9 +87,15 @@ export function createDevelopmentJobs(db, { checkpointDirectory, now = Date.now,
         }
       });
       try {
-        const answer = await execute({ signal: stop, timeoutMs: round, onProgress: advance,
+        let noDraft = false;
+        const answer = await execute({ signal: stop, timeoutMs: round, onProgress: advance, onNoDraft() { noDraft = true; },
           checkpointPath: join(checkpointDirectory, ticket + ".sqlite") });
         stop.throwIfAborted();
+        if (noDraft) {
+          advance("未生成草案");
+          save.run(elapsedAt(claim, now()), String(answer).slice(0, 1000), 0, "assistant_paused", ticket);
+          return { state: "assistant_paused", attempt: claim.attempt };
+        }
         return { answer };
       } catch (error) {
         if (signal?.aborted) throw error;

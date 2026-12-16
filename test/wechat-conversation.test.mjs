@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -458,4 +458,26 @@ test("no enabled conversation routes keep static help available without invoking
   await chat.setCapabilities(Object.fromEntries(Object.keys(defaultWechatCapabilities).map(key => [key, false])));
   assert.match(await chat.ask("可以聊聊吗？"), /微信浮窗左上角/);
   assert.doesNotMatch(await chat.ask("帮助"), /联网查询|查结果|查助手任务|直接跟我聊/);
+});
+
+test("不支持的独立仓库不发确认指令，金融仓库范围随已送达的方案交接", async t => {
+  const actions = [];
+  const chat = conversation(t, {
+    proposeDevelopment: ({ request }) => ({ ...examplePlan, repository: request.includes("金融") ? "finance" : "unsupported" }),
+    runAssistant: action => { actions.push(action); return "已按合成范围生成草案。"; },
+  });
+  assert.match(await chat.ask("开发：调整另一独立仓库"), /无法读取所需的独立仓库/);
+  assert.match(await chat.ask("确认方案 #1"), /没有找到待确认/);
+  const plan = await chat.ask("开发：调整金融插件");
+  if (!existsSync(new URL("../plugins/finance/.git", import.meta.url))) {
+    assert.match(plan,/无法读取工作台或金融插件/);
+    assert.match(await chat.ask("确认方案 #3"),/没有找到待确认/);
+    return;
+  }
+  assert.match(plan,/源码范围：工作台主体和金融插件/);
+  assert.equal(await chat.step("assistant"),false);
+  chat.reopen();
+  await chat.ask("确认方案 #3");
+  assert.equal(await chat.step("assistant"),true);
+  assert.equal(actions[0].finance,true);
 });

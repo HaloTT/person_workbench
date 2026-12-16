@@ -20,7 +20,7 @@ import { createWechatOutbox, wechatReceiverDatabasePath } from "./outbox.mjs";
 import { createWechatImageCardDelivery, renderWechatImageCards } from "./image-cards.mjs";
 import { buildResultAttachment } from "./result-attachment.mjs";
 import { assistantRequest, runAssistantTask } from "./assistant.mjs";
-import { describeDevelopmentPlan, planDevelopment } from "./development-plan.mjs";
+import { checkDevelopmentPlan, describeDevelopmentPlan, planDevelopment } from "./development-plan.mjs";
 import { createDevelopmentJobs } from "./development-jobs.mjs";
 import { createWechatActivity, receiptDeliveryLabel } from "./activity.mjs";
 import { loadWechatCapabilities } from "./capabilities.mjs";
@@ -40,6 +40,7 @@ const decisions = { reply: "直接回复这条消息", answer: "依据已核对�
   clarify: "需要补充任务参数", capability_gap: "所需能力当前不可用",
   web_search: "查询公开网页", agent_tool: "选择已安装的 Agent 工具",
   disabled: "所请求的能力已关闭" };
+const financePlanHeading = "已确认的开发方案（含金融插件）";
 const intakeCapability = { url: "videoSubmission", media: "videoSubmission", "development-plan": "development" };
 const settingsUnavailable = "暂时无法读取微信助手的能力设置。可以在工作台微信浮窗左上角查看设置。";
 
@@ -275,6 +276,25 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
     });
   }
 
+  // Old receivers called empty replies "done" and dropped the payload. Only restore confirmed
+  // plans with that exact reply header. Never enqueue them until the owner requests continuation.
+  const emptyRuns = db.prepare(`SELECT i.ticket, p.result AS plan FROM inbox i
+    JOIN development_plans d ON d.assistant_ticket=i.ticket AND d.cancelled=0
+    JOIN inbox p ON p.ticket=d.ticket JOIN development_runs r ON r.ticket=i.ticket
+    WHERE i.kind='assistant' AND i.state='done' AND p.result IS NOT NULL
+    AND i.result LIKE '助手任务 #' || i.ticket || char(10) || '本次没有生成源码改动。' || char(10) || '%'`).all();
+  for (const { ticket, plan } of emptyRuns) {
+    const text = ["已确认的开发方案", plan.split("\n").slice(1, -1).join("\n")].join("\n\n");
+    const finance = /^影响范围：(?:涉及|需要|修改|调整)?(?:私有)?金融插件/mu.test(plan);
+    transaction(() => {
+      db.prepare("UPDATE inbox SET state='assistant_paused',result=NULL,payload=? WHERE ticket=?")
+        .run(JSON.stringify({ mode: "development", text, finance }), ticket);
+      db.prepare(`UPDATE development_runs SET started=NULL,heartbeat=NULL,stage='未生成草案',reason=?,
+        blocked=0,next_state='assistant_paused' WHERE ticket=?`).run(finance
+        ? "继续后会将主体与金融插件的已提交源码提供给开发模型。" : "原任务没有生成源码改动。", ticket);
+    });
+  }
+
   // A plugin binds writes to the stable message id and returns the same receipt on replay.
   db.exec("UPDATE inbox SET state='new' WHERE kind='plugin-command' AND state='plugin_running'");
   db.exec("UPDATE inbox SET state='new' WHERE kind IN ('conversation','development-plan') AND state='planning'");
@@ -402,15 +422,19 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
     const availableTools = [...commands.values(), ...agentTools.values()].flatMap(tool => tool.description ? [tool.description] : []);
     try {
       record(row.ticket, "agent", "调用开发方案助手（Codex）");
-      const plan = await proposeDevelopment({ request, context, availableTools }, { signal });
+      const proposal = await proposeDevelopment({ request, context, availableTools }, { signal });
+      const plan = { ...proposal, finance: proposal.repository === "finance" };
       signal?.throwIfAborted();
       if (plan.question) { finish(row, plan.question, null, true, rememberText); return; }
       if (plan.existing) {
         finish(row, "现有功能可以完成，不需要开发。\n" + plan.existing, null, true, rememberText);
         return;
       }
+      const unavailable = await checkDevelopmentPlan(plan, signal);
+      signal?.throwIfAborted();
+      if (unavailable) { finish(row, unavailable, null, false, rememberText); return; }
       const body = describeDevelopmentPlan(row.ticket, plan);
-      const taskText = ["已确认的开发方案", body.split("\n").slice(1, -1).join("\n"),
+      const taskText = [plan.finance ? financePlanHeading : "已确认的开发方案", body.split("\n").slice(1, -1).join("\n"),
         `原请求（用于理解目标）：${request}`].join("\n\n");
       transaction(() => {
         db.prepare("INSERT INTO development_plans(ticket,task_text) VALUES(?,?)").run(row.ticket, taskText);
@@ -445,7 +469,8 @@ export function createReceiver({ db, account, workbench, transport, dataDirector
         return;
       }
       if (plan.delivery_state !== "sent") { complete(row.ticket, "请先等微信收到开发方案，再确认。"); return; }
-      const payload = JSON.stringify({ mode: "development", text: plan.task_text });
+      const payload = JSON.stringify({ mode: "development", text: plan.task_text,
+        ...(plan.task_text.startsWith(financePlanHeading) && { finance: true }) });
       db.prepare("UPDATE inbox SET kind='assistant',payload=? WHERE ticket=?").run(payload, row.ticket);
       development.add(row.ticket);
       db.prepare("UPDATE development_plans SET assistant_ticket=?,task_text='' WHERE ticket=?").run(row.ticket, plan.ticket);

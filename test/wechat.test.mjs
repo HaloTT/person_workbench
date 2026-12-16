@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import assert from "node:assert/strict";
 import { createCipheriv } from "node:crypto";
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
@@ -8,7 +9,7 @@ import test from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { runAssistantTask } from "../src/entries/wechat/assistant.mjs";
-import { describeDevelopmentPlan, planDevelopment } from "../src/entries/wechat/development-plan.mjs";
+import { checkDevelopmentPlan, describeDevelopmentPlan, planDevelopment } from "../src/entries/wechat/development-plan.mjs";
 import { openDevelopmentCheckpoint } from "../src/entries/wechat/development-checkpoint.mjs";
 import { createIlink, downloadMedia, loginOwner } from "../src/entries/wechat/ilink.mjs";
 import { createReceiver } from "../src/entries/wechat/receiver.mjs";
@@ -167,18 +168,21 @@ test("the development checkpoint survives interruption, feeds the resumed sessio
   await assert.rejects(runAssistantTask(action, {
     dataDirectory, checkpointPath, signal: first.signal, async generate(_prompt, _schema, _signal, options) {
       assert.equal(options.persistSession, true);
+      if (options.resumeSession) {
+        assert.equal(options.resumeSession, session);
+        first.abort();
+        first.signal.throwIfAborted();
+      }
       options.onEvent({ type: "thread.started", thread_id: session });
       const { command, args } = options.mcpServers.workbench_source;
+      assert.ok(!args.includes(checkpointPath));
       const client = new Client({ name: "test-development-checkpoint", version: "1.0.0" });
       try {
         await client.connect(new StdioClientTransport({ command, args }));
-        const incorrect = await client.callTool({ name: "save_progress", arguments: { summary, edits: [{ ...edits[0], before: "合成无效锚点" }] } });
-        assert.equal(incorrect.isError, true);
-        const saved = await client.callTool({ name: "save_progress", arguments: { summary, edits } });
-        assert.equal(JSON.parse(saved.content[0].text).saved, true);
+        assert.ok(!(await client.listTools()).tools.some(tool => tool.name === "save_progress"));
       } finally { await client.close(); }
-      first.abort();
-      first.signal.throwIfAborted();
+      assert.ok(_schema.required.includes("complete"));
+      return { complete: false, summary, edits };
     },
   }), { name: "AbortError" });
   const checkpoint = openDevelopmentCheckpoint(checkpointPath);
@@ -605,4 +609,43 @@ test("private state directory can be secured repeatedly without invalidating the
   await protectWechatDirectory(directory);
   assert.equal(await readFile(join(directory, "account.json"), "utf8"), "existing fixture");
   await assert.rejects(protectWechatDirectory(root), /专用目录/);
+});
+
+test("已授权的金融任务固定两个版本，源码工具和本机副本采用同一范围", async t => {
+  const dataDirectory = await workspace(t);
+  const checkpointPath = join(dataDirectory,"finance","7.sqlite");
+  const plan = { repository:"finance", finance:true };
+  const error = await checkDevelopmentPlan(plan);
+  if (!existsSync(new URL("../plugins/finance/.git", import.meta.url))) {
+    assert.match(error,/独立仓库/);
+    return;
+  }
+  assert.equal(error,undefined);
+  assert.match(describeDevelopmentPlan(6,plan),/确认后.*两个仓库/);
+  const path = "plugins/finance/package.json";
+  const result = await runAssistantTask({ mode:"development",finance:true,text:"新增合成测试文件" },{
+    dataDirectory, checkpointPath, signal:AbortSignal.timeout(15000),
+    async generate(prompt,_schema,_signal,options) {
+      assert.match(prompt,/已授权金融插件/);
+      const { command,args } = options.mcpServers.workbench_source;
+      const client = new Client({name:"test-scoped",version:"1.0.0"});
+      try {
+        await client.connect(new StdioClientTransport({command,args}));
+        const read = async path => client.callTool({name:"read_source",arguments:{path}});
+        assert.equal((await read(path)).isError,undefined);
+        for (const name of ["plugins/finance/../README.md","plugins/finance/.git/config","plugins/finance/src/credentials.json"]) {
+          assert.equal((await read(name)).isError,true);
+        }
+      } finally { await client.close(); }
+      return { complete:true,summary:"增加合成文件",edits:["test/demo.mjs","plugins/finance/test/demo.mjs"]
+        .map(path=>({path,before:"",after:"export const sample = 1;"})) };
+    }
+  });
+  assert.match(result,/已通过语法检查/);
+  const job = join(dataDirectory,"assistant-jobs","code-finance-7");
+  for (const p of ["test/demo.mjs","plugins/finance/test/demo.mjs"]) assert.match(await readFile(join(job,p),"utf8"),/sample/);
+  const check = openDevelopmentCheckpoint(checkpointPath);
+  try {
+    for (const key of ["revision","financeRevision"]) assert.match(check.read(key),/^[a-f0-9]{40,64}$/);
+  } finally { check.close(); }
 });

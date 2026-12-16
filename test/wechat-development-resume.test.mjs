@@ -64,3 +64,75 @@ test("a resumed task sends its new final result even after the old failure reply
   assert.deepEqual(sent.map(item => item.text), ["已将开发任务 #70 重新排队。", "助手任务 #70\n已通过语法检查。"]);
   assert.equal(db.prepare("SELECT state FROM outbox WHERE id='reply:continued:70'").get().state, "sent");
 });
+
+test("旧版空结果仅恢复本人确认过的方案，保留原号、暂停原因与重试能力", async t => {
+  const db = new DatabaseSync(":memory:");
+  t.after(() => db.close());
+  const account = { owner:"owner", bot:"bot" };
+  const calls = [];
+  const open = () => createReceiver({ db, account, workbench:{}, dataDirectory:".", transport:{},
+    runAssistant(action, { onNoDraft }) {
+      calls.push(action);
+      if (calls.length === 1) { onNoDraft(); return "缺少合成接口。"; }
+      return "合成草案已保存。";
+    } });
+  open();
+  db.exec(`INSERT INTO inbox(ticket,message_key,kind,state,result) VALUES
+    (8,'plan','conversation','done','开发方案 #8
+目标：合成预警
+影响范围：涉及金融插件的行情模块
+回复「确认方案 #8」'),
+    (9,'empty','assistant','done','助手任务 #9
+本次没有生成源码改动。
+未找到插件'),
+    (10,'ok','assistant','done','助手任务 #10
+开发草案已写入独立源码副本。');
+    INSERT INTO development_plans(ticket,task_text,assistant_ticket) VALUES(8,'',9);
+    INSERT INTO development_runs(ticket) VALUES(9),(10);
+    INSERT INTO outbox(id,body,state) VALUES('reply:9','原回复','sent');`);
+  const state = ticket => db.prepare("SELECT state FROM inbox WHERE ticket=?").get(ticket).state;
+  let receiver = open();
+  assert.equal(state(9),"assistant_paused");
+  assert.equal(state(10),"done");
+  assert.equal(await receiver.processOne(undefined,"assistant"),false);
+  for (const id of ["a","b"]) {
+    receiver.accept({ msgs:[{message_id:id,message_type:1,from_user_id:"owner",to_user_id:"bot",
+      context_token:"synthetic",item_list:[{type:1,text_item:{text:"继续开发任务 #9"}}]}] });
+    await receiver.processOne(undefined,"control");
+    await receiver.processOne(undefined,"assistant");
+    if (id === "a") {
+      assert.equal(state(9),"assistant_paused");
+      assert.equal(db.prepare("SELECT reason FROM development_runs WHERE ticket=9").get().reason,"缺少合成接口。");
+      receiver = open();
+    }
+  }
+  assert.equal(calls.length,2);
+  assert.equal(calls[0].finance,true);
+  assert.match(calls[0].text,/合成预警/);
+  assert.equal(state(9),"done");
+  assert.match(db.prepare("SELECT body FROM outbox WHERE id='reply:continued:9'").get().body,/合成草案已保存/);
+});
+
+test("已缓存的空结果不会复用旧会话，非法阶段编辑不能写入进度", async t => {
+  const dataDirectory = await mkdtemp(join(tmpdir(),"empty-result-"));
+  t.after(()=>rm(dataDirectory,{recursive:true,force:true}));
+  const checkpointPath = join(dataDirectory,"test","8.sqlite");
+  const saved = openDevelopmentCheckpoint(checkpointPath);
+  saved.save("final",{summary:"找不到源码",edits:[]});
+  saved.save("session","old");
+  saved.save("revision","invalid");
+  saved.close();
+  const action = { mode:"development", text:"新增合成资料" };
+  const options = { dataDirectory, checkpointPath, signal:AbortSignal.timeout(15000) };
+  await assert.rejects(runAssistantTask(action,{...options,generate(_p,_s,_stop,opt) {
+    assert.equal(opt.resumeSession,undefined);
+    return {complete:false,summary:"错误路径",edits:[{path:"plugins/finance/src/demo.mjs",before:"",after:"export {}"}]};
+  }}),/无效编辑/);
+  const result = await runAssistantTask(action,{...options,generate:()=>({complete:true,summary:"暂缺合成资料",edits:[]})});
+  assert.match(result,/暂缺合成资料/);
+  const check = openDevelopmentCheckpoint(checkpointPath);
+  try {
+    assert.equal(check.read("final"),null);
+    assert.equal(check.read("draft"),null);
+  } finally { check.close(); }
+});

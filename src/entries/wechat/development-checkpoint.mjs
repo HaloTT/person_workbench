@@ -15,6 +15,11 @@ export function openDevelopmentCheckpoint(path) {
   return {
     read(key) { const row = get.get(key); return row ? JSON.parse(row.body) : null; },
     save(key, value) { return put.run(key, JSON.stringify(value)).changes > 0; },
+    resetEmptyResult() {
+      // Preserve a valid partial draft even if an older runner returned an empty final answer.
+      if (this.read("draft")?.edits?.length) db.exec("DELETE FROM progress WHERE key IN ('final','session')");
+      else db.exec("DELETE FROM progress");
+    },
     delegates() {
       return db.prepare(`SELECT key, body FROM progress WHERE key LIKE 'delegate:%' OR
         (key LIKE 'delegate-draft:%' AND NOT EXISTS (
@@ -35,7 +40,7 @@ export async function checkedCheckpoint(result, source) {
       !Array.isArray(result.edits) || result.edits.length > 20 || JSON.stringify(result).length > 100_000 ||
       credential.test(JSON.stringify(result))) throw new Error("进度内容超出范围或含有凭据。");
   for (const { path, before, after } of result.edits) {
-    if (!allowedPath(path) || typeof before !== "string" || typeof after !== "string" || before === after || after.length > 64_000) {
+    if (!allowedPath(path, Boolean(source.financeRevision)) || typeof before !== "string" || typeof after !== "string" || before === after || after.length > 64_000) {
       throw new Error("进度中含有无效编辑。");
     }
     const content = await source.read(path);
