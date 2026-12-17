@@ -21,7 +21,7 @@ function within(parent, child) {
   return !isAbsolute(path) && path !== ".." && !path.startsWith(".." + sep);
 }
 
-const videoFile = /^([a-f0-9]{64})\.mp4$/u;
+const videoFile = /^([a-f0-9]{64})(?:\.cut)?\.mp4$/u;
 const invalid = "备份清单或文件校验失败，请检查备份是否完整。";
 const dataKeys = ["stateFile", "dataDirectory", "dataDir", "directory", "database", "dbPath", "databasePath", "storageDir"];
 
@@ -108,7 +108,7 @@ async function buildInEmptyDirectory(destination, build) {
 }
 
 function selectedMedia(db, selected) {
-  const approved = db.prepare(`SELECT m.id, m.size_bytes FROM upload_media m
+  const approved = db.prepare(`SELECT m.id, m.size_bytes, json_extract(s.note, '$.fine_cut.size') AS cutSize FROM upload_media m
     JOIN submissions s ON s.platform='upload' AND s.source_id=m.id
     WHERE m.state='ready' AND s.merged_into IS NULL`).all();
   requireStorage(Array.isArray(selected) && selected.every(isUploadId), "请选择有效的成片标识。");
@@ -186,11 +186,17 @@ export async function createBackup({ dataDirectory, destination, selected = [], 
     const plugins = await pluginInventory(dataDirectory, pluginsFile);
     await writeFile(join(stage, pluginName), JSON.stringify(plugins, null, 2), { flag: "wx", mode: 0o600 });
     if (media.length) await mkdir(join(stage, "video-archive"));
-    for (const { id, size_bytes } of media) {
+    for (const { id, size_bytes, cutSize } of media) {
       const path = "video-archive/" + id + ".mp4";
       requireStorage(fileInfo(join(dataDirectory, path))?.size === size_bytes, "所选成片缺失或大小已变化。", 409);
       await copyManaged(dataDirectory, stage, path);
       paths.push(path);
+      if (cutSize) {
+        const cut = "video-archive/" + id + ".cut.mp4";
+        requireStorage(fileInfo(join(dataDirectory, cut))?.size === cutSize, "精剪成片缺失或大小已变化。", 409);
+        await copyManaged(dataDirectory, stage, cut);
+        paths.push(cut);
+      }
     }
     const entries = [];
     for (const path of paths) entries.push(await describe(stage, path));
@@ -298,10 +304,13 @@ async function checkContent(root, paths) {
   try {
     requireStorage(db.prepare("PRAGMA integrity_check").get().integrity_check === "ok" &&
       !db.prepare("PRAGMA foreign_key_check").get(), "数据库完整性检查失败。");
-    const videos = paths.filter(path => path.startsWith("video-archive/")).map(path => path.slice(14, -4));
+    const files = paths.filter(path => path.startsWith("video-archive/"));
+    const videos = files.filter(path => !path.endsWith(".cut.mp4")).map(path => path.slice(14, -4));
     const media = selectedMedia(db, videos);
     requireStorage(db.prepare("SELECT count(*) AS total FROM upload_media").get().total === media.length, invalid);
-    for (const { id, size_bytes } of media) {
+    requireStorage(files.length === videos.length + media.filter(item => item.cutSize).length, invalid);
+    for (const { id, size_bytes, cutSize } of media) {
+      if (cutSize) requireStorage(fileInfo(join(root, "video-archive", id + ".cut.mp4"))?.size === cutSize, invalid);
       requireStorage(size_bytes > 0 && fileInfo(join(root, "video-archive", id + ".mp4"))?.size === size_bytes, invalid);
     }
     const notes = db.prepare("SELECT id, note FROM submissions WHERE status='complete' AND merged_into IS NULL");

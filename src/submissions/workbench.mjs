@@ -9,6 +9,7 @@ import { createVideoDiscovery } from "./video-discoveries.mjs";
 import { verifyDuration, subtitleSource } from "./video-recovery.mjs";
 import { archivedNoteView } from "./archived-notes.mjs";
 import { createNoteRevisions } from "./note-revisions.mjs";
+import { cutRanges } from "./upload-cuts.mjs";
 import { createUploadArchive } from "./upload-archive.mjs";
 import { dayMs, defaultRetentionDays } from "./upload-media-store.mjs";
 
@@ -87,14 +88,17 @@ export function createWorkbench({ store, dataDirectory, extractShareUrl, resolve
       freshVideo = playback?.id === task.source.id && playback.platform === task.source.platform
         ? playback.mediaUrl : undefined;
     }
-    const uploadVideoUrl = online && task.source.platform === "upload" && await getUpload(task.source.id)
-      ? signedUploadUrl ?? `/uploads/${task.source.id}` : undefined;
+    const upload = online && task.source.platform === "upload" && await getUpload(task.source.id);
+    const uploadVideoUrl = upload ? signedUploadUrl ?? "/uploads/" + task.source.id : undefined;
+    const fullSize = upload && (await uploadFileInfo(upload.path))?.size;
+    const fineCut = uploadVideoUrl && await archive?.getCut(task.source.id, task.note.fine_cut)
+      ? task.note.fine_cut : undefined;
     // Project before rendering. Even transcript emphasis can depend on personal recommendations.
     const { title, summary, source, duration_seconds, published_at, discovery, highlights, transcript, cleaned_transcript } = task.note;
     const note = online && ownerAccess ? task.note :
       { title, summary, source, duration_seconds, published_at, discovery, highlights, transcript, cleaned_transcript };
     return renderVideoNote(note, { output: join(noteDirectory(task), "index.html"), video: freshVideo,
-      uploadVideoUrl, online, originalRows: online && ownerAccess ? task.transcript : undefined });
+      fineCut, fullSize, cacheId: task.id, uploadVideoUrl, online, originalRows: online && ownerAccess ? task.transcript : undefined });
   }
 
   async function exportReadingPage(result, { refreshPlayback = false } = {}) {
@@ -224,13 +228,13 @@ export function createWorkbench({ store, dataDirectory, extractShareUrl, resolve
     return taskView(store.findById(task.id));
   }
 
-  async function getVideoTask(taskId, transcriptOffset = 0) {
+  async function getVideoTask(taskId, transcriptOffset = 0, options) {
     const task = store.findById(taskId);
     if (!task) throw new Error("找不到这条投递，请检查任务 ID。");
-    return taskView(task, transcriptOffset);
+    return taskView(task, transcriptOffset, options);
   }
 
-  async function saveVideoNote(taskId, content, token) {
+  async function saveVideoNote(taskId, content, token, fineCut) {
     const task = store.findById(taskId);
     if (!task) throw new Error("找不到这条投递，请检查任务 ID。");
     if (task.status === "complete") return taskView(task);
@@ -250,6 +254,7 @@ export function createWorkbench({ store, dataDirectory, extractShareUrl, resolve
       highlights: content.highlights,
       transcript: content.transcript,
       cleaned_transcript: content.cleaned_transcript,
+      ...(fineCut && { fine_cut: fineCut }),
       personal_points: content.personal_points
     }, task.transcript);
     if (platform === "upload" && duration_seconds === undefined) {
@@ -340,7 +345,18 @@ export function createWorkbench({ store, dataDirectory, extractShareUrl, resolve
         const note = await summarize({ source: task.source, transcript: task.transcript }, { signal });
         const result = await personalize(task, note, signal);
         signal.throwIfAborted();
-        await saveVideoNote(task.id, result, token);
+        let fineCut;
+        if (archive && task.source.platform === "upload" && note.cut_rows?.length) {
+          const ranges = cutRanges(task.transcript, note.cut_rows, note.cleaned_transcript);
+          try {
+            fineCut = await archive.makeCut(task.source, ranges, signal);
+          } catch (error) {
+            signal.throwIfAborted();
+            console.warn("自动精剪失败，已保留完整录播。", error.code);
+          }
+        }
+        signal.throwIfAborted();
+        await saveVideoNote(task.id, result, token, fineCut);
       } catch (error) {
         if (closing && task.source.platform === "upload") return; // The web worker can reclaim the expired lease.
         const status = store.findById(task.id)?.status;
@@ -387,9 +403,10 @@ export function createWorkbench({ store, dataDirectory, extractShareUrl, resolve
     catch (error) { if (error.code !== "ENOENT" && error.code !== "ENOTDIR") throw error; }
   }
 
-  async function getUpload(id) {
+  async function getUpload(id, cut = false) {
     const task = store.findBySource("upload", id);
     if (!task) return null;
+    if (cut) return await archive?.getCut(id, task.note?.fine_cut) ?? null;
     if (archive) return archive.getPlayback(task.source);
     const path = localVideo(task.source);
     const info = await uploadFileInfo(path).catch(() => null);

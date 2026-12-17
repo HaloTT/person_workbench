@@ -211,7 +211,8 @@ test("upload notes play available originals and keep text after expiry", { timeo
     assert.match(reading, /00:01–00:04/);
     assert.match(reading, /这里有一条原文/);
     const uploadUrl = `/uploads/${finished.source.id}`;
-    assert.match(reading, new RegExp(`<video id="video" src="${uploadUrl}"`));
+    assert.match(reading, new RegExp(`<video id="video" data-src="${uploadUrl}"`));
+    assert.ok(reading.includes(`<noscript><video src="${uploadUrl}" controls`));
     assert.match(await (await fetch(base + finished.transcript_url)).text(), /<video controls/);
     const forwarded = { "x-forwarded-host": "notes.example" };
     shortTarget = resultPath(id);

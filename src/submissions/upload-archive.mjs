@@ -15,6 +15,30 @@ export function createUploadArchive({ index, dataDirectory, makeRendition, now =
   const archive = join(dataDirectory, "video-archive");
   const original = id => join(incoming, id);
   const rendition = id => join(archive, id + ".mp4");
+  const cutFile = id => join(archive, id + ".cut.mp4");
+  async function makeCut(source, cuts, signal) {
+    if (!cuts.length || !isUploadId(source.id)) return;
+    const input = await getPlayback(source);
+    if (!input) return;
+    const temp = join(archive, source.id + "." + crypto.randomUUID() + ".cut.tmp.mp4");
+    await mkdir(archive, { recursive: true });
+    try {
+      const { size, duration } = await makeRendition(input.path, temp, { signal, cuts });
+      signal.throwIfAborted();
+      if (!(duration > 0 && size > 0)) throw new Error("精剪成片不可用。");
+      renameSync(temp, cutFile(source.id));
+      return { ranges: cuts, size, duration };
+    } finally {
+      await rm(temp, { force: true });
+    }
+  }
+
+  async function getCut(id, cut) {
+    if (!isUploadId(id) || !cut?.size) return null;
+    const path = cutFile(id);
+    return (await available(path))?.size === cut.size ? { path, type: "video/mp4" } : null;
+  }
+
   let current;
   let currentId;
   let controller;
@@ -92,6 +116,12 @@ export function createUploadArchive({ index, dataDirectory, makeRendition, now =
       return [];
     });
     for (const filename of files) {
+      // Summary leases are separate from archival leases. Leave active edits alone.
+      if (/^[a-f0-9]{64}\.[a-f0-9-]{36}\.cut\.tmp\.mp4(?:\.filters)?$/u.test(filename)) {
+        const path = join(archive, filename);
+        if ((await available(path))?.mtimeMs < time - dayMs) await rm(path, { force: true });
+        continue;
+      }
       const temporary = /^([a-f0-9]{64})\.([a-f0-9-]{36})\.tmp\.mp4$/u.exec(filename);
       if (!temporary) continue;
       const job = index.get(temporary[1]);
@@ -101,7 +131,7 @@ export function createUploadArchive({ index, dataDirectory, makeRendition, now =
   }
 
   return {
-    processNext, getPlayback, listOriginals, prune,
+    processNext, getPlayback, makeCut, getCut, listOriginals, prune,
     register: index.register,
     retry: index.retry,
     cancel(id) {

@@ -17,7 +17,7 @@ const cancel = find("[data-cancel]");
 const status = find("[data-note-status]");
 const error = find("[data-note-error]");
 const media = () => document.getElementById("video");
-const playable = () => Boolean(media()?.getAttribute("src"));
+const playable = () => Boolean(media()?.getAttribute("src") || media()?.getAttribute("data-src"));
 const play = position => player.dispatchEvent(new CustomEvent("play-original", { detail: position }));
 let state, writing, playing, pending, lastSaved = 0, draftId;
 
@@ -107,7 +107,7 @@ async function saveProgress() {
 function capture(flush) {
   const video = media();
   if (!playing || !video || video.error || video.seeking || !video.readyState) return;
-  pending = video.ended ? 0 : Math.floor(video.currentTime * 1000) / 1000;
+  pending = video.ended ? 0 : Math.floor((player.originalTime?.() ?? video.currentTime) * 1000) / 1000;
   if (flush || Date.now() - lastSaved >= 5000) void saveProgress();
 }
 
@@ -140,7 +140,7 @@ function begin() {
   details.open = true;
   if (form.hidden) {
     draftId = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, "0")).join("");
-    time.value = timestamp(video?.currentTime || 0);
+    time.value = timestamp(player?.originalTime?.() ?? video?.currentTime ?? 0);
     add.hidden = true;
     form.hidden = false;
     message(status, "");

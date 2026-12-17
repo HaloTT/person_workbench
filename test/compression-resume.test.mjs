@@ -3,9 +3,10 @@ import { execFileSync } from "node:child_process";
 import { once } from "node:events";
 import { mkdtempDisposable } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { createWebServer } from "../src/entries/web-server.mjs";
+import { makeUploadRendition } from "../src/submissions/upload-rendition.mjs";
 import { compressionKey } from "../src/entries/web/compression-cache.js";
 
 test("checkpoints require matching video content and settings", async () => {
@@ -97,13 +98,13 @@ test("resume a real compression after losing the tab and after a sleeping worker
     }
     await page.goto(url);
     await select();
-    await page.selectOption("#upload-frame-rate", "12");
+    await page.selectOption("#upload-frame-rate", "1");
     await click("#upload-compress-only");
     await page.waitForFunction(() => window.saved.includes(1));
     assert.match(await page.innerText("#upload-compression-screen"), mobile ? /无法自动防息屏/ : /已开启防息屏/);
     await page.reload();
     await select();
-    assert.equal(await page.inputValue("#upload-frame-rate"), "12");
+    assert.equal(await page.inputValue("#upload-frame-rate"), "1");
     await click(mobile ? "#upload-compress-submit" : "#upload-compress-only");
     if (mobile) {
       await page.waitForFunction(() => window.stuck);
@@ -131,6 +132,11 @@ test("resume a real compression after losing the tab and after a sleeping worker
     await click("#upload-compressed-download");
     const output = await (await download).path();
     execFileSync(ffmpeg, ["-v", "error", "-xerror", "-i", output, "-map", "0:v", "-map", "0:a", "-f", "null", "-"]);
+    const probe = process.env.WORKBENCH_FFPROBE || join(dirname(ffmpeg), process.platform === "win32" ? "ffprobe.exe" : "ffprobe");
+    const frames = execFileSync(probe, ["-v", "error", "-select_streams", "v:0", "-count_packets",
+      "-show_entries", "stream=nb_read_packets", "-of", "csv=p=0", output]);
+    assert.equal(Number(frames), 70);
+    await makeUploadRendition(output, join(dir.path, "archive.mp4"));
     const duration = await page.evaluate(async () => {
       const video = document.createElement("video");
       video.src = document.querySelector("#upload-compressed-download").href;

@@ -54,6 +54,7 @@ function archiveNote(note, source) {
   const saved = fields(note, ["title", "summary", "published_at", "duration_seconds"]);
   // The source resolver owns this permanent link. Playback locations stay outside the note.
   saved.source = fields(source, ["platform", "id", "url", "author"]);
+  if (source.platform === "upload" && note.fine_cut) saved.fine_cut = note.fine_cut;
   if (note.discovery) saved.discovery = fields(note.discovery, ["original", "domestic", "domesticFull"]);
   if (note.tags !== undefined) {
     if (!Array.isArray(note.tags) || note.tags.some((tag) => typeof tag !== "string")) {

@@ -427,7 +427,7 @@ async function convert(id, options, job) {
     const { width, height, codec, bitrate } = videoConfig;
     const size = meta.sizes.find(size => size.width === width && size.height === height);
     if (!size?.codecs.includes(codec) || !Number.isFinite(bitrate) || bitrate <= 0
-      || !Number.isFinite(fps) || fps < 0 || fps >= meta.frameRate + 0.01) {
+      || !Number.isFinite(fps) || fps < 0 || (fps > 0 && fps < 1) || fps >= meta.frameRate + 0.01) {
       throw new Error("设备无法使用所选分辨率、帧率或视频编码。");
     }
   }
@@ -482,7 +482,8 @@ async function convert(id, options, job) {
         ...(videoConfig.width !== meta.width || videoConfig.height !== meta.height
           ? { width: videoConfig.width, height: videoConfig.height, fit: "contain" } : {}),
       };
-      if (changesSpeed) config.process = retimeVideo(speed, fps || meta.frameRate, length);
+      // At low frame rates, a whole extra final frame can shift the archive duration.
+      if (changesSpeed || (fps && fps < 8)) config.process = retimeVideo(speed, fps || meta.frameRate, length);
       else if (fps) config.frameRate = fps;
       return config;
     }

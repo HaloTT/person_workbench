@@ -85,6 +85,21 @@ async function listen(t, options) {
   return "http://127.0.0.1:" + server.address().port;
 }
 
+test("a fine cut travels with the original archive in storage totals, backup and restore", async t => {
+  const fixture = await setup(t);
+  const { dataDirectory, db, id, destination, restored } = fixture;
+  const name = first + ".cut.mp4";
+  await writeFile(join(dataDirectory, "video-archive", name), "cut");
+  db.prepare("UPDATE submissions SET note=json_set(note, '$.fine_cut', json(?)) WHERE id=?")
+    .run(JSON.stringify({ size: 3, duration: 2, ranges: [{ start: 2, end: 3 }] }), id);
+  assert.equal(storageUsage(dataDirectory).videoBytes, 8);
+  assert.equal(storageUsage(dataDirectory).items[0].videoBytes, 8);
+  await createBackup({ ...fixture, selected: [first] });
+  await mkdir(restored);
+  await restoreBackup({ source: destination, destination: restored });
+  assert.equal(await readFile(join(restored, "video-archive", name), "utf8"), "cut");
+});
+
 test("consistent WAL snapshot excludes credentials, pending notifications and unselected media; restored references work", async t => {
   const fixture = await setup(t);
   const { dataDirectory, destination, restored, id, add, store, db } = fixture;

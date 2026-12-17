@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { dirname, isAbsolute, join } from "node:path";
-import { stat } from "node:fs/promises";
+import { stat, writeFile, rm } from "node:fs/promises";
+import { cutFilters } from "./upload-cuts.mjs";
 
 const sampleWidth = 96;
 const sampleHeight = 144;
@@ -122,13 +123,13 @@ function videoFilter(split) {
   ].join(";");
 }
 
-export async function makeUploadRendition(input, output, { signal, env = process.env } = {}) {
+export async function makeUploadRendition(input, output, { signal, env = process.env, cuts = [] } = {}) {
   const ffmpeg = env.WORKBENCH_FFMPEG || "ffmpeg";
   const ffprobe = env.WORKBENCH_FFPROBE || (isAbsolute(ffmpeg)
     ? join(dirname(ffmpeg), process.platform === "win32" ? "ffprobe.exe" : "ffprobe") : "ffprobe");
   async function inspect(file) {
     return JSON.parse(await run(ffprobe, ["-v", "error", "-of", "json", "-show_entries",
-      "format=duration:stream=codec_type,codec_name,width,height:stream_disposition=attached_pic", file], signal));
+      "format=duration:stream=codec_type,codec_name,width,height,avg_frame_rate:stream_disposition=attached_pic", file], signal));
   }
   const source = await inspect(input);
   const video = source.streams?.find(stream => stream.codec_type === "video" && !stream.disposition?.attached_pic);
@@ -146,13 +147,34 @@ export async function makeUploadRendition(input, output, { signal, env = process
       signal?.throwIfAborted();
     }
   }
+  const [frames, seconds] = video.avg_frame_rate?.split("/").map(Number) ?? [];
+  const lowRate = frames / seconds < 5;
   const sound = source.streams.filter(stream => stream.codec_type === "audio");
-  const audioCodec = sound.every(stream => stream.codec_name === "aac") ? "copy" : "aac";
-  function encode(layout) {
-    return run(ffmpeg, ["-v", "error", "-nostdin", "-y", "-i", input, "-filter_complex_threads", "2",
-      "-filter_complex", videoFilter(layout), "-map", "[video]", "-map", "0:a?",
-      "-map_metadata", "-1", "-map_chapters", "-1", "-c:v", "libx264", "-preset", "fast",
-      "-crf", "24", "-pix_fmt", "yuv420p", "-c:a", audioCodec, "-movflags", "+faststart", output], signal);
+  const audioCodec = !cuts.length && sound.every(stream => stream.codec_name === "aac") ? "copy" : "aac";
+  const expected = duration - cuts.reduce((sum, cut) => sum + cut.end - cut.start, 0);
+  if (cuts.length && (!sound.length || cuts.at(-1).end > duration || expected < 0.1)) {
+    throw new Error("精剪时间范围与录播不符。");
+  }
+  async function encode(layout) {
+    // Preserve the short final packet of a low-FPS H.264 upload. Rounding it
+    // to a whole second would make the archive fail the duration check.
+    const copyVideo = lowRate && !layout && !cuts.length && video.codec_name === "h264";
+    const graph = videoFilter(layout) + (!cuts.length && lowRate ? ";[video]fps=5[converted]" : "");
+    const script = output + ".filters";
+    const filters = cuts.length
+      ? ["-/filter_complex", script] : ["-filter_complex", graph];
+    const picture = copyVideo ? ["-map", "0:V:0", "-c:v", "copy"]
+      : [...filters, "-map", !cuts.length && lowRate ? "[converted]" : "[video]",
+        "-c:v", "libx264", "-preset", "fast", "-crf", "24", "-pix_fmt", "yuv420p"];
+    const audio = cuts.length ? sound.flatMap((_, i) => ["-map", "[a" + i + "]"]) : ["-map", "0:a?"];
+    try {
+      if (cuts.length) await writeFile(script, graph.replace("[video]", "[uncut]") + ";" + cutFilters(cuts, sound));
+      await run(ffmpeg, ["-v", "error", "-nostdin", "-y", "-i", input, "-filter_complex_threads", "2",
+        ...picture, ...audio, ...(cuts.length ? ["-fps_mode", "vfr"] : []),
+        "-map_metadata", "-1", "-map_chapters", "-1", "-c:a", audioCodec, "-movflags", "+faststart", output], signal);
+    } finally {
+      if (cuts.length) await rm(script, { force: true });
+    }
   }
   try {
     await encode(split);
@@ -163,14 +185,14 @@ export async function makeUploadRendition(input, output, { signal, env = process
   }
   const result = await inspect(output);
   const time = Number(result.format?.duration);
-  const error = Math.abs(time - duration);
+  const error = Math.abs(time - expected);
   if (!result.streams?.some(stream => stream.codec_type === "video" && stream.codec_name === "h264") ||
     result.streams.filter(stream => stream.codec_type === "audio").length !== sound.length || !Number.isFinite(time) || error > 0.25) {
     throw new Error("归档成片的时长或音视频轨道与上传原片不符。");
   }
   // Decode a frame near the tail as well as validating the container and duration.
-  const seek = await run(ffmpeg, ["-v", "error", "-nostdin", "-ss", String(Math.max(0, time - 0.5)), "-i", output,
+  const seek = await run(ffmpeg, ["-v", "error", "-nostdin", "-ss", String(Math.max(0, time - (lowRate ? 1.5 : 0.5))), "-i", output,
     "-map", "0:v:0", "-frames:v", "1", "-vf", "scale=16:16,format=gray", "-f", "rawvideo", "pipe:1"], signal);
   if (seek.length !== 256) throw new Error("无法读取归档成片末段画面。");
-  return { size: (await stat(output)).size, mode: split ? "pip" : "full" };
+  return { size: (await stat(output)).size, ...(cuts.length ? { duration: time } : {}), mode: split ? "pip" : "full" };
 }

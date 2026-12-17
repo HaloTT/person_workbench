@@ -273,6 +273,18 @@ test("an uploaded recording stays visible after a mid-playback error and retries
   assert.match(status.textContent, /精华 2/);
 });
 
+test("a mobile stream stuck at the beginning stops seeking and offers cache playback", () => {
+  const { video, segments, status, retry } = player([], { uploadPlayback: true });
+  segments[0].fire("click");
+  for (let i = 0; i < 3; i++) {
+    video.currentTime = 0;
+    video.fire("seeked");
+  }
+  assert.ok(video.paused);
+  assert.equal(retry.hidden, false);
+  assert.match(status.textContent, /下载缓存/);
+});
+
 test("healthy progress keeps the retry hidden, and a temporary stall can clear through real playback without reloading", () => {
   const { video, segments, status, retry, passWatchdog } = player();
   segments[1].fire("click");

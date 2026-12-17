@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { comparisonLabels } from "../knowledge/personalization.mjs";
+import { zrokInterstitialHeader } from "../entries/web/workspace-request.js";
 import { addAppearance } from "../appearance.mjs";
 import { noteReference } from "./note-reference.js";
 import { exactPhrases, transcriptEmphasis } from "./transcript-emphasis.mjs";
@@ -118,6 +119,21 @@ export function validateVideoNote(note, originalTranscript) {
         originalIndex++;
       }
       previousStart = row.start;
+    }
+  }
+  if (note.fine_cut !== undefined) {
+    const cut = note.fine_cut;
+    if (note.source.platform !== "upload" || !Number.isSafeInteger(cut?.size) || cut.size <= 0 ||
+        !Number.isFinite(cut.duration) || cut.duration <= 0 || !Array.isArray(cut.ranges) || !cut.ranges.length) {
+      throw new Error("精剪录播的大小或时长无效。");
+    }
+    let previous = 0;
+    for (const range of cut.ranges) {
+      if (!Number.isFinite(range?.start) || !Number.isFinite(range.end) || range.start < previous ||
+          range.end <= range.start || range.end > (note.duration_seconds ?? Infinity)) {
+        throw new Error("精剪区间必须按原片时间排列且不能重叠。");
+      }
+      previous = range.end;
     }
   }
   validatePersonalPoints(note.personal_points, note);
@@ -245,13 +261,15 @@ export function applyReadingAppearance(html, { online = false } = {}) {
   return addAppearance(html, { css: readingCss, interactive: online || !readingOnly });
 }
 
-export async function renderVideoNote(note, { output, video, poster, embeddedVideo, uploadVideoUrl, online = false, originalRows }) {
+export async function renderVideoNote(note, { output, video, poster, embeddedVideo, uploadVideoUrl, fineCut, fullSize, cacheId, online = false, originalRows }) {
   validateVideoNote(note);
   const onlineUpload = online && note.source.platform === "upload" && uploadVideoUrl;
   const readingOnly = note.source.platform === "upload" && !video && !embeddedVideo && !onlineUpload;
-  const [template, player] = await Promise.all([
+  const caching = onlineUpload && fullSize > 0 && cacheId;
+  const [template, player, cacheScript] = await Promise.all([
     readFile(new URL("../note.html", import.meta.url), "utf8"),
-    readingOnly && !online ? "" : readFile(new URL("../player.js", import.meta.url), "utf8")
+    readingOnly && !online ? "" : readFile(new URL("../player.js", import.meta.url), "utf8"),
+    caching ? readFile(new URL("./playback-cache.js", import.meta.url), "utf8") : ""
   ]);
   const total = note.highlights.reduce((seconds, segment) => seconds + segment.end - segment.start, 0);
   const label = Object.hasOwn(sourceLabel, note.source.platform) ? sourceLabel[note.source.platform] : "查看原作";
@@ -274,11 +292,20 @@ export async function renderVideoNote(note, { output, video, poster, embeddedVid
     SUMMARY: escapeHtml(note.summary),
     HTML_ATTRIBUTES: readingOnly ? ' class="reading-only"' : "",
     PLAYER_CLASS: playable ? " is-playable" : "",
+    PRELOAD: caching ? "none" : "metadata",
+    CUT_MODE: fineCut ? `<button id="cutMode" type="button" aria-pressed="false" data-cut="${escapeHtml(JSON.stringify(fineCut))}">自动精剪 · ${clock(Math.round(fineCut.duration))}</button>` : "",
+    CACHE: caching ? `<div class="cache-actions" id="cacheActions" hidden data-header="${zrokInterstitialHeader}" data-id="${escapeHtml(cacheId)}" data-size="${fullSize}">
+        <button id="cacheDownload" type="button">下载缓存</button>
+        <span id="cacheStatus" role="status"></span>
+        <button id="cacheClear" type="button" hidden>清除</button>
+      </div>` : "",
+    NATIVE_UPLOAD: caching ? `<noscript><video src="${escapeHtml(videoUrl)}" controls playsinline preload="none" aria-label="完整原片"></video></noscript>` : "",
     VIDEO_ATTRIBUTES: [
-      embeddedVideo ? inlineVideoAttribute(embeddedVideo) : videoUrl && `src="${escapeHtml(videoUrl)}"`,
+      embeddedVideo ? inlineVideoAttribute(embeddedVideo) : videoUrl && `${caching ? "data-src" : "src"}="${escapeHtml(videoUrl)}"`,
       posterUrl && `poster="${escapeHtml(posterUrl)}"`,
       playable && note.source.platform === "douyin" && 'data-default-playback-rate="1.25"',
       onlineUpload && 'data-upload-playback',
+      caching && "hidden",
       playable && "controls"
     ].filter(Boolean).join(" "),
     SCREEN_ATTRIBUTES: playable || posterUrl ? "" : "hidden",
@@ -296,7 +323,7 @@ export async function renderVideoNote(note, { output, video, poster, embeddedVid
     PERSONAL_POINTS: renderPersonalPoints(note.personal_points, videoUrl, embeddedVideo, online),
     TRANSCRIPT: [renderCleanedTranscript(readingRows(note.cleaned_transcript, originalRows), note, playable),
       renderTranscript(note.transcript, note)].filter(Boolean).join("\n"),
-    PLAYER_SCRIPT: player.replace(/<\/script/gi, "<\\/script")
+    PLAYER_SCRIPT: (cacheScript + "\n" + player).replace(/<\/script/gi, "<\\/script")
   };
   const blocks = { PLAYBACK: !readingOnly, READING_ONLY: readingOnly, SCRIPT: Boolean(player) };
   const page = template.replace(/^ *\{\{#(PLAYBACK|READING_ONLY|SCRIPT)\}\}\r?\n([\s\S]*?)^ *\{\{\/\1\}\}\r?\n/gm,

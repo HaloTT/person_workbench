@@ -4,7 +4,7 @@ import { latestCompression, clearCompression } from "./compression-cache.js";
 import { batchWatch } from "./compression-pipeline.js";
 import { keepCompressionVisible } from "./compression-screen.js";
 
-const rateSteps = [8, 12, 15, 20, 24, 25, 30, 48, 50, 60];
+const rateSteps = [1, 2, 3, 4, 5, 6, 7, 8, 12, 15, 20, 24, 25, 30, 48, 50, 60];
 const get = key => $("upload-" + key);
 const minimumVideoRate = 40_000;
 const bytesPerMegabyte = 1024 ** 2;
@@ -277,7 +277,7 @@ export function setupUploadPreparation({ upload, size, latestUploadRate, canUplo
       metadata = await probe();
       const roundedFps = Math.round(metadata.frameRate * 100) / 100;
       fpsSelect.replaceChildren(new Option("保留原帧率", "0"),
-        ...rateSteps.filter(fps => fps < roundedFps - 0.1).map(fps => new Option(fps + " fps", fps)));
+        ...rateSteps.filter(fps => fps < roundedFps).map(fps => new Option(fps + " fps", fps)));
       speedSelect.value = "1";
       monoCheck.checked = false;
       advanced.open = false;

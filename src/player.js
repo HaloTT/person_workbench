@@ -235,15 +235,16 @@
       element, start: Number(element.dataset.start), end: Number(element.dataset.end)
     }));
     let total = 0;
-    const segments = Array.from(document.querySelectorAll("button.segment"), (button) => {
+    const originalSegments = Array.from(document.querySelectorAll("button.segment"), (button) => {
       const start = Number(button.dataset.start);
       const end = Number(button.dataset.end);
       const segment = { button, start, end, offset: total, title: button.dataset.title };
       total += end - start;
       return segment;
     });
+    let segments = originalSegments;
     if (!video) return bindReferences(transcript, lines, []);
-    const source = video.getAttribute("src");
+    let source = video.getAttribute("src") || video.getAttribute("data-src");
     if (!source?.trim()) {
       status.textContent = "阅读模式 · 尚未提供可播放的视频。";
       video.controls = false;
@@ -265,15 +266,26 @@
     }
     if (!segments.length) return;
 
-    let highlights = true;
+    const cutMode = document.getElementById("cutMode");
+    const cachePanel = document.getElementById("cacheActions");
+    if (cachePanel) video.hidden = false;
+    const full = { remote: source, label: "原片", size: Number(cachePanel?.dataset.size) };
+    const cut = cutMode && JSON.parse(cutMode.dataset.cut);
+    if (cut) {
+      cut.remote = source + (source.includes("?") ? "&" : "?") + "cut=1";
+      cut.label = "精剪";
+    }
+    let variant = cut || full;
+    let highlights = !cut;
     let selected = 0;
+    let failedJump, jumpAttempts = 0;
     let finished = false;
-    let queuedTime = segments[0].start;
+    let queuedTime = cut ? 0 : segments[0].start;
     let playRequested = false;
     let playAttempt = 0;
     let frame = 0;
     let notice = "";
-    let lastPosition = segments[0].start;
+    let lastPosition = queuedTime;
     let watchdog = 0;
     let recovery = "";
     let scrubTime = null;
@@ -286,6 +298,71 @@
     let transcriptScrollSpace = 0;
     const header = document.querySelector("header");
     const hasOriginal = Boolean(header.querySelector("a[data-original]"));
+
+    // Saved progress, annotations, transcript lines and incoming links use source seconds.
+    function originalTime(time) {
+      if (variant === full) return time;
+      for (const range of cut.ranges) {
+        if (time < range.start) break;
+        time += range.end - range.start;
+      }
+      return time;
+    }
+
+    function cutTime(time) {
+      let removed = 0;
+      for (const { start, end } of cut.ranges) {
+        if (time < start) break;
+        removed += Math.min(time, end) - start;
+      }
+      return time - removed;
+    }
+
+    player.originalTime = () => originalTime(queuedTime ?? video.currentTime);
+
+    // Project highlights onto the cached edit as well. Never go back to the network
+    // just because a highlight is selected, unless the entire passage was removed.
+    let cutLength = 0;
+    const editedSegments = cut && originalSegments.map(segment => {
+      const start = cutTime(segment.start), end = cutTime(segment.end);
+      const projected = { ...segment, start, end, offset: cutLength };
+      cutLength += end - start;
+      return projected;
+    });
+    function setHighlights(enabled) {
+      highlights = enabled;
+      segments = enabled && variant === cut ? editedSegments : originalSegments;
+      total = segments.at(-1).offset + segments.at(-1).end - segments.at(-1).start;
+      jumpAttempts = 0;
+    }
+
+    function changeSource(url, time = queuedTime ?? (video.error ? lastPosition : video.currentTime), resume = playRequested || !video.paused) {
+      if (video.getAttribute("src") === url) return;
+      stopWatch();
+      ++playAttempt;
+      restorePrevious = undefined;
+      releaseStandby();
+      notice = recovery = "";
+      retry.hidden = true;
+      queuedTime = lastPosition = time;
+      playRequested = false;
+      jumpAttempts = 0;
+      source = url;
+      // Setting src already starts resource selection. Calling load() explicitly
+      // overrides preload=none on some browsers before IndexedDB can answer.
+      video.preload = source.startsWith("blob:") ? "metadata" : "none";
+      video.src = source;
+      if (resume) play();
+      else render();
+    }
+
+    function chooseVariant(item, time, resume) {
+      if (variant === item) return;
+      variant = item;
+      setHighlights(highlights);
+      selectCache?.(item);
+      changeSource(item.local || item.remote, time, resume);
+    }
 
     function clock(seconds) {
       const value = Math.max(0, Math.floor(seconds));
@@ -338,7 +415,7 @@
     function modePosition() {
       const segment = segments[selected];
       const time = queuedTime ?? video.currentTime;
-      const length = highlights ? total : video.duration;
+      const length = highlights ? total : variant.duration ?? video.duration;
       const elapsed = highlights
         ? segment.offset + Math.min(segment.end - segment.start, Math.max(0, time - segment.start))
         : time;
@@ -349,9 +426,14 @@
       const segment = segments[selected];
       const { time, length, elapsed } = modePosition();
       const playing = playRequested || !video.paused;
-      playToggle.textContent = playing ? "暂停" : (finished ? "重新播放" : "播放") + (highlights ? "精华" : "原片");
+      playToggle.textContent = playing ? "暂停" : (finished ? "重新播放" : "播放") + (highlights ? "精华" : variant.label);
+      if (cut) {
+        highlightsMode.textContent = "精华连播 · " + clock(Math.round(variant === cut ? cutLength : total));
+        video.setAttribute("aria-label", variant === cut ? "自动精剪" : "完整原片");
+      }
       highlightsMode.setAttribute("aria-pressed", String(highlights));
-      fullMode.setAttribute("aria-pressed", String(!highlights));
+      fullMode.setAttribute("aria-pressed", String(!highlights && variant === full));
+      cutMode?.setAttribute("aria-pressed", String(!highlights && variant === cut));
       for (const [index, item] of segments.entries()) {
         const active = highlights && index === selected;
         item.button.classList.toggle("is-active", active);
@@ -359,7 +441,7 @@
       }
       const message = notice || (highlights
         ? (finished ? "精华播放完毕" : "精华 " + (selected + 1) + " / " + segments.length + " · " + segment.title)
-        : (finished ? "原片播放完毕" : "正在浏览原片"));
+        : (finished ? variant.label + "播放完毕" : "正在浏览" + variant.label));
       if (status.textContent !== message) status.textContent = message;
       if (Number.isFinite(length) && length > 0) {
         const position = Math.min(length, scrubTime ?? elapsed);
@@ -375,7 +457,7 @@
         progressBar.removeAttribute("aria-valuetext");
         progress.textContent = clock(elapsed) + " / --:--";
       }
-      if (lines.length) syncTranscript(time);
+      if (lines.length) syncTranscript(originalTime(time));
     }
 
     function seek(time) {
@@ -416,6 +498,7 @@
     }
 
     function play(onRejected) {
+      if (!video.getAttribute("src")) changeSource(variant.local || variant.remote, queuedTime ?? 0, false);
       leaveReadingMode?.();
       if (!recovery) notice = "";
       if (finished) {
@@ -575,6 +658,7 @@
       releaseStandby();
       queuedTime = lastPosition = time;
       finished = false;
+      jumpAttempts = 0;
       recovery = "reloading";
       notice = "正在重新加载视频…";
       retry.hidden = true;
@@ -612,7 +696,20 @@
           const advancing = index === selected + 1;
           selected = index;
           finished = false;
-          if (time < segments[index].start && !(advancing && usePreloaded(index))) seek(segments[index].start);
+          const target = segments[index].start;
+          if (time + 0.02 < target && !(advancing && usePreloaded(index))) {
+            // A failed Range seek can report zero repeatedly on mobile. Stop the seek
+            // loop and let the user resume from the same point once cached.
+            jumpAttempts = target === failedJump ? jumpAttempts + 1 : 1;
+            failedJump = target;
+            if (uploadPlayback && jumpAttempts > 2) {
+              pause();
+              queuedTime = lastPosition = target;
+              showRecovery("无法跳到目标片段，请先下载缓存再播放。");
+              return;
+            }
+            seek(target);
+          } else jumpAttempts = 0;
         }
       } else if (!highlights && !video.ended && !video.seeking) {
         finished = false;
@@ -735,9 +832,10 @@
     for (const [index, segment] of segments.entries()) {
       segment.button.addEventListener("click", () => {
         cancelGesture();
-        highlights = true;
+        setHighlights(true);
         selected = index;
-        if (video.error || recovery === "failed") reloadAt(segment.start);
+        if (segments[index].end <= segments[index].start) chooseVariant(full, segment.start, false);
+        if (video.error || recovery === "failed") reloadAt(segments[index].start);
         else {
           pick(index);
           play();
@@ -748,9 +846,13 @@
       if (!Number.isFinite(time) || time < 0) return;
       cancelGesture();
       if (!autoplay && (!video.paused || playRequested)) pause();
-      highlights = false;
+      setHighlights(false);
       finished = false;
       releaseStandby();
+      if (variant === cut) {
+        if (cut.ranges.some(range => time >= range.start && time < range.end)) chooseVariant(full, time, false);
+        else time = cutTime(time);
+      }
       if (video.error || recovery === "failed") {
         if (autoplay) reloadAt(time);
         else queuedTime = lastPosition = time;
@@ -777,10 +879,22 @@
         else cueOriginal(Number(action.dataset.personalStart));
       });
     }
-    fullMode.addEventListener("click", () => {
-      if (!highlights) return;
+    cutMode?.addEventListener("click", () => {
+      if (!highlights && variant === cut) return;
       cancelGesture();
-      highlights = false;
+      setHighlights(false);
+      const position = finished ? 0 : cutTime(player.originalTime());
+      if (variant === cut && finished) seek(0);
+      finished = false;
+      chooseVariant(cut, position);
+      releaseStandby();
+      render();
+    });
+    fullMode.addEventListener("click", () => {
+      if (!highlights && variant === full) return;
+      chooseVariant(full, player.originalTime());
+      cancelGesture();
+      setHighlights(false);
       releaseStandby();
       finished = video.ended;
       if (!recovery) notice = "";
@@ -789,10 +903,10 @@
     highlightsMode.addEventListener("click", () => {
       if (highlights) return;
       cancelGesture();
-      highlights = true;
+      const time = queuedTime ?? video.currentTime;
+      setHighlights(true);
       if (!recovery) notice = "";
       finished = false;
-      const time = queuedTime ?? video.currentTime;
       const next = segments.findIndex((segment) => time < segment.end);
       if (next < 0) pick(0);
       else if (time < segments[next].start) pick(next);
@@ -884,6 +998,9 @@
       showRecovery(uploadPlayback ? "录播暂时无法继续播放。" : "原片读取失败，播放地址可能已失效。");
     }
     bindVideo(video);
+    const selectCache = cachePanel && bindPlaybackCache(cachePanel, cut ? [cut, full] : [full], changeSource);
+    selectCache?.(variant);
+    if (cut && !cachePanel) changeSource(cut.remote, 0, false);
     retry.addEventListener("click", () => reloadAt(queuedTime ?? lastPosition));
     if (!video.error) metadataReady();
     // Some attachment previews render HTML while blocking inline scripts.
@@ -896,7 +1013,7 @@
     document.getElementById("nativeSegments").hidden = true;
     if (video.error) mediaError();
     bindPlayerLayout(player, header, video, options, retry);
-    const locateReference = bindReferences(transcript, lines, segments, cueOriginal);
+    const locateReference = bindReferences(transcript, lines, originalSegments, cueOriginal);
   }
 
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", init, { once: true });

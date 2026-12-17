@@ -24,13 +24,13 @@ function collectFiles(root, paths) {
 }
 
 const sum = list => list.reduce((total, file) => total + file.bytes, 0);
-const mediaPaths = id => isUploadId(id) ? ["uploads/" + id, archive + "/" + id + ".mp4"] : [];
+const mediaPaths = id => isUploadId(id) ? ["uploads/" + id, archive + "/" + id + ".mp4", archive + "/" + id + ".cut.mp4"] : [];
 const notePaths = id => ["notes/" + id + "/index.html", "notes/" + id + "/note.json"];
 
 function inventory(db, root) {
   const retention = db.prepare("SELECT retention_days FROM video_storage_settings WHERE id=1").get()?.retention_days ?? defaultRetentionDays;
   const originals = collectFiles(root, files(join(root, "uploads")).filter(isUploadId).map(id => mediaPaths(id)[0]));
-  const renditions = collectFiles(root, files(join(root, archive)).filter(name => /^[a-f0-9]{64}\.mp4$/u.test(name))
+  const renditions = collectFiles(root, files(join(root, archive)).filter(name => /^[a-f0-9]{64}(?:\.cut)?\.mp4$/u.test(name))
     .map(name => archive + "/" + name));
   const stored = new Map([...originals, ...renditions].map(file => [file.path, file]));
   const rows = db.prepare(`SELECT s.id, s.platform, s.source_id, s.status, s.deleted_at, m.state, m.approved_at,
@@ -42,13 +42,13 @@ function inventory(db, root) {
   const items = rows.map(row => {
     requireStorage(taskIdPattern.test(row.id), "任务标识无效。");
     const media = row.platform === "upload" ? row.source_id : null;
-    const [original, video] = mediaPaths(media);
+    const [original, video, cut] = mediaPaths(media);
     const bytes = stored.get(original)?.bytes || 0;
     const videoBytes = stored.get(video)?.bytes || 0;
     const approved = row.state === "ready" && videoBytes > 0 && videoBytes === row.size_bytes;
     return {
       id: row.id, title: row.title || "未命名录播", archived: row.status === "complete", removed: row.deleted_at !== null,
-      originalBytes: bytes, videoBytes, videoId: approved && stored.get(video).copies === 1 ? media : null,
+      originalBytes: bytes, videoBytes: videoBytes + (stored.get(cut)?.bytes || 0), videoId: approved && stored.get(video).copies === 1 ? media : null,
       noteBytes: row.text_bytes + sum(collectFiles(root, notePaths(row.id))),
       expiresAt: bytes && approved && row.original_deleted_at === null ? row.approved_at + retention * dayMs : null,
     };

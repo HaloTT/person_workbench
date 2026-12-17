@@ -415,9 +415,9 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
         const id = readingId(signedId);
         if (!readingLinks?.verify(signedId, url.searchParams, id)) throw error(403, "结果链接无效或已过期。请在微信里查询结果。");
         if (video) {
-          const task = await workbench.getVideoTask(id);
+          const task = await workbench.getVideoTask(id, 0, { exportNote: false });
           if (task.status !== "complete") throw error(404, "阅读页尚未生成。");
-          return await streamVideo(req, res, task.source.platform === "upload" && await workbench.getUpload(task.source.id));
+          return await streamVideo(req, res, task.source.platform === "upload" && await workbench.getUpload(task.source.id, url.searchParams.get("cut") === "1"));
         }
         const signedUploadUrl = `/results/${signedId}/video?${url.searchParams}`;
         const ownerAccess = canUseKnowledge(req);
@@ -980,7 +980,7 @@ export function createWebServer({ workbench, dataDirectory, lanInterfaces, maxBy
           { readingLinks, askAgent: Boolean(agentChat), ownerAccess: true, knowledgeAccess: canUseKnowledge(req), refreshPlayback: Boolean(remoteWorkspace) });
       }
       const media = mediaPath.exec(pathname);
-      if (media && (head || req.method === "GET")) return await streamVideo(req, res, await workbench.getUpload(media[1]));
+      if (media && (head || req.method === "GET")) return await streamVideo(req, res, await workbench.getUpload(media[1], url.searchParams.get("cut") === "1"));
       throw error(404, "找不到此页面。");
     } catch (failure) {
       if (res.headersSent || res.destroyed) { res.destroy(); return; }
