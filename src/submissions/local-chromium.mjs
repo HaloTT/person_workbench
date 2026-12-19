@@ -4,7 +4,7 @@ import { join } from "node:path";
 
 const require = createRequire(import.meta.url);
 
-function executablePath(chromium) {
+export function executablePath(chromium) {
   if (process.env.WORKBENCH_BROWSER_PATH) return process.env.WORKBENCH_BROWSER_PATH;
   let candidates;
   if (process.platform === "win32") {

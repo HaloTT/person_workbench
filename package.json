@@ -4,6 +4,9 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "setup": "node scripts/workbench-setup.mjs",
+    "start": "node scripts/workbench-start.mjs",
+    "migrate": "node scripts/workbench-migrate.mjs",
     "build:demo": "node scripts/build-note.mjs examples/note.json dist/index.html",
     "mcp": "node scripts/mcp-server.mjs",
     "wechat": "node scripts/workbench-wechat.mjs",

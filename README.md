@@ -4,6 +4,22 @@
 
 项目目标、进度和下一步的验收方式见[项目计划](docs/project-plan.md)。
 
+## 在新电脑启动
+
+Windows 电脑先安装 Git，取得代码后双击仓库根目录的 `workbench.cmd`。**要带上旧资料，请在首次启动前把整个迁移文件夹拖到 `workbench.cmd` 上。** 程序会先校验并恢复，再打开浏览器。已经有数据的目录不会被覆盖。
+
+```powershell
+git clone https://github.com/HaloTT/person_workbench.git
+cd person_workbench
+.\workbench.cmd
+```
+
+首次启动需要联网。启动器会优先使用现有工具，在项目内补齐 Node.js 24 和 pnpm，安装锁定的依赖并检查 Chrome 或 Edge、Codex CLI、本机转录和私有金融插件。金融插件需要有对应仓库权限的 GitHub 账号。基础网页不依赖金融插件和模型。再次启动复用已安装环境，按 Ctrl+C 停止。
+
+其他系统准备好 Git、Node.js 24 或更新版本、pnpm 和 tar，运行 `pnpm run setup` 后运行 `pnpm start`。访问 [本机工作台](http://127.0.0.1:8787/)。`pnpm setup` 是 pnpm 自己的命令，项目初始化请保留 `run`。
+
+首次登录可执行 `.\workbench.cmd setup --login` 或 `pnpm run setup --login`，按需登录 Codex 和绑定微信。网页启动成功后，已有绑定的微信收件器也会启动。[安装选项、导出与恢复、排错](docs/setup.md)
+
 ## 从一条资料开始
 
 | 想做的事 | 入口与操作 |

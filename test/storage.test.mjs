@@ -85,6 +85,13 @@ async function listen(t, options) {
   return "http://127.0.0.1:" + server.address().port;
 }
 
+test("换机可一次选择全部已归档成片，未选择时不复制视频", async t => {
+  const fixture = await setup(t);
+  await fixture.add(second);
+  assert.equal((await createBackup({ ...fixture, allVideos: true })).videos, 2);
+  assert.equal((await createBackup({ ...fixture, destination: fixture.restored })).videos, 0);
+});
+
 test("a fine cut travels with the original archive in storage totals, backup and restore", async t => {
   const fixture = await setup(t);
   const { dataDirectory, db, id, destination, restored } = fixture;

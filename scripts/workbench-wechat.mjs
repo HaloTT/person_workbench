@@ -33,6 +33,7 @@ async function main() {
   const stop = () => controller.abort();
   process.once("SIGINT", stop);
   process.once("SIGTERM", stop);
+  if (process.connected) process.once("disconnect", stop);
   try {
     // OS releases this separate database lock even if the process is killed.
     try { lock.exec("BEGIN IMMEDIATE"); }
@@ -69,6 +70,7 @@ async function main() {
   } finally {
     process.off("SIGINT", stop);
     process.off("SIGTERM", stop);
+    process.off("disconnect", stop);
     lock.close();
   }
 }

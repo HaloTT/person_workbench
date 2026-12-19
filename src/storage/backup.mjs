@@ -107,10 +107,11 @@ async function buildInEmptyDirectory(destination, build) {
   }
 }
 
-function selectedMedia(db, selected) {
+function selectedMedia(db, selected, allVideos = false) {
   const approved = db.prepare(`SELECT m.id, m.size_bytes, json_extract(s.note, '$.fine_cut.size') AS cutSize FROM upload_media m
     JOIN submissions s ON s.platform='upload' AND s.source_id=m.id
     WHERE m.state='ready' AND s.merged_into IS NULL`).all();
+  if (allVideos) selected = approved.map(row => row.id);
   requireStorage(Array.isArray(selected) && selected.every(isUploadId), "请选择有效的成片标识。");
   const ids = new Set(selected);
   requireStorage(ids.size === selected.length,
@@ -151,10 +152,10 @@ function resetWikiLeases(db) {
 }
 
 // Perform all pruning in the private copy, then rebuild it to remove free-page contents.
-function prepareSnapshot(stage, selected) {
+function prepareSnapshot(stage, selected, allVideos) {
   const db = openDatabase(stage, false);
   try {
-    const media = selectedMedia(db, selected);
+    const media = selectedMedia(db, selected, allVideos);
     resetWikiLeases(db);
     db.exec(`PRAGMA journal_mode=DELETE;
       PRAGMA secure_delete=ON;
@@ -167,7 +168,7 @@ function prepareSnapshot(stage, selected) {
       DROP TABLE IF EXISTS sign_in_links;
       DROP TABLE IF EXISTS permanent_sign_in;
       DROP TABLE IF EXISTS reading_short_links;`);
-    db.prepare("DELETE FROM upload_media WHERE id NOT IN (SELECT value FROM json_each(?))").run(JSON.stringify(selected));
+    db.prepare("DELETE FROM upload_media WHERE id NOT IN (SELECT value FROM json_each(?))").run(JSON.stringify(media.map(row => row.id)));
     db.exec("UPDATE upload_media SET original_deleted_at=coalesce(original_deleted_at,unixepoch()*1000); VACUUM");
     return media;
   } finally { db.close(); }
@@ -178,10 +179,10 @@ async function copyManaged(source, stage, path) {
   await copyFile(join(source, path), join(stage, path), constants.COPYFILE_EXCL);
 }
 
-export async function createBackup({ dataDirectory, destination, selected = [], pluginsFile }) {
+export async function createBackup({ dataDirectory, destination, selected = [], pluginsFile, allVideos = false }) {
   return buildInEmptyDirectory(destination, async stage => {
     const { wiki, warnings } = await snapshot(dataDirectory, stage);
-    const media = prepareSnapshot(stage, selected);
+    const media = prepareSnapshot(stage, selected, allVideos);
     const paths = [database, pluginName, ...wiki];
     const plugins = await pluginInventory(dataDirectory, pluginsFile);
     await writeFile(join(stage, pluginName), JSON.stringify(plugins, null, 2), { flag: "wx", mode: 0o600 });

@@ -49,6 +49,7 @@ function listen(server, host, port, announce) {
 listen(createWebServer({ workbench, dataDirectory, lanInterfaces, readingLinks, uploads, pluginWorkspaces, agentChat }), host, port, actualPort => {
   console.log(`电脑  http://127.0.0.1:${actualPort}/`);
   for (const { address } of lanInterfaces) console.log(`局域网  http://${address}:${actualPort}/`);
+  if (process.connected) process.send({ listening: actualPort });
 });
 if (publicPortValue) {
   listen(createWebServer({ workbench, dataDirectory, readingLinks, readingOnly: true, remoteWorkspace, uploads, pluginWorkspaces, agentChat }), "127.0.0.1", publicPort,
@@ -82,3 +83,4 @@ function stop() {
 }
 process.once("SIGINT", stop);
 process.once("SIGTERM", stop);
+if (process.connected) process.once("disconnect", stop);
