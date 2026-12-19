@@ -3,7 +3,18 @@ import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { local, project } from "./environment.mjs";
-import { install, runTool } from "./download.mjs";
+import { install, InstallInterrupted, runTool } from "./download.mjs";
+import { setTimeout as wait } from "node:timers/promises";
+
+export async function retryInstallation(task, log = console.warn) {
+  try { return await task(false); }
+  catch (error) {
+    if (!(error instanceof InstallInterrupted)) throw error;
+    log("安装中断，将保留已完成的步骤并自动重试一次。");
+    await wait(1500);
+    return task(true);
+  }
+}
 
 export function run(command, args, { cwd = project, quiet = false, timeout, env = process.env } = {}) {
   return new Promise((resolve, reject) => {
@@ -26,7 +37,7 @@ export async function installPackages() {
   await pnpm(["install", "--frozen-lockfile"], project);
 }
 
-export async function prepareFinance(base = project) {
+export async function prepareFinance(base = project, retry = false) {
   const path = join(base, "plugins", "finance");
   const entry = join(path, "src", "morning-brief.mjs");
   if (existsSync(entry)) return;
@@ -39,13 +50,15 @@ export async function prepareFinance(base = project) {
   const stage = await mkdtemp(join(workspace, ".finance-clone-"));
   try {
     const destination = existing ? path : join(stage, "finance");
-    await run("git", ["-c", "http.version=HTTP/1.1", "-c", "http.lowSpeedLimit=100", "-c", "http.lowSpeedTime=45",
+    const protocol = retry ? "http.version=HTTP/1.1" : "protocol.version=0";
+    await run("git", ["-c", protocol, "-c", "http.lowSpeedLimit=100", "-c", "http.lowSpeedTime=60",
       "clone", "--depth=1", "--branch", "codex/run", "--single-branch",
       "https://github.com/HaloTT/person-workbench-finance.git", destination],
       { timeout: 180000, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
     if (!existing) await rename(destination, path);
-  } catch {
-    throw new Error("未能拉取私有金融插件。请确认 Git 已安装且已登录有权限的 GitHub 账号，再运行 pnpm run setup。");
+  } catch (error) {
+    if (error.code === "ENOENT") throw new Error("请先安装 Git，再运行 pnpm run setup。");
+    throw new InstallInterrupted("未能拉取私有金融插件。请确认 GitHub 网络连接及私有仓库读取权限，再运行 pnpm run setup。");
   } finally { await rm(stage, { recursive: true, force: true, maxRetries: 3 }); }
   if (!existsSync(entry)) throw new Error("金融插件缺少入口，请检查 plugins/finance 的版本。");
 }

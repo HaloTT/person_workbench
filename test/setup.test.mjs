@@ -11,7 +11,8 @@ import { openTopicBrief } from "../plugins/topic-brief/brief.mjs";
 import { openAgentChat } from "../src/agent/chat.mjs";
 import { readConfiguredPlugins } from "../src/entries/local-plugins.mjs";
 import { addSettings, configurePlugins, environment, serviceEnvironment } from "../src/setup/environment.mjs";
-import { prepareFinance } from "../src/setup/install.mjs";
+import { prepareFinance, retryInstallation } from "../src/setup/install.mjs";
+import { InstallInterrupted } from "../src/setup/download.mjs";
 import { createBackup } from "../src/storage/backup.mjs";
 import { exportMigration, importMigration } from "../src/storage/migration.mjs";
 import { openStore } from "../src/submissions/store.mjs";
@@ -48,6 +49,18 @@ test("初始化保留本机配置和已有插件，重复执行不复制插件�
   await writeFile(context.pluginsFile, "wrong");
   await assert.rejects(configurePlugins(current, true), /配置/);
   assert.equal(await readFile(context.pluginsFile, "utf8"), "wrong");
+});
+
+test("安装中断只自动重试一次，配置错误直接报告", async () => {
+  const attempts = [];
+  const result = await retryInstallation(async retry => {
+    attempts.push(retry);
+    if (!retry) throw new InstallInterrupted("中断");
+    return "ok";
+  }, () => {});
+  assert.equal(result, "ok");
+  assert.deepEqual(attempts, [false, true]);
+  await assert.rejects(retryInstallation(async () => { throw new Error("配置错误"); }, assert.fail), /配置错误/);
 });
 
 test("初始化不会覆盖已有金融目录，未安装金融插件也能配置主题晨报", async t => {

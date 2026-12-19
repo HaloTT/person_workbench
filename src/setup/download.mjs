@@ -7,6 +7,8 @@ import { pipeline } from "node:stream/promises";
 import { promisify } from "node:util";
 
 const windows = process.platform === "win32";
+export class InstallInterrupted extends Error {}
+
 const execute = promisify(execFile);
 export async function runTool(command, args, options) {
   return (await execute(command, args, { timeout: 60000, windowsHide: true, ...options })).stdout;
@@ -37,7 +39,7 @@ export async function install({ directory, download = downloadAsset, log = conso
   try {
     const archive = join(stage, "download");
     await download(url, archive).catch(() => {
-      throw new Error("下载失败，请检查网络后重试。下载地址 " + url);
+      throw new InstallInterrupted("下载失败，请检查网络后重试。下载地址 " + url);
     });
     const npm = checksum.startsWith("sha512-");
     const hash = createHash(npm ? "sha512" : "sha256");
@@ -45,7 +47,7 @@ export async function install({ directory, download = downloadAsset, log = conso
     const actual = npm ? "sha512-" + hash.digest("base64") : hash.digest("hex");
     if (actual !== checksum) throw new Error(name + " 校验失败，已放弃安装。请核对网络和下载源。");
     const output = unpack ? await unpack(archive, stage).catch(() => {
-      throw new Error(name + " 解压失败，请检查 tar 和磁盘空间。");
+      throw new InstallInterrupted(name + " 解压失败，请检查 tar 和磁盘空间。");
     }) : archive;
     await rename(output, destination);
   } finally {

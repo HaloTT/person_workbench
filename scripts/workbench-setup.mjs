@@ -4,7 +4,7 @@ import { createInterface } from "node:readline/promises";
 import { parseArgs } from "node:util";
 import { addSettings, checkRuntime, configurePlugins, environment, installVersion, local, project,
   readyFile, saveText, serviceEnvironment } from "../src/setup/environment.mjs";
-import { installPackages, prepareChromium, prepareCodex, prepareFinance, run } from "../src/setup/install.mjs";
+import { installPackages, prepareChromium, prepareCodex, prepareFinance, retryInstallation, run } from "../src/setup/install.mjs";
 
 const flags = ["minimal", "no-media", "no-codex", "no-finance", "no-browser", "login", "help"];
 const help = "pnpm run setup [--restore 迁移包目录] [--login] [--minimal] [--no-finance] [--no-media] [--no-codex] [--no-browser]";
@@ -45,7 +45,7 @@ async function setup() {
   const skipped = [];
   async function prepare(label, task) {
     console.log("正在检查" + label + "…");
-    try { return await task(); }
+    try { return await retryInstallation(task); }
     catch (error) {
       skipped.push(label);
       console.warn(label + "未就绪。", error.message);
@@ -53,8 +53,8 @@ async function setup() {
   }
 
   await installPackages();
-  const finance = enabled("finance") && await prepare("金融插件", async () => {
-    await prepareFinance();
+  const finance = enabled("finance") && await prepare("金融插件", async retry => {
+    await prepareFinance(project, retry);
     return true;
   });
   if (values.restore) {

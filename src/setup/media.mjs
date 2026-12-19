@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { chmod, mkdir } from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve } from "node:path";
-import { downloadAsset, install, runTool } from "./download.mjs";
+import { downloadAsset, install, InstallInterrupted, runTool } from "./download.mjs";
 
 const windows = process.platform === "win32";
 const binary = name => windows ? name + ".exe" : name;
@@ -63,7 +63,7 @@ async function preparePython(tools, configured) {
     await check();
     return local;
   } catch {
-    throw new Error("无法配置转录用 Python。请检查 GitHub、PyPI 连接和项目路径，也可设置 WORKBENCH_ASR_PYTHON。");
+    throw new InstallInterrupted("无法配置转录用 Python。请检查 GitHub、PyPI 连接和项目路径，也可设置 WORKBENCH_ASR_PYTHON。");
   }
 }
 
